@@ -186,3 +186,32 @@ RV3D_GPU=igpu ... → 设备: AMD Radeon 610M (RADV RAPHAEL_MENDOCINO)（INTEGRA
 tile 取 **6–8m**，只用其**亮度对比**，并给出与现在的对照：
 墙区标准差 **↑**（细节增加）且整幅高频 **不上升**（无走样）。
 生成提示词走 `seamless weathered concrete plaster wall, large patches, stains, top-down flat`。
+
+## 2026-12-01：按"大尺度脏污"方案实测 —— **仍然不成立**，不接线
+
+按上一轮定的判据（tile 6–8m、只用亮度对比、墙区 std ↑ 且整幅高频不上升）执行：
+
+1. 生成 `wall_grime_a/b`（2048²、8 步）：`weathered grey concrete plaster wall, large damp patches,
+   water stains, chipped render`。64² 下采样 std：a=**19.3**、b=6.1 ⇒ 选 a。
+2. 镜像拼贴做无缝（接缝 25.4/23.3 → 0.0）后**出现四角蝴蝶纹** ⇒ 放弃平铺，
+   改用**逐面 UV**（`input.uv`，铁律 B 的 marker 约定）⇒ 每个面正好一张，无接缝、无镜像。
+3. 装成 `assets/textures/marker_skin_grime_generated.png`（1024²，中心裁切，未镜像）。
+
+**测量（同机位 640×400，眼高 1.6m，墙区 `[40:300, 60:220]`，两次构建互相对照）**：
+
+| 版本 | 墙区 std | 整幅高频 |
+|---|---|---|
+| 不加墙贴图（对照二进制） | **15.11** | 7.04 |
+| 逐面 UV 脏污 + 三档正弦（10m/3.3m/1.3m） | **13.97** | 6.89 |
+
+⇒ **std 反而降了 7.5%**，判据不满足 ⇒ **不接线**（`textures.rs` 与着色器均已还原）。
+
+### 为什么"贴图 → 细节"在这条路上不成立
+
+一面 30m 墙配 1024² 贴图 ⇒ **一个纹素 ≈ 3cm**，被双线性放大成平滑过渡；
+真正需要的中尺度（0.2–1m）细节要么靠**平铺**（需要无缝、而镜像法会产生蝴蝶纹），
+要么靠**按面展开的 UV 图集**（每面一张高分辨率贴图）。前者受限于纹理制作，
+后者需要给建筑生成 UV 图集 —— **这才是下一步该做的事，不是再调幅度**。
+
+资产保留：`assets/textures/marker_skin_grime_generated.png`（1024²，当前**未被引用**，
+留给"建筑 UV 图集"那条线用）。同一张 `wall_grime_a` 也可以直接当 decal 用。
