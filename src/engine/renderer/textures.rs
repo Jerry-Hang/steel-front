@@ -33,6 +33,24 @@ fn load_marker_skin_texture(size: u32) -> Option<Vec<u8>> {
 ///
 /// 约定：源图是**灰度**（RGB 相同），引擎要的是「亮度调制 / 2」⇒ 每通道直接取灰度值。
 /// 尺寸必须是 `GROUND_DETAIL_SIZE`（256）：不是就双线性缩放到该尺寸（近邻会引入噪点）。
+/// 读取建筑立面贴图（生成式，见 `docs/GENERATED-TEXTURES.md`）。
+///
+/// 返回 `(rgba8, w, h)`。读不到时回退 **1×1 中灰**（等价于"没有立面贴图"，
+/// 片元里 `0.45 + 1.35*0.5 = 1.13` 略有提亮，不会把楼刷黑）。
+fn load_wall_texture() -> (Vec<u8>, u32, u32) {
+    let path = "assets/textures/facade_panel_generated.png";
+    if let Ok(img) = image::open(path) {
+        let rgba = img.to_rgba8();
+        let (w, h) = (rgba.width(), rgba.height());
+        if w > 0 && h > 0 {
+            log::info!("建筑立面贴图 {path}（{w}x{h}，生成式）");
+            return (rgba.into_raw(), w, h);
+        }
+    }
+    log::info!("建筑立面贴图缺失，回退 1×1 中灰（等价于不贴）");
+    (vec![128, 128, 128, 255], 1, 1)
+}
+
 fn load_ground_detail_texture() -> Option<Vec<u8>> {
     // 三通道细节图：R=沥青(ambientCG Asphalt033) / G=混凝土(Concrete034) / B=土草(Ground037)，
     // 全部 CC0。片元按地面分区取权重混合（路面/人行道/腹地各有自己的质感），仍是一张 256² 图。
@@ -807,6 +825,20 @@ impl Renderer {
         self.skin_npc_image = img;
         self.skin_npc_memory = mem;
         self.skin_npc_image_view = view;
+        // ---- 建筑立面贴图（binding 13；生成式立面，见 docs/GENERATED-TEXTURES.md）----
+        // 🔴 恒创建、恒绑定：片元静态引用 binding 13，缺这个描述符不会报错、只会采到 0，
+        // 于是整片楼地被乘成纯黑（与 binding 9 那次黑地事故同形）。
+        let (wall_px, wall_w, wall_h) = load_wall_texture();
+        let (img, mem, view) = self.create_sampled_image(
+            &wall_px,
+            wall_w,
+            wall_h,
+            vk::Format::R8G8B8A8_SRGB,
+        )?;
+        self.wall_image = img;
+        self.wall_memory = mem;
+        self.wall_image_view = view;
+
         log::info!(
             "程序化皮肤纹理初始化完成: {}x{}（marker=木板墙, npc=迷彩军服, RV3D_SKIN_TEX={}）",
             skin_size,

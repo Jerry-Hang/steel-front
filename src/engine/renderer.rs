@@ -90,6 +90,9 @@ const GROUND_DETAIL_BINDING: u32 = 9;
 const SHADOW_DYN_BINDING: u32 = 10;
 /// 道具 albedo 图集（binding=12 SAMPLED_IMAGE；片元 `prop_atlas_tex`，UV 为 0 的件跳过采样）
 const PROP_ATLAS_BINDING: u32 = 12;
+/// 建筑立面贴图（build.rs 片元 `@group(0) @binding(13) wall_tex`）。
+/// **必须与 WGSL 同步**；池的 SAMPLED_IMAGE 计数也要 +1。
+const WALL_TEX_BINDING: u32 = 13;
 
 /// 🧊 磨砂玻璃背景模糊图的尺寸（固定，不随交换链变化 —— 理由见 `init_menu_blur`）。
 /// 320×200 ≈ 交换链的 1/8，一次线性 blit 就得到 8×8 盒式平均，正是"毛玻璃"需要的低频。
@@ -920,6 +923,10 @@ pub struct Renderer {
     prop_atlas_image: vk::Image,
     prop_atlas_memory: vk::DeviceMemory,
     prop_atlas_image_view: vk::ImageView,
+    /// 建筑立面贴图（生成式，`assets/textures/facade_panel_generated.png`）。
+    wall_image: vk::Image,
+    wall_memory: vk::DeviceMemory,
+    wall_image_view: vk::ImageView,
     /// RV3D_SKIN_TEX=1 启用 marker/NPC 皮肤纹理（缺省 0 = 保持纯色路径，冒烟基线不变）
     skin_tex_enabled: bool,
     /// 各向异性过滤是否可用（物理设备支持 samplerAnisotropy 时为 true）

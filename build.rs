@@ -258,6 +258,10 @@ const SPEC_CONTRIB: f32 = 0.4;
 @group(0) @binding(9) var ground_detail_tex: texture_2d<f32>;
 // 道具 albedo 图集（binding 12）：UV 非零的道具才采样，白图 = 原样（fail-safe）。
 @group(0) @binding(12) var prop_atlas_tex: texture_2d<f32>;
+// 建筑立面贴图（生成式；binding 13，必须与 renderer.rs::WALL_TEX_BINDING 同步）。
+// 采样用**世界尺度的镜像平铺**：X 镜像（开间左右对称 ⇒ 看不出缝）、Y 直接平铺
+//（接缝正好读作层间缝）。见 docs/GENERATED-TEXTURES.md。
+@group(0) @binding(13) var wall_tex: texture_2d<f32>;
 // 与 procedural.rs 的 GROUND_DETAIL_METRES / GROUND_DETAIL_SIZE 严格同步（改了必须两边改）
 const GROUND_DETAIL_METRES: f32 = 2.0;
 // 一个纹素的米数 = 2.0 / 256
@@ -1217,6 +1221,31 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             }
         }
         // 障碍/NPC：应用 Blinn-Phong（同地面路径）——消除纯色剪影的纸片感
+        // 🏢 **建筑立面贴图**（2026-12-04）：楼体原先只有顶点色，一面 30m 墙是一整块均匀色。
+        // 立面图按"4 开间 × 4 层"设计 ⇒ tile = 14.4m × 12.6m（一层 3.15m = FLOOR_H）。
+        //   · X 用**镜像平铺** `abs(fract(x/T)-0.5)*2`：开间左右对称 ⇒ 接缝看不出来；
+        //   · Y 直接平铺：接缝落在地板层高处，读作层间缝；
+        //   · **显式 mip**（`textureSampleLevel`）：`fract` 会让导数在缝上爆掉，用隐式 LOD
+        //     会沿缝出现一圈过暗/过亮的线（这是"平铺贴图缝"的经典成因）；
+        //   · 只改明暗不改色相 ⇒ 楼体 tint 仍由 `input.color` 说了算。
+        if (light_data.flags.z >= 0.5 && !is_glass && !is_canopy) {
+            let an_w = abs(fnrm);
+            let vert_w = 1.0 - smoothstep(0.55, 0.80, an_w.y);
+            let cmax_w = max(base.r, max(base.g, base.b));
+            let cmin_w = min(base.r, min(base.g, base.b));
+            let sat_w = (cmax_w - cmin_w) / max(cmax_w, 1e-3);
+            if (vert_w > 0.01 && sat_w < 0.75 && base.g <= base.r * 1.12) {
+                let along_w = select(input.world_pos.x, input.world_pos.z, an_w.z > an_w.x);
+                let tx = abs(fract(along_w / 14.4) - 0.5) * 2.0;
+                let ty = fract(input.world_pos.y / 12.6);
+                // 一个像素盖过多少纹素：1024 texels / 14.4m ≈ 71 texels/m
+                let lod = log2(max(dmax * 71.1, 1.0));
+                let texel = textureSampleLevel(wall_tex, texture_sampler,
+                                               vec2<f32>(tx, ty), lod);
+                let tl = dot(texel.rgb, vec3<f32>(0.299, 0.587, 0.114));
+                base = base * mix(1.0, 0.45 + 1.35 * tl, vert_w);
+            }
+        }
         let lit = apply_lighting(input, base);
         var shaded = lit;
         if (is_glass && light_data.flags.x >= 0.5) {

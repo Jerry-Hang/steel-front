@@ -746,6 +746,9 @@ impl Renderer {
             chunk_index_count: 0,
             chunk_bins: Vec::new(),
             prop_atlas_image: vk::Image::null(),
+            wall_image: vk::Image::null(),
+            wall_memory: vk::DeviceMemory::null(),
+            wall_image_view: vk::ImageView::null(),
             prop_atlas_memory: vk::DeviceMemory::null(),
             prop_atlas_image_view: vk::ImageView::null(),
             // 2026-08-22：默认启用（RV3D_SKIN_TEX=0 关闭纯色回退）——障碍需要表面细节

@@ -100,6 +100,12 @@ impl Renderer {
             .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::FRAGMENT);
+        // 建筑立面贴图（binding=13 SAMPLED_IMAGE，片元 `wall_tex`；生成式立面）
+        let wall_tex_binding = vk::DescriptorSetLayoutBinding::default()
+            .binding(WALL_TEX_BINDING)
+            .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT);
         let bindings = [
             ubo_layout_binding,
             sampled_image_binding,
@@ -114,6 +120,7 @@ impl Renderer {
             ground_detail_binding,
             shadow_dyn_binding,
             prop_atlas_binding,
+            wall_tex_binding,
         ];
 
         let layout_info = vk::DescriptorSetLayoutCreateInfo::default()
@@ -214,8 +221,8 @@ impl Renderer {
                 // binding 1 地面贴图 + binding 5 静态阴影图 + binding 7/8 marker/NPC 皮肤纹理
                 // + binding 9 地面微细节层 + binding 10 动态阴影图（缺一个 = 该 set 分配失败
                 // → 启动即报错）。加采样图绑定**必须同时改这个数**。
-                // binding 12 道具图集也算 SAMPLED_IMAGE
-                .descriptor_count((max_frames * 7) as u32),
+                // binding 12 道具图集 + binding 13 建筑立面贴图
+                .descriptor_count((max_frames * 8) as u32),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
                 .descriptor_count((max_frames * 2) as u32),
@@ -451,7 +458,7 @@ impl Renderer {
                 .dst_binding(1)
                 .descriptor_type(vk::DescriptorType::SAMPLER)
                 .image_info(&sampler_info),
-        ];
+            ];
         unsafe { self.device.update_descriptor_sets(&writes, &[]) };
         Ok(())
     }
@@ -564,6 +571,18 @@ impl Renderer {
                 .image_view(self.prop_atlas_image_view)
                 .sampler(self.texture_sampler);
             let prop_atlas_infos = [prop_atlas_info];
+            // 建筑立面贴图（binding 13）
+            let wall_info = vk::DescriptorImageInfo::default()
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .image_view(self.wall_image_view)
+                .sampler(self.texture_sampler);
+            let wall_infos = [wall_info];
+            let wall_write = vk::WriteDescriptorSet::default()
+                .dst_set(self.descriptor_sets[i])
+                .dst_binding(WALL_TEX_BINDING)
+                .dst_array_element(0)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .image_info(&wall_infos);
             let prop_atlas_write = vk::WriteDescriptorSet::default()
                 .dst_set(self.descriptor_sets[i])
                 .dst_binding(PROP_ATLAS_BINDING)
@@ -581,6 +600,7 @@ impl Renderer {
                 ground_detail_write,
                 shadow_dyn_write,
                 prop_atlas_write,
+                wall_write,
             ];
             unsafe {
                 self.device.update_descriptor_sets(&writes, &[]);
