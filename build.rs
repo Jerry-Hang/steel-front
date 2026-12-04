@@ -1242,11 +1242,16 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
                 let blk = floor(input.world_pos.xz / 40.0);
                 let bh = fract(sin(dot(blk, vec2<f32>(12.9898, 78.233))) * 43758.5453);
                 let band = floor(bh * 3.0);
-                var tile = vec2<f32>(14.4, 12.6);
+                // 🔴 **贴图只提供材质，不提供窗**（AGENTS 铁律 B 的 D11 教训）：
+                // GLB 立面的窗是**真几何**（`build_city_kit.py` 的 punched openings + reveal），
+                // 再画一层贴图窗就会错位 —— 上一版正是这么错的（空白山墙上也长出窗）。
+                // tile 按**材质自身的模数**取：预制板 7.2x6.3m（2 层 2 板）、
+                // 抹灰 4.5x6.3m、波纹钢 8.0x10.5m（肋距约 20cm）。
+                var tile = vec2<f32>(7.2, 6.3);
                 if (band > 1.5) {
-                    tile = vec2<f32>(12.0, 10.5);
+                    tile = vec2<f32>(8.0, 10.5);
                 } else if (band > 0.5) {
-                    tile = vec2<f32>(9.6, 6.3);
+                    tile = vec2<f32>(4.5, 6.3);
                 }
                 let tx = abs(fract(along_w / tile.x) - 0.5) * 2.0;
                 let ty = fract(input.world_pos.y / tile.y);
