@@ -56,10 +56,15 @@ fn load_wall_texture() -> (Vec<u8>, u32, u32) {
 fn load_ground_detail_texture() -> Option<Vec<u8>> {
     // 三通道细节图：R=沥青(ambientCG Asphalt033) / G=混凝土(Concrete034) / B=土草(Ground037)，
     // 全部 CC0。片元按地面分区取权重混合（路面/人行道/腹地各有自己的质感），仍是一张 256² 图。
+    // 🔴 2026-12-04 修正：这里曾指向**单张生成的沥青**，等于把"R=沥青 / G=混凝土 /
+    // B=土草"的**三通道分区能力**废掉了 —— 片元一直按三通道混合（`gw` 权重），
+    // 于是三个地面分区拿到同一张图。现在优先读**三通道生成版**，单通道降为回退。
+    let gen3 = "assets/textures/ground_detail_3way_generated.png";
     let gen = "assets/textures/ground_detail_asphalt_generated.png";
-    let path = if !crate::syscfg::flag("RV3D_GEN_TEX_OFF")
-        && std::path::Path::new(gen).exists()
-    {
+    let use_gen = !crate::syscfg::flag("RV3D_GEN_TEX_OFF");
+    let path = if use_gen && std::path::Path::new(gen3).exists() {
+        gen3
+    } else if use_gen && std::path::Path::new(gen).exists() {
         gen
     } else if std::path::Path::new("assets/textures/ground_detail_3way.png").exists() {
         "assets/textures/ground_detail_3way.png"
