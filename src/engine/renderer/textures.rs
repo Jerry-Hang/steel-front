@@ -38,7 +38,9 @@ fn load_marker_skin_texture(size: u32) -> Option<Vec<u8>> {
 /// 返回 `(rgba8, w, h)`。读不到时回退 **1×1 中灰**（等价于"没有立面贴图"，
 /// 片元里 `0.45 + 1.35*0.5 = 1.13` 略有提亮，不会把楼刷黑）。
 fn load_wall_texture() -> (Vec<u8>, u32, u32) {
-    let path = "assets/textures/facade_panel_generated.png";
+    // 图集：三个 1024x896 的 band 上下排列（0=预制板 / 1=抹灰老城 / 2=厂房），
+    // 着色器按街区哈希选 band，band 内按各自的米制 tile 平铺。
+    let path = "assets/textures/facade_atlas_generated.png";
     if let Ok(img) = image::open(path) {
         let rgba = img.to_rgba8();
         let (w, h) = (rgba.width(), rgba.height());

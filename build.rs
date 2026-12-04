@@ -1221,13 +1221,15 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             }
         }
         // 障碍/NPC：应用 Blinn-Phong（同地面路径）——消除纯色剪影的纸片感
-        // 🏢 **建筑立面贴图**（2026-12-04）：楼体原先只有顶点色，一面 30m 墙是一整块均匀色。
-        // 立面图按"4 开间 × 4 层"设计 ⇒ tile = 14.4m × 12.6m（一层 3.15m = FLOOR_H）。
+        // 🏢 **建筑立面图集**（2026-12-04）：三种立面纵向排在一张 1024x2688 图集里
+        //   band 0 = 苏联预制板（4 开间 x 4 层，tile 14.4m x 12.6m，一层 3.15m = FLOOR_H）
+        //   band 1 = 抹灰老城（3 开间 x 2 层，tile  9.6m x  6.3m）
+        //   band 2 = 厂房（2 扇高窗 + 波纹钢板，tile 12.0m x 10.5m）
+        // **按街区确定性选 band**（40m 一格的哈希）⇒ 同一条街同一风格、相邻街区不同，
+        // 不需要新顶点属性、也不需要每栋楼一次 draw call。
         //   · X 用**镜像平铺** `abs(fract(x/T)-0.5)*2`：开间左右对称 ⇒ 接缝看不出来；
-        //   · Y 直接平铺：接缝落在地板层高处，读作层间缝；
-        //   · **显式 mip**（`textureSampleLevel`）：`fract` 会让导数在缝上爆掉，用隐式 LOD
-        //     会沿缝出现一圈过暗/过亮的线（这是"平铺贴图缝"的经典成因）；
-        //   · 只改明暗不改色相 ⇒ 楼体 tint 仍由 `input.color` 说了算。
+        //   · Y 直接平铺：接缝落在层高，读作层间缝；
+        //   · **显式 mip**：`fract` 会让导数在缝上爆掉，隐式 LOD 会沿缝出现一圈过暗/过亮的线。
         if (light_data.flags.z >= 0.5 && !is_glass && !is_canopy) {
             let an_w = abs(fnrm);
             let vert_w = 1.0 - smoothstep(0.55, 0.80, an_w.y);
@@ -1236,12 +1238,22 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             let sat_w = (cmax_w - cmin_w) / max(cmax_w, 1e-3);
             if (vert_w > 0.01 && sat_w < 0.75 && base.g <= base.r * 1.12) {
                 let along_w = select(input.world_pos.x, input.world_pos.z, an_w.z > an_w.x);
-                let tx = abs(fract(along_w / 14.4) - 0.5) * 2.0;
-                let ty = fract(input.world_pos.y / 12.6);
-                // 一个像素盖过多少纹素：1024 texels / 14.4m ≈ 71 texels/m
-                let lod = log2(max(dmax * 71.1, 1.0));
+                // 街区哈希（11m 格子，与地面"腹地"噪声同一族函数，保持城市分区一致）
+                let blk = floor(input.world_pos.xz / 40.0);
+                let bh = fract(sin(dot(blk, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+                let band = floor(bh * 3.0);
+                var tile = vec2<f32>(14.4, 12.6);
+                if (band > 1.5) {
+                    tile = vec2<f32>(12.0, 10.5);
+                } else if (band > 0.5) {
+                    tile = vec2<f32>(9.6, 6.3);
+                }
+                let tx = abs(fract(along_w / tile.x) - 0.5) * 2.0;
+                let ty = fract(input.world_pos.y / tile.y);
+                // 一个像素盖过多少纹素：1024 纹素 / tile.x 米
+                let lod = log2(max(dmax * (1024.0 / tile.x), 1.0));
                 let texel = textureSampleLevel(wall_tex, texture_sampler,
-                                               vec2<f32>(tx, ty), lod);
+                                               vec2<f32>(tx, (band + ty) / 3.0), lod);
                 let tl = dot(texel.rgb, vec3<f32>(0.299, 0.587, 0.114));
                 base = base * mix(1.0, 0.45 + 1.35 * tl, vert_w);
             }
