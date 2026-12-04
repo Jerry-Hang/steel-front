@@ -165,7 +165,10 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
   排阴影问题先用 **`RV3D_DEBUG_SHADOW=1`**（R=frag_depth/G=阴影图深度均值），别再静态推矩阵。
 
 **顶点格式与着色**
-- `stride=44`，`pos@0 color@12 uv@24 normal@32`（**2026-10-22 画质 M2 加法线槽位**）。
+- `stride=44`，**实际槽位（2026-12-04 实测校正）：pos `v[0..3]` / normal `v[3..6]` /
+  uv `v[6..8]` / color `v[8..11]`**。⚠ 旧文写的 `pos@0 color@12 uv@24 normal@32`（= 颜色 3-5、法线 8-10）**与代码相反**：
+  往 8..11 写法线会把顶点色盖掉，楼当场变成**红蓝绿彩虹楼**（实测）。
+  以 `props::ensure_smooth_normals` 的 `v[3..6]` 与 `placement_tint` 的 `v[8..11]` 为准。
   法线来源：GLB 自带（枪）或加载期 `props::ensure_smooth_normals` 生成（道具/士兵 ——
   实测 `assets/props/*.glb` **全都没有 NORMAL**）；**零向量 = 无数据**，片元回退屏幕导数
   面法线（mesh 路径 marker/NPC 盒子逐像素不变）。顶点法线已接进 `apply_lighting` 主光照
