@@ -29,6 +29,9 @@ def args():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
     ap.add_argument("--height", type=float, default=7.708)
+    # 目标脚印（米，x 与 y 两个水平轴）。给了就**归一化**包围盒到该尺寸并居中 ——
+    # 契约（`props.rs::CONTRACT_SIZES`）是摆放/导航的唯一真源，换树冠布局不能让它漂。
+    ap.add_argument("--footprint", type=str, default=None, help="如 5.540,5.365")
     ap.add_argument("--seed", type=int, default=1)
     return ap.parse_args(argv)
 
@@ -41,6 +44,25 @@ def paint(obj, rgb):
     for d in attr.data:
         d.color = (rgb[0], rgb[1], rgb[2], 1.0)
     me.color_attributes.active_color = attr
+
+
+def mottle(obj):
+    """按**顶点位置**给叶团烘一层确定性明暗（2026-12-04）。
+
+    为什么烘进顶点色而不是交给着色器：树是 `Shape::Authored`（flat_flag=1.25），
+    着色器那几条程序化表面效果会被 `authored` 判据整体跳过 —— 要让树叶有斑驳，
+    唯一稳的位置就是顶点色本身（管线只吃顶点色，不导出法线/贴图）。
+    幅度 ±14%，用位置哈希 ⇒ 同一模型每次生成逐位一致。
+    """
+    me = obj.data
+    attr = me.color_attributes.get("Col")
+    if attr is None:
+        return
+    for i, d in enumerate(attr.data):
+        v = me.vertices[me.loops[i].vertex_index].co
+        h = math.sin(v.x * 12.9898 + v.y * 78.233 + v.z * 37.719) * 43758.5453
+        k = 1.0 + (h - math.floor(h) - 0.5) * 0.28
+        d.color = (d.color[0] * k, d.color[1] * k, d.color[2] * k, 1.0)
 
 
 def main():
@@ -68,12 +90,15 @@ def main():
     )
     main_canopy = bpy.context.object
     paint(main_canopy, LEAF_A)
+    mottle(main_canopy)
     parts.append(main_canopy)
 
-    for i, col in enumerate((LEAF_B, LEAF_C, LEAF_B)):
-        ang = i * (2.0 * math.pi / 3.0) + rnd.uniform(-0.3, 0.3)
-        rr = main_r * rnd.uniform(0.55, 0.70)
-        dist = main_r * rnd.uniform(0.62, 0.78)
+    # 叶团 3 → 6（2026-12-04）：更小更散 ⇒ 剪影不再是"一颗绿球贴两片叶子"
+    sub_cols = (LEAF_B, LEAF_C, LEAF_B, LEAF_C, LEAF_B, LEAF_C)
+    for i, col in enumerate(sub_cols):
+        ang = i * (2.0 * math.pi / len(sub_cols)) + rnd.uniform(-0.25, 0.25)
+        rr = main_r * rnd.uniform(0.40, 0.62)
+        dist = main_r * rnd.uniform(0.55, 0.85)
         bpy.ops.mesh.primitive_ico_sphere_add(
             subdivisions=2,
             radius=rr,
@@ -85,6 +110,7 @@ def main():
         )
         o = bpy.context.object
         paint(o, col)
+        mottle(o)
         parts.append(o)
 
     for o in bpy.context.scene.objects:
@@ -104,6 +130,18 @@ def main():
         v.co.z = (v.co.z - zmin) * k
         v.co.x *= k
         v.co.y *= k
+    if a.footprint:
+        tw, td = (float(t) for t in a.footprint.split(","))
+        xs = [v.co.x for v in me.vertices]
+        ys = [v.co.y for v in me.vertices]
+        sx = tw / max(1e-4, max(xs) - min(xs))
+        sy = td / max(1e-4, max(ys) - min(ys))
+        cx = (max(xs) + min(xs)) * 0.5
+        cy = (max(ys) + min(ys)) * 0.5
+        for v in me.vertices:
+            v.co.x = (v.co.x - cx) * sx
+            v.co.y = (v.co.y - cy) * sy
+        print(f"[tree] 脚印归一化 → {tw:.3f} x {td:.3f} m（缩比 {sx:.3f}/{sy:.3f}）")
     me.update()
 
     bpy.ops.export_scene.gltf(
