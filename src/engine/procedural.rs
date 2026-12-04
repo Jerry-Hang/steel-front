@@ -1096,6 +1096,48 @@ mod tests {
         assert_eq!((linear_to_srgb(0.001) * 255.0).round() as u32, 3);
     }
 
+    /// 地面细节图**必须零均值**：这是乘性层，通道均值一偏就整幅画面漂亮度。
+    ///
+    /// 历史（2026-12-04 同一轮里连踩两次）：① 把每通道归一化到 0.18..0.82 ⇒ 混凝土均值 0.72
+    /// ⇒ 人行道整体压暗 40%；② 改成零均值后把 `lum` 居中在 0.5 ⇒ 又掉 40%
+    /// （片元是 `gmod = clamp(g*2, …)`、纹素约定 `lum/2`，`lum` 必须居中 **1.0**）。
+    /// 两条都是"资产侧一个数错了，全场景跟着变"，所以钉在资产上。
+    ///
+    /// 反向验证：把 PNG 每通道整体 ×1.15 后重跑 ⇒ 均值 0.575 越界即红（资产级注入）。
+    #[test]
+    fn ground_detail_texture_is_mean_preserving() {
+        let path = "assets/textures/ground_detail_3way_generated.png";
+        if !std::path::Path::new(path).exists() {
+            return; // 资产未入库（例如精简检出）时不判
+        }
+        let img = image::open(path).expect("细节图读不出来").to_rgba8();
+        let (w, h) = img.dimensions();
+        let n = (w * h) as f64;
+        let mut sum = [0.0f64; 3];
+        let mut sum2 = [0.0f64; 3];
+        for px in img.pixels() {
+            for c in 0..3 {
+                let v = px[c] as f64 / 255.0;
+                sum[c] += v;
+                sum2[c] += v * v;
+            }
+        }
+        for c in 0..3 {
+            let mean = sum[c] / n;
+            let std = (sum2[c] / n - mean * mean).max(0.0).sqrt();
+            assert!(
+                (mean - 0.5).abs() < 0.06,
+                "通道 {} 均值偏离 0.5（千分比 {}）—— 这是乘性层，均值一偏整幅亮度就漂",
+                c, (mean * 1000.0).round() as i64
+            );
+            assert!(
+                (0.02..0.18).contains(&std),
+                "通道 {} std 超出合理范围（千分比 {}）—— 太小=没细节、太大=砂纸（现值 0.137 ≈ 上限附近）",
+                c, (std * 1000.0).round() as i64
+            );
+        }
+    }
+
     /// 阴影**不能把天光吃掉太多**（2026-12-04）：`sky_occ = 1 - k*shadow`，k 必须 ≤0.20。
     ///
     /// 背景：k 原来是 0.35，而本城窄街整天在楼影里 ⇒ 街面被压到线性 0.0137（≈sRGB 0.13，
