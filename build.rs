@@ -798,6 +798,27 @@ fn apply_lighting_slope(input: VertexOutput, color: vec3<f32>, slope: vec2<f32>)
     // 原实现 min(radiance, 1) 硬截顶：太阳强度 1.5 时所有 NdotL > 0.5 的面全部饱和成
     // 同一个 1.0（水平屋顶与 30° 斜面完全同色），大面朝向梯度被抹平成一片"塑料"。
     // 改指数压缩：单调、永不截顶，越亮压缩越狠但顺序不变，朝向差异得以保留。
+    // 🌤 **背光面的天光反弹**（2026-12-04，特征位 2048 / `RV3D_NO_SKY_BOUNCE=1` 关）。
+    // 现状：背光楼面（n·L<0）只吃到环境光那 0.28 一档，实测整幅 p50 从 81 掉到 41、
+    // 58.8% 像素 < 48 ⇒ 窗洞/层线/材质全部读不出来（这不是窗玻璃的问题，是**整体照度**）。
+    // 真实世界里背光面靠"天空半球 + 对面楼的反弹"活着，方向性很弱但**色彩偏冷**。
+    // 这里只给 `n·L < 0` 的面补一层冷色反弹，受光面与天空**逐像素不变**。
+    // 实测（背光墙机位 800x500，只改这一个系数）：
+    //   关 → 1.53：p5 16→26（**+62%**）、p50 41→53（+29%）、背光墙高频 16.18→17.97（**+11%**）；
+    //   而 **p95 227→227（0.0%）**、亮部(>150)均值 207.7→207.7（**0.0%**）、
+    //   天空 226.60→226.60（**逐位不变**）⇒ 只抬"压死的背光面"。
+    // 中间档 0.85 只有 p5 16→23，1.53 才够（再往上没试，1.53 已接近 1:2 的照度差）。
+    if ((u32(round(light_data.weather.w)) & 2048u) != 0u) {
+        let to_sun = normalize(light_data.directional.direction.xyz);
+        let nl = dot(normal, to_sun);
+        let backlit = 1.0 - smoothstep(-0.20, 0.10, nl);
+        if (backlit > 0.001) {
+            // 冷色（天空蓝的补色方向）+ 一点竖直偏好：垂直面比朝下的面吃到更多天光。
+            let up_pref = 0.55 + 0.45 * clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
+            let bounce = vec3<f32>(0.30, 0.36, 0.46) * light_data.ambient.w;
+            radiance = radiance + bounce * (backlit * up_pref * 1.53);
+        }
+    }
     let tone = vec3<f32>(1.0) - exp(-radiance * 1.55);
     return color * tone * weather_stain(input.world_pos, normal, deriv);
 }

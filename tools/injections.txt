@@ -163,3 +163,5 @@ ground_mid_detail_has_its_own_feature_bit | build.rs | if (mid_fade > 0.001 && (
 vcol_debug_channel_has_its_own_feature_bit | build.rs | if ((bits & 1024u) != 0u) { | if (false) {
 
 shadow_keeps_most_of_the_sky_light | build.rs | let sky_occ = 1.0 - 0.15 * shadow_factor; | let sky_occ = 1.0 - 0.35 * shadow_factor;
+
+backlit_sky_bounce_is_gated_and_bounded | build.rs | & 2048u) != 0u | & 2048u) != 1u

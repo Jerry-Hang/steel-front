@@ -419,3 +419,4 @@ shadow_keeps_most_of_the_sky_light
 # 资产级注入（不是文本替换）：把 assets/textures/ground_detail_3way_generated.png
 # 每通道整体 ×1.15 后重跑 ⇒ 均值 0.575 越界即红（实测：千分比 574）。
 ground_detail_texture_is_mean_preserving
+backlit_sky_bounce_is_gated_and_bounded

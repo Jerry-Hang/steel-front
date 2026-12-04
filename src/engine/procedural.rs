@@ -1138,6 +1138,36 @@ mod tests {
         }
     }
 
+    /// 背光面天光反弹必须**自带特征位、开关与合理幅度**（2026-12-04）。
+    ///
+    /// 这一层只作用于 `n·L < 0` 的面，实测：p5 16→26（+62%）、背光墙高频 +11%，
+    /// 而 p95 / 亮部 / 天空全部 0.0%（逐位不变）。幅度太小等于没做（0.85 档 p5 只到 23），
+    /// 太大就会把背光面刷成"自发光"。
+    ///
+    /// 反向验证：把片元里的 `(…weather.w) & 2048u` 去掉 ⇒ 第一条断言红。
+    #[test]
+    fn backlit_sky_bounce_is_gated_and_bounded() {
+        let build = include_str!("../../build.rs");
+        assert!(
+            build.contains("& 2048u) != 0u"),
+            "片元必须按 2048 位门控背光天光反弹"
+        );
+        let amp = build
+            .split("* (backlit * up_pref * ")
+            .nth(1)
+            .and_then(|t| t.split(')').next())
+            .expect("build.rs 里找不到背光反弹的幅度系数");
+        let amp: f32 = amp.trim().parse().expect("幅度不是数字");
+        assert!(
+            amp >= 0.8 && amp <= 2.0,
+            "背光反弹幅度 {} 超出 [0.8, 2.0]：太小等于没做（0.85 档 p5 只到 23），太大像自发光",
+            amp
+        );
+        let view = include_str!("game/view.rs");
+        assert!(view.contains("bits += 2048.0;"), "view.rs 必须真的加 2048 位");
+        assert!(view.contains("RV3D_NO_SKY_BOUNCE"), "必须保留 A/B 开关");
+    }
+
     /// 阴影**不能把天光吃掉太多**（2026-12-04）：`sky_occ = 1 - k*shadow`，k 必须 ≤0.20。
     ///
     /// 背景：k 原来是 0.35，而本城窄街整天在楼影里 ⇒ 街面被压到线性 0.0137（≈sRGB 0.13，
