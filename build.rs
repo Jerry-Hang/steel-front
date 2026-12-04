@@ -1560,6 +1560,30 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             * (1.0 - smoothstep(0.05, 0.30, footprint_major));
         mixed = mixed * mix(1.0, gmod, gdetail * detail_fade);
     }
+    // 🛣 **中距地面细节**（2026-12-04）：近距那一层按 gpx 在 0.25m/像素就退出（约 30–40m），
+    // 更远的地面退回"512² 覆盖 512m"的烘焙图（1m/纹素）⇒ 中景广场/街道是一片平灰，
+    // 正是"走到街上但地面没有材质"的观感来源。
+    // 做法：同一条细节图**再按 4 倍 tile 采一次**（等于把有效频率降低 4 倍），
+    // 只在中距窗口内以较低幅度参与（±10%），并把 mip 显式抬一档避免走样。
+    //   窗口：gpx 从 0.10 → 0.20 满幅，到 1.00 → 1.80 m/像素退场（覆盖约 30–200m）。
+    // 判据：`ground_mid_detail_lifts_midrange_contrast` —— 中景框高频↑，天空/近景不变。
+    {
+        let mid_fade = (1.0 - smoothstep(0.10, 0.20, gpx))
+            * (1.0 - smoothstep(1.00, 1.80, gpx))
+            * (1.0 - smoothstep(3.0, 8.0, stretch));
+        if (mid_fade > 0.001 && (feature_bits & 128u) != 0u) {
+            let tile_mid = GROUND_DETAIL_METRES * 4.0;
+            let lvl_mid = log2(max(gpx / (GROUND_DETAIL_TEXEL_M * 4.0), 1.0)) + 1.0;
+            let gmid = textureSampleLevel(ground_detail_tex, texture_sampler,
+                                          input.world_pos.xz / tile_mid, lvl_mid).rgb;
+            // 中距层用**分区权重**（与近距同源）：没有 `gw` 时退回沥青单通道。
+            let gw_mid = select(vec3<f32>(1.0, 0.0, 0.0),
+                                vec3<f32>(zone_road, zone_walk, 1.0 - zone_road - zone_walk),
+                                (feature_bits & 1u) != 0u);
+            let gm = dot(gmid, gw_mid) * GROUND_DETAIL_GAIN;
+            mixed = mixed * mix(1.0, clamp(gm, 0.80, 1.25), mid_fade);
+        }
+    }
     // 🌧 雨天地面积水（2026-10-31）：低频噪声成片 → 压暗 albedo，配合既有湿面高光就是"水洼"。
     // 只在湿面已开（weather.y>0）时生效；`RV3D_NO_WET` 那条路会自动把它一起关掉。
     if (light_data.weather.y > 0.01 && (feature_bits & 16u) != 0u) {

@@ -1096,6 +1096,25 @@ mod tests {
         assert_eq!((linear_to_srgb(0.001) * 255.0).round() as u32, 3);
     }
 
+    /// 中距地面细节层必须**自带特征位与 A/B 开关**（2026-12-04）。
+    ///
+    /// 这一层是纯着色器效果、没有可单测的 Rust 函数 ⇒ 判据只能钉**接线**：
+    /// 片元按 `feature_bits & 128` 门控、`view.rs` 真的把 128 位加进 `bits`、
+    /// 且存在 `RV3D_NO_GROUND_MID`（否则以后没人能 A/B 它）。
+    ///
+    /// 反向验证：把片元里的 `(feature_bits & 128u) != 0u` 去掉 ⇒ 第一条断言红。
+    #[test]
+    fn ground_mid_detail_has_its_own_feature_bit() {
+        let build = include_str!("../../build.rs");
+        assert!(
+            build.contains("(feature_bits & 128u) != 0u"),
+            "片元必须按 `feature_bits & 128u` 门控中距地面细节层"
+        );
+        let view = include_str!("game/view.rs");
+        assert!(view.contains("bits += 128.0;"), "`view.rs` 必须把 128 位加进 feature bits");
+        assert!(view.contains("RV3D_NO_GROUND_MID"), "必须保留 `RV3D_NO_GROUND_MID` 开关");
+    }
+
     /// 🔴 **砖块明度不能在砖中心出现阶跃**（2026-10-19 外部复核第 5 条）。
     ///
     /// 旧实现 `tone` 用裸 `u*8.0` 且不加错缝 `off`，而砖缝按 `SKIN_BRICK_COLS=4` 排布

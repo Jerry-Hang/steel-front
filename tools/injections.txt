@@ -157,3 +157,5 @@ gizmo_mouse_drag_moves_along_the_picked_axis | src/engine/gizmo.rs |     let axi
 ai_roundtrip_matches_every_field_of_every_entity | src/engine/scene_io.rs |         if let Some(m) = fresh.mesh_of(*old) { |         if let Some(m) = fresh.mesh_of(*old).filter(|_| false) {
 destructible_cover_blocks_the_blast_that_destroys_it | src/engine/game/projectiles.rs |                 self.damage_obstacle(i, damage * fall * EXPLOSION_OBSTACLE_FACTOR); |                 let _ = (i, damage, fall);
 ai_command_chain_spawn_drag_save_load_roundtrips | src/engine/plugin.rs |             ctx.selection = Some(id); |             let _ = id; | all
+
+ground_mid_detail_has_its_own_feature_bit | build.rs | if (mid_fade > 0.001 && (feature_bits & 128u) != 0u) { | if (mid_fade > 0.001) {

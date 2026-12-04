@@ -386,6 +386,12 @@ impl Game {
         if crate::syscfg::flag("RV3D_BASE_ONLY") {
             bits += 64.0;
         }
+        // 128 = **中距地面细节**（2026-12-04）：近距细节层在 0.25m/像素就退出（约 30–40m），
+        // 更远的地面退回 1m/纹素的烘焙图 ⇒ 中景一片平灰。这一位单独关掉它做 A/B：
+        // 同一个二进制、只差环境变量，比"两个二进制"干净。
+        if !crate::syscfg::flag("RV3D_NO_GROUND_MID") {
+            bits += 128.0;
+        }
         lu.weather = glam::Vec4::new(rain, wet, self.time, bits);
         lu
     }
