@@ -133,7 +133,10 @@ def exposure_ao(z, floor_h):
 # ============================================================== wall with openings
 def wall_panel(part, run, sign, at, thick, u0, u1, z0, z1, col,
                openings=(), joints=(), floor_h=3.15, backing=None,
-               revealed=True, jamb_ao=0.40):
+               # jamb_ao（2026-12-04）：0.40 → 0.18。走廊式 reveal 的**后壁**亮度，
+               # 原来 40% 在 1.7m 眼高下几乎读不出"这是洞"，窗格与墙面糊成一片。
+               # 只改顶点色、不动几何 ⇒ 尺寸契约（摆放/导航的唯一真源）不会漂。
+               revealed=True, jamb_ao=0.18):
     """A facade plane with real punched openings, reveals, sills and panel joints.
 
     `run` is the axis the wall RUNS along ('x' or 'y'); `at` is the coordinate on
@@ -260,7 +263,7 @@ def wall_panel(part, run, sign, at, thick, u0, u1, z0, z1, col,
         # backing seals the hole at the back of the reveal so the shell stays
         # watertight and nothing is visible through the building
         bc = backing if backing is not None else C["glass"]
-        kk = exposure_ao(za, floor_h) * 0.85
+        kk = exposure_ao(za, floor_h) * 0.55
         add_quad_n(part, pt(ua, inner, za), pt(ub, inner, za),
                    pt(ub, inner, zb), pt(ua, inner, zb),
                    (_ao(bc, kk),) * 4, out_n)
