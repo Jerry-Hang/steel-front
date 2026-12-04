@@ -1096,6 +1096,29 @@ mod tests {
         assert_eq!((linear_to_srgb(0.001) * 255.0).round() as u32, 3);
     }
 
+    /// 阴影**不能把天光吃掉太多**（2026-12-04）：`sky_occ = 1 - k*shadow`，k 必须 ≤0.20。
+    ///
+    /// 背景：k 原来是 0.35，而本城窄街整天在楼影里 ⇒ 街面被压到线性 0.0137（≈sRGB 0.13，
+    /// 等于全黑），地面细节层全部失去可测效果。k=0.15 实测：路面 +41%、p5 +24%、
+    /// **p95 与亮部 0.0%**、路面高频 +12%。
+    ///
+    /// 反向验证：把 shader 里的 `0.15 * shadow_factor` 改回 `0.35` ⇒ 本条红。
+    #[test]
+    fn shadow_keeps_most_of_the_sky_light() {
+        let build = include_str!("../../build.rs");
+        let k = build
+            .split("let sky_occ = 1.0 - ")
+            .nth(1)
+            .and_then(|t| t.split(" * shadow_factor").next())
+            .expect("build.rs 里找不到 sky_occ 定义");
+        let k: f32 = k.trim().parse().expect("sky_occ 的系数不是数字");
+        assert!(
+            k <= 0.20,
+            "阴影吃天光的系数是 {k}：>0.20 会把阴影区压成近黑（实测 0.35 时街面 sRGB≈0.13）"
+        );
+        assert!(k >= 0.05, "系数 {k} 太小 ⇒ 阴影会失去厚重感（0.05 时 p95 已开始掉）");
+    }
+
     /// 诊断直出通道必须**自带特征位与开关**（2026-12-04）。
     ///
     /// 这一位（1024）是这个仓库里"查视觉缺陷"最省时间的一件工具：它把

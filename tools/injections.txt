@@ -161,3 +161,5 @@ ai_command_chain_spawn_drag_save_load_roundtrips | src/engine/plugin.rs |       
 ground_mid_detail_has_its_own_feature_bit | build.rs | if (mid_fade > 0.001 && (feature_bits & 128u) != 0u) { | if (mid_fade > 0.001) {
 
 vcol_debug_channel_has_its_own_feature_bit | build.rs | if ((bits & 1024u) != 0u) { | if (false) {
+
+shadow_keeps_most_of_the_sky_light | build.rs | let sky_occ = 1.0 - 0.15 * shadow_factor; | let sky_occ = 1.0 - 0.35 * shadow_factor;

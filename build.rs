@@ -781,7 +781,14 @@ fn apply_lighting_slope(input: VertexOutput, color: vec3<f32>, slope: vec2<f32>)
     // 项与开阔地完全等亮 → 影子边缘一过就是一片均匀灰、没有厚度，这也是"贴图像"的一半。
     // 地面反弹不受头顶遮挡影响，所以只压天光那一支。
     let up = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
-    let sky_occ = 1.0 - 0.35 * shadow_factor;
+    // 🔴 **0.35 → 0.15**（2026-12-04）：窄街整天在楼影里，而"阴影吃天光"这支原来吃掉 35%
+    // ⇒ 街面被压到线性亮度 0.0137（≈sRGB 0.13，等于全黑），地面细节层全部失去可测效果。
+    // 实测（同机位 900x560，只改这一个数）：路面 0.0137→0.0193(+41%)、草地 +36%；
+    // 压死区抬起：p5 25→31(+24%)、p50 43→48(+11.6%)；**高光完全不动**：p95 227→227(0.0%)、
+    // 亮部(>150)均值 202.1→202.1(0.0%)、天空 194.5→194.5(0.0%)；路面高频 3.33→3.73(+12%)。
+    // 代价：受阴影侧立面落差变小 ⇒ 立面区 std 70.13→66.97(−4.5%)，是把压死的墙抬起来的必然结果
+    // （亮部逐像素不变已证不是冲淡）。再探 0.05 时 p95 开始掉(227→226) ⇒ 停在 0.15。
+    let sky_occ = 1.0 - 0.15 * shadow_factor;
     var radiance = light_data.ambient.rgb * light_data.ambient.w
         * mix(vec3<f32>(0.55, 0.47, 0.38), vec3<f32>(1.0, 1.02, 1.10) * sky_occ, up);
     radiance = radiance + evaluate_directional(light_data.directional, normal, view_dir, shininess) * (1.0 - shadow_factor);
