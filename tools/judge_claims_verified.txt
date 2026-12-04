@@ -413,3 +413,4 @@ destructible_cover_blocks_the_blast_that_destroys_it
 # ctx.selection 有 4 处 ⇒ all；去掉后 drag 落到玩家身上，红
 ai_command_chain_spawn_drag_save_load_roundtrips
 ground_mid_detail_has_its_own_feature_bit
+vcol_debug_channel_has_its_own_feature_bit

@@ -159,3 +159,5 @@ destructible_cover_blocks_the_blast_that_destroys_it | src/engine/game/projectil
 ai_command_chain_spawn_drag_save_load_roundtrips | src/engine/plugin.rs |             ctx.selection = Some(id); |             let _ = id; | all
 
 ground_mid_detail_has_its_own_feature_bit | build.rs | if (mid_fade > 0.001 && (feature_bits & 128u) != 0u) { | if (mid_fade > 0.001) {
+
+vcol_debug_channel_has_its_own_feature_bit | build.rs | if ((bits & 1024u) != 0u) { | if (false) {

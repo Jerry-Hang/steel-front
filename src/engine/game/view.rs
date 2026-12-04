@@ -392,6 +392,11 @@ impl Game {
         if !crate::syscfg::flag("RV3D_NO_GROUND_MID") {
             bits += 128.0;
         }
+        // 1024 = 诊断直出（RV3D_DEBUG_VCOL=1）：R=flat_flag/3, G=1-|n.y|, B=顶点色亮度。
+        // 用来一把切开"基色错"还是"光照错"，别再靠猜阈值（本仓教训 27）。
+        if crate::syscfg::flag("RV3D_DEBUG_VCOL") {
+            bits += 1024.0;
+        }
         lu.weather = glam::Vec4::new(rain, wet, self.time, bits);
         lu
     }

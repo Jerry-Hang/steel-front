@@ -905,6 +905,27 @@ fn wet_ground(col: vec3<f32>, input: VertexOutput) -> vec3<f32> {
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     // 画面功能位掩码（weather.w）：1=地面分层、2=立面层线、4=枪体明暗。
+
+    // 🔬 **诊断直出通道**（2026-12-04，位 1024 / `RV3D_DEBUG_VCOL=1`）。
+    // 作用：把"到底是**基色**错还是**光照**错"一次切开 —— 查"窗洞读不出来"时，
+    // 我连续两轮靠猜阈值写掩码（结果 0.01% / 0.13%，等于没生效），最后靠这条通道
+    // 一眼看出：**窗玻璃的顶点色是纯黑、墙面是米色**，而两者的 `base`（贴上材质后）
+    // 完全同色（线性亮度 0.186 vs 0.189）⇒ 任何按 `base` 写的判据都不可能区分玻璃。
+    // 通道含义：R = flat_flag/3（1.25 ⇒ 0.42，可判 authored；1.69 之类就是别的路径），
+    //           G = 1-|n.y|（0=水平面、1=竖直面），
+    //           B = input.color 的亮度（窗玻璃≈0、墙面≈0.75）。
+    // ⚠ 三个通道都是**线性值写到 sRGB 帧缓冲**，读图时别再信"看到的就是数"。
+    {
+        let bits = u32(round(light_data.weather.w));
+        if ((bits & 1024u) != 0u) {
+            let vdir_d = normalize(input.view_dir);
+            let nrm_d = select(safe_face_normal(input.world_pos, vdir_d),
+                               input.normal / max(length(input.normal), 1e-6),
+                               length(input.normal) > 1e-3);
+            return vec4<f32>(input.flat_flag / 3.0, 1.0 - abs(nrm_d.y),
+                             dot(input.color, vec3<f32>(0.2126, 0.7152, 0.0722)), 1.0);
+        }
+    }
     let feature_bits = u32(round(light_data.weather.w));
     // ---- 运动向量调试可视化（RV3D_MV_DEBUG=1，2026-10-11）----
     // 这是**运动向量的验收工具**：MV 的符号 / 单位 / 是否恒 0，只能靠它看出来。

@@ -1096,6 +1096,29 @@ mod tests {
         assert_eq!((linear_to_srgb(0.001) * 255.0).round() as u32, 3);
     }
 
+    /// 诊断直出通道必须**自带特征位与开关**（2026-12-04）。
+    ///
+    /// 这一位（1024）是这个仓库里"查视觉缺陷"最省时间的一件工具：它把
+    /// `flat_flag` / 法线 / 顶点色亮度三条信息一次画到屏幕上，能立即分开
+    /// 「基色错」与「光照错」。没有它就会退化成猜阈值（本轮先白试了两轮）。
+    ///
+    /// 反向验证：把片元里的 `(bits & 1024u) != 0u` 删掉 ⇒ 第一条断言红。
+    #[test]
+    fn vcol_debug_channel_has_its_own_feature_bit() {
+        let build = include_str!("../../build.rs");
+        assert!(
+            build.contains("(bits & 1024u) != 0u"),
+            "片元必须有 1024 位的直出分支"
+        );
+        assert!(
+            build.contains("input.flat_flag / 3.0"),
+            "直出通道的 R 必须编码 flat_flag/3（1.25 ⇒ 0.42）"
+        );
+        let view = include_str!("game/view.rs");
+        assert!(view.contains("bits += 1024.0;"), "view.rs 必须真的加 1024 位");
+        assert!(view.contains("RV3D_DEBUG_VCOL"), "必须保留 RV3D_DEBUG_VCOL 开关");
+    }
+
     /// 中距地面细节层必须**自带特征位与 A/B 开关**（2026-12-04）。
     ///
     /// 这一层是纯着色器效果、没有可单测的 Rust 函数 ⇒ 判据只能钉**接线**：
