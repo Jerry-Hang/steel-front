@@ -420,4 +420,4 @@ shadow_keeps_most_of_the_sky_light
 # 每通道整体 ×1.15 后重跑 ⇒ 均值 0.575 越界即红（实测：千分比 574）。
 ground_detail_texture_is_mean_preserving
 backlit_sky_bounce_is_gated_and_bounded
-soldier_flat_flag_matches_the_renderer_constant
+soldier_authored_flag_is_never_overwritten_in_vertex_shader

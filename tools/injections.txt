@@ -166,4 +166,4 @@ shadow_keeps_most_of_the_sky_light | build.rs | let sky_occ = 1.0 - 0.15 * shado
 
 backlit_sky_bounce_is_gated_and_bounded | build.rs | & 2048u) != 0u | & 2048u) != 1u
 
-soldier_flat_flag_matches_the_renderer_constant | build.rs | const SOLDIER_INSTANCE_BASE: u32 = 83011u; | const SOLDIER_INSTANCE_BASE: u32 = 83010u;
+soldier_authored_flag_is_never_overwritten_in_vertex_shader | build.rs | if (instance_index == 83009u) { | if (instance_index >= 83011u) { output.flat_flag = 1.05; } if (instance_index == 83009u) {

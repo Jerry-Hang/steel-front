@@ -7561,3 +7561,30 @@ authored 档，而砌体皮肤的闸是 `flat_flag < 1.02` —— **1.25 本来�
 RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_CAM=1 ./target/release/steel-front`
 ⚠ `RV3D_NPC_CAM` **不是逐字节可复现的机位**（背景会动）；比对必须落在**同一张探针掩膜**上，
 且探针构建要与被比较的两次构建使用同一帧号/同一开关。
+
+---
+
+### 2026-12-05 · 任务 1–4 收尾与纠偏（助手批）
+
+#### 1. 更正 `547a750` 士兵 `flat_flag = 1.05` 回归并升级判据
+- **纠偏（作废前文关于「士兵与墙同值 `1.00`、用 `1.05` 去掉砌体砖纹」的说法）**：
+  - `src/engine/renderer/parts.rs:349`（`set_npc_visuals`）与 `:425`（`set_dead_bodies`）原本就为士兵实例写入 `tint[3] = 6.0`（`Shape::Authored`）；在 `build.rs` `vs_main` 中该分支已经输出 `flat_flag = 1.25` 与 `authored_mesh = true`，且 `SOLDIER_INSTANCE_BASE (83011) >= NPC_INSTANCE_BASE (73729)`（`1.00` 是更低槽区的 `MARKER` 默认值）。
+  - `547a750` 追加 `output.flat_flag = 1.05` 反而在 `authored_mesh = true` 之后把士兵覆盖出 `authored` 区间（片元 `let authored = input.flat_flag > 1.1 && input.flat_flag < 1.4`），且 `1.25` 与 `1.05` 都不在 `< 1.02` 砌体门限内，并不成立"去砖纹"因果。
+- **修复与真求值判据**：
+  - 已从 `build.rs` 删除 `SOLDIER_INSTANCE_BASE` / `SOLDIER_INSTANCE_COUNT` 常量及其 `output.flat_flag = 1.05` 分支，并用 `cargo build --release` 重新编译输出 `assets/triangle.vert.spv`。
+  - `src/engine/renderer/tests_geom.rs` 已将字符串匹配 `soldier_flat_flag_matches_the_renderer_constant` 替换为 `soldier_authored_flag_is_never_overwritten_in_vertex_shader`：解析 `parts.rs` 活体/尸体两处 `soldier_parts.push` 的 `tint[3]`，对 `vs_main` 语句做源码顺序求值，确认 `[SOLDIER_INSTANCE_BASE, +1, +MAX_SOLDIER_INSTANCES-1]` 均稳定输出 `flat_flag = 1.25`（严格落入片元 `authored` 区间）且 `fade = 1.0`，而 `tint.w = 1.0`、`GUN_INSTANCE_INDEX(83009)` 与 `EMISSIVE_SLOT_BASE` 保持隔离。
+  - `tools/injections.txt` 与 `tools/judge_claims_verified.txt` 已同步改名；`python3 tools/inject_check.py --only soldier_authored_flag_is_never_overwritten_in_vertex_shader` 实测确认插入 `if (instance_index >= 83011u) { output.flat_flag = 1.05; }` 后测试变红并洁净恢复。
+
+#### 2. 中街「棕色无窗方块」实证定位（`RV3D_CAM='fly:-97,1.7,62:0,0'`）
+- **结论**：非 marker 代理盒、非 `city_chunks`、非生成式纹理、`RV3D_NO_PROP_LOD` 与 `city.rs` 调色板均无关；该体块实为 `props::merge_binned_impl` 中的 **GLB 道具 `#77 downtown_large`**（置于 `(1,3) shop_block` 中列 `(-82.50, 0.00, 27.50)`，`yaw = 3.142 (π)`，`scale = 0.571`，世界包围盒 `(-88.39, 0.00, 22.75)..(-76.61, 15.98, 32.25)`；左右两侧为 `#76 building_tall` 于 `(-97.00, 27.50)` 与 `#78 building_block` 于 `(-68.00, 27.50)`）。
+- **双因叠加**：
+  1. **不对称 GLB 资产 + `city.rs` 朝向约定相反**：实查 `assets/props/downtown_large.glb`（23,855 顶点 / 13,536 三角）仅在 `+Z`（1,789 外朝三角、11,460 顶点，含门廊与 6 层凹窗洞）与 `-X`（1,395 外朝三角、9,444 顶点）建模立面，而 **`-Z`（540 外朝三角、2,801 顶点，`dark_window_tris = 0`）与 `+X`（456 外朝三角、2,430 顶点，`dark_window_tris = 0`）为无窗实心盲墙**（`COLOR_0` 为 `(0.40,0.37,0.35)` / `(0.43,0.32,0.25)`）。但 `city.rs:399-414` / `:692-697` 固定假设建筑正面为 `-Z`，排布 `yaw = π` 恰好把 `-Z` 与 `+X` 两面无窗盲墙转朝街道 `+Z` 侧相机（`downtown_medium` / `downtown_small` 亦有 `+Z` 多窗、背侧少/无窗的同构不对称）。
+  2. **图集第 `(1,2)` 格纯棕纹理 + 层线效果**：该 GLB `TEXCOORD_0` 落在 `u ∈ [0.250, 0.500], v ∈ [0.501, 0.750]`，对应 `assets/textures/prop_atlas.png` 的均匀棕灰泥区块（`avg_rgb = [181.0, 162.1, 132.1]`、`dark_px (<80) = 0`），经片元 `prop_atlas_tex` 调制及 `build.rs:1415-1417` 的 `FLOOR_H=3.15` 水平层线后呈现为带横缝的棕色无窗大块。
+- **取证对比**（均使用无头 iGPU `RV3D_GPU=igpu RV3D_HEADLESS=1 RV3D_HEADLESS_SIZE=900x560 RV3D_AUTOSTART=1 RV3D_SHOT_AT=9 RV3D_EXIT_AFTER=13 RV3D_EDIT=1 RV3D_NO_HUD=1`，临时诊断日志已从 `src/engine/props.rs` 回退）：
+  - 基线 `/tmp/steel_front_1796461263.png`（`fly:-97,1.7,62:0,0`，780,162 B）：盲墙 `[560..700, 120..260]` 平均像素 `[84.5, 66.2, 51.3]`，`dark_px(max<60) = 2,210 / 19,600`（邻楼 `building_tall` 窗区 `[380..515, 140..235]` 为 `4,073 / 12,825`）。
+  - `RV3D_NO_PROPS=1` 对照 `/tmp/steel_front_1796461313.png`（719,828 B）：三栋楼及该棕色方块完全消失，仅余雨棚等 `marker=1102`，排除非道具绘制路径。
+  - 对侧视角 `/tmp/steel_front_1796461461.png`（`fly:-82.5,8.0,12.0:180,5`，827,821 B）：`downtown_large` 的 `+Z` 侧显现出完整大门框、壁柱与 6 层凹进窗框几何，证实正背面颠倒与背面无窗。
+
+#### 3. 设计与核查交付物指针
+- `2026-12-05` GPU 逐顶点蒙皮与角色材质贴图接入方案：[PLAN-gpu-skin.md](file:///home/jerry/Work/steel-front/docs/PLAN-gpu-skin.md)（零改 `src/`）。
+- `2026-12-05` 文档与判据一致性只读核查报告：[AUDIT-2026-12-05.md](file:///home/jerry/Work/steel-front/docs/AUDIT-2026-12-05.md)（未改 `AGENTS.md` 与 `docs/JUDGE-DEBT.md`）。

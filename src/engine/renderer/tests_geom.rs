@@ -75,32 +75,593 @@ mod marker_scale_tests {
 // ============================================================
 
 #[cfg(test)]
-    /// 士兵实例段必须与 `renderer` 侧常量**同源**，且片元能把它与墙区分开（2026-12-04）。
+    /// 士兵实例在顶点着色器中的 `flat_flag` 必须保持为 `Shape::Authored`（`1.25`）且不被后续槽位判断覆盖。
     ///
-    /// 背景（实测代价）：士兵走 `SOLDIER_INSTANCE_BASE` 的传统实例路径，顶点着色器只按
-    /// marker/NPC 分档 ⇒ 士兵 `flat_flag` 与混凝土墙**同为 1.00**，于是被"砌体皮肤"当成墙
-    /// **刷了一层砖纹**（裁剪图里士兵穿着砖）。修法 = 士兵段打 `flat_flag = 1.05`
-    /// （与"太小不吃砌体"的 marker 同值）。
+    /// 背景：士兵使用 `SOLDIER_INSTANCE_BASE`（83011..83779）走传统实例管线，`parts.rs` 的
+    /// `set_npc_visuals` 与 `set_dead_bodies` 为其传入 `tint.w = 6.0`（`Shape::Authored`）。
+    /// 顶点着色器按求值顺序先按槽位设基准值，再对 `tint.w ∈ (5.5, 6.5)` 设 `flat_flag = 1.25`
+    /// 与 `authored_mesh = true`，随后只对 `83009` 枪槽与 `EMISSIVE_INSTANCE_BASE..+64` 做覆盖，
+    /// 最后对 `authored_mesh` 固定 `fade = 1.0`。若在 `authored_mesh` 之后追加士兵槽位覆盖，
+    /// 会把士兵打回非 authored 区间而误触发片元程序化效果。
     ///
-    /// 反向验证：把 build.rs 的 `SOLDIER_INSTANCE_BASE: u32 = 83011u` 改掉 ⇒ 红。
+    /// 反向验证：在 `build.rs` 的 `if (instance_index == 83009u) {` 前插入 `if (instance_index >= 83011u) { output.flat_flag = 1.05; } ` ⇒ 红。
     #[test]
-    fn soldier_flat_flag_matches_the_renderer_constant() {
+    fn soldier_authored_flag_is_never_overwritten_in_vertex_shader() {
+        use std::collections::HashMap;
+
+        #[derive(Clone, Debug, PartialEq)]
+        enum FadeState {
+            Const(f32),
+            DistanceFade,
+        }
+
+        #[derive(Clone, Debug)]
+        enum Stmt {
+            Simple(String),
+            IfChain(Vec<(Option<String>, Vec<Stmt>)>),
+        }
+
+        struct VsEvalState {
+            authored_mesh: bool,
+            flat_flag: Option<f32>,
+            fade: Option<FadeState>,
+        }
+
+        fn extract_wgsl<'a>(build_src: &'a str, name: &str) -> &'a str {
+            let marker = format!("const {name}: &str = r#\"");
+            let start = build_src
+                .find(&marker)
+                .unwrap_or_else(|| panic!("missing {name} in build.rs"))
+                + marker.len();
+            let rest = &build_src[start..];
+            let end = rest
+                .find("\"#;")
+                .unwrap_or_else(|| panic!("unterminated {name} in build.rs"));
+            &rest[..end]
+        }
+
+        fn strip_comments(src: &str, preserve_strings: bool) -> String {
+            let bytes = src.as_bytes();
+            let mut out = String::with_capacity(src.len());
+            let mut i = 0;
+            let mut in_str = false;
+            while i < bytes.len() {
+                if preserve_strings && in_str {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        out.push(bytes[i] as char);
+                        out.push(bytes[i + 1] as char);
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        in_str = false;
+                    }
+                    let ch = src[i..].chars().next().unwrap();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                    continue;
+                }
+                if preserve_strings && bytes[i] == b'"' {
+                    in_str = true;
+                    out.push('"');
+                    i += 1;
+                    continue;
+                }
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    while i < bytes.len() && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    i += 2;
+                    while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                        i += 1;
+                    }
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                let ch = src[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            out
+        }
+
+        fn eval_u32_expr(expr: &str, consts: &HashMap<String, u32>) -> Result<u32, String> {
+            let mut total: u64 = 0;
+            for part in expr.split('+') {
+                let tok = part.trim();
+                if tok.is_empty() {
+                    return Err(format!("empty u32 term in `{expr}`"));
+                }
+                if let Some(&v) = consts.get(tok) {
+                    total += v as u64;
+                } else {
+                    let num_str = tok.strip_suffix('u').unwrap_or(tok);
+                    let v: u32 = num_str
+                        .parse()
+                        .map_err(|_| format!("unrecognized u32 term `{tok}` in `{expr}`"))?;
+                    total += v as u64;
+                }
+            }
+            u32::try_from(total).map_err(|_| format!("u32 overflow in `{expr}`"))
+        }
+
+        fn parse_u32_consts(wgsl: &str) -> HashMap<String, u32> {
+            let mut map = HashMap::new();
+            for line in wgsl.lines() {
+                let l = line.trim();
+                let Some(rest) = l.strip_prefix("const ") else {
+                    continue;
+                };
+                let Some((lhs, rhs)) = rest.split_once('=') else {
+                    continue;
+                };
+                let Some((name, ty)) = lhs.split_once(':') else {
+                    continue;
+                };
+                if ty.trim() != "u32" {
+                    continue;
+                }
+                let expr = rhs.trim().trim_end_matches(';').trim();
+                if let Ok(val) = eval_u32_expr(expr, &map) {
+                    map.insert(name.trim().to_string(), val);
+                }
+            }
+            map
+        }
+
+        fn extract_balanced(src: &str, open: u8, close: u8) -> (usize, usize) {
+            let bytes = src.as_bytes();
+            let start = bytes
+                .iter()
+                .position(|&b| b == open)
+                .unwrap_or_else(|| panic!("missing `{}`", open as char));
+            let mut depth = 0usize;
+            for (idx, &b) in bytes.iter().enumerate().skip(start) {
+                if b == open {
+                    depth += 1;
+                } else if b == close {
+                    depth -= 1;
+                    if depth == 0 {
+                        return (start, idx);
+                    }
+                }
+            }
+            panic!("unbalanced delimiter `{}`", open as char);
+        }
+
+        fn extract_fn_body<'a>(src: &'a str, fn_name: &str) -> &'a str {
+            let sig = format!("fn {fn_name}(");
+            let pos = src
+                .find(&sig)
+                .unwrap_or_else(|| panic!("missing function {fn_name}"));
+            let (_, paren_end) = extract_balanced(&src[pos..], b'(', b')');
+            let after_params = &src[pos + paren_end + 1..];
+            let (brace_open, brace_close) = extract_balanced(after_params, b'{', b'}');
+            &after_params[brace_open + 1..brace_close]
+        }
+
+        fn starts_kw(s: &str, kw: &str) -> bool {
+            let Some(rest) = s.strip_prefix(kw) else {
+                return false;
+            };
+            rest.is_empty()
+                || !rest
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+
+        fn parse_stmts(mut s: &str) -> Vec<Stmt> {
+            let mut out = Vec::new();
+            loop {
+                s = s.trim_start();
+                if s.is_empty() {
+                    break;
+                }
+                if starts_kw(s, "if") {
+                    let mut branches = Vec::new();
+                    let mut cur = s;
+                    loop {
+                        cur = cur.trim_start();
+                        if starts_kw(cur, "if") {
+                            cur = cur[2..].trim_start();
+                            let (po, pc) = extract_balanced(cur, b'(', b')');
+                            let cond = cur[po + 1..pc].trim().to_string();
+                            cur = cur[pc + 1..].trim_start();
+                            let (bo, bc) = extract_balanced(cur, b'{', b'}');
+                            let body = parse_stmts(&cur[bo + 1..bc]);
+                            branches.push((Some(cond), body));
+                            cur = cur[bc + 1..].trim_start();
+                            if starts_kw(cur, "else") {
+                                cur = cur[4..].trim_start();
+                                if starts_kw(cur, "if") {
+                                    continue;
+                                }
+                                let (ebo, ebc) = extract_balanced(cur, b'{', b'}');
+                                let ebody = parse_stmts(&cur[ebo + 1..ebc]);
+                                branches.push((None, ebody));
+                                cur = &cur[ebc + 1..];
+                            }
+                            break;
+                        }
+                        panic!("expected if in branch chain");
+                    }
+                    out.push(Stmt::IfChain(branches));
+                    s = cur;
+                    continue;
+                }
+                let bytes = s.as_bytes();
+                let mut depth_brace = 0usize;
+                let mut semi = None;
+                for (i, &b) in bytes.iter().enumerate() {
+                    match b {
+                        b'{' => depth_brace += 1,
+                        b'}' => {
+                            if depth_brace > 0 {
+                                depth_brace -= 1;
+                            }
+                        }
+                        b';' if depth_brace == 0 => {
+                            semi = Some(i);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(end) = semi {
+                    let stmt_txt = s[..end].trim().to_string();
+                    if (stmt_txt.contains('{'))
+                        && (stmt_txt.contains("flat_flag")
+                            || stmt_txt.contains("authored_mesh")
+                            || stmt_txt.contains("output.fade"))
+                    {
+                        panic!("unsupported block statement mutating tracked state: {stmt_txt}");
+                    }
+                    out.push(Stmt::Simple(stmt_txt));
+                    s = &s[end + 1..];
+                } else {
+                    let rem = s.trim();
+                    if rem.contains("flat_flag")
+                        || rem.contains("authored_mesh")
+                        || rem.contains("output.fade")
+                    {
+                        panic!("unhandled trailing statement: {rem}");
+                    }
+                    break;
+                }
+            }
+            out
+        }
+
+        fn mentions_tracked(stmt: &Stmt) -> bool {
+            let has_kw = |t: &str| {
+                t.contains("flat_flag") || t.contains("authored_mesh") || t.contains("output.fade")
+            };
+            match stmt {
+                Stmt::Simple(s) => has_kw(s),
+                Stmt::IfChain(bs) => bs.iter().any(|(c, body)| {
+                    c.as_deref().is_some_and(has_kw) || body.iter().any(mentions_tracked)
+                }),
+            }
+        }
+
+        fn strip_outer_parens(mut s: &str) -> &str {
+            loop {
+                s = s.trim();
+                if !(s.starts_with('(') && s.ends_with(')')) {
+                    return s;
+                }
+                let bytes = s.as_bytes();
+                let mut depth = 0usize;
+                let mut wraps_all = true;
+                for (i, &b) in bytes.iter().enumerate() {
+                    if b == b'(' {
+                        depth += 1;
+                    } else if b == b')' {
+                        depth -= 1;
+                        if depth == 0 && i + 1 < bytes.len() {
+                            wraps_all = false;
+                            break;
+                        }
+                    }
+                }
+                if wraps_all {
+                    s = &s[1..s.len() - 1];
+                } else {
+                    return s;
+                }
+            }
+        }
+
+        fn split_top_level<'a>(s: &'a str, op: &str) -> Option<Vec<&'a str>> {
+            let bytes = s.as_bytes();
+            let opb = op.as_bytes();
+            let mut parts = Vec::new();
+            let mut depth = 0usize;
+            let mut last = 0usize;
+            let mut i = 0usize;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'(' => depth += 1,
+                    b')' => depth = depth.saturating_sub(1),
+                    _ if depth == 0 && bytes[i..].starts_with(opb) => {
+                        parts.push(&s[last..i]);
+                        i += opb.len();
+                        last = i;
+                        continue;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            if parts.is_empty() {
+                None
+            } else {
+                parts.push(&s[last..]);
+                Some(parts)
+            }
+        }
+
+        fn eval_cond(
+            cond: &str,
+            idx: u32,
+            tint_w: f32,
+            authored_mesh: bool,
+            consts: &HashMap<String, u32>,
+        ) -> Result<bool, String> {
+            let c = strip_outer_parens(cond);
+            if let Some(parts) = split_top_level(c, "||") {
+                for p in parts {
+                    if eval_cond(p, idx, tint_w, authored_mesh, consts)? {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
+            }
+            if let Some(parts) = split_top_level(c, "&&") {
+                for p in parts {
+                    if !eval_cond(p, idx, tint_w, authored_mesh, consts)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+            if let Some(rest) = c.strip_prefix('!') {
+                return Ok(!eval_cond(rest, idx, tint_w, authored_mesh, consts)?);
+            }
+            if c == "authored_mesh" {
+                return Ok(authored_mesh);
+            }
+            for op in ["==", "!=", ">=", "<=", ">", "<"] {
+                if let Some((lhs, rhs)) = c.split_once(op) {
+                    let lhs = lhs.trim();
+                    let rhs = rhs.trim();
+                    if lhs == "instance_index" {
+                        let rval = eval_u32_expr(rhs, consts)?;
+                        return Ok(match op {
+                            "==" => idx == rval,
+                            "!=" => idx != rval,
+                            ">=" => idx >= rval,
+                            "<=" => idx <= rval,
+                            ">" => idx > rval,
+                            "<" => idx < rval,
+                            _ => unreachable!(),
+                        });
+                    }
+                    if lhs == "inst.tint.w" {
+                        let rval: f32 = rhs
+                            .trim_end_matches('f')
+                            .parse()
+                            .map_err(|_| format!("bad f32 rhs `{rhs}`"))?;
+                        return Ok(match op {
+                            "==" => (tint_w - rval).abs() < 1e-6,
+                            "!=" => (tint_w - rval).abs() >= 1e-6,
+                            ">=" => tint_w >= rval,
+                            "<=" => tint_w <= rval,
+                            ">" => tint_w > rval,
+                            "<" => tint_w < rval,
+                            _ => unreachable!(),
+                        });
+                    }
+                    return Err(format!("unsupported comparison `{lhs} {op} {rhs}`"));
+                }
+            }
+            Err(format!("unsupported condition `{c}`"))
+        }
+
+        fn run_stmts(
+            stmts: &[Stmt],
+            idx: u32,
+            tint_w: f32,
+            consts: &HashMap<String, u32>,
+            st: &mut VsEvalState,
+        ) {
+            for stmt in stmts {
+                if !mentions_tracked(stmt) {
+                    continue;
+                }
+                match stmt {
+                    Stmt::Simple(s) => {
+                        let Some((lhs, rhs)) = s.split_once('=') else {
+                            panic!("unexpected non-assignment tracked statement: {s}");
+                        };
+                        let lhs = lhs.trim();
+                        let rhs = rhs.trim();
+                        if lhs == "var authored_mesh" || lhs == "authored_mesh" {
+                            st.authored_mesh = match rhs {
+                                "true" => true,
+                                "false" => false,
+                                _ => panic!("non-const authored_mesh rhs: {rhs}"),
+                            };
+                        } else if lhs == "output.flat_flag" {
+                            let val: f32 = rhs
+                                .trim_end_matches('f')
+                                .parse()
+                                .unwrap_or_else(|_| panic!("non-const flat_flag rhs: {rhs}"));
+                            st.flat_flag = Some(val);
+                        } else if lhs == "output.fade" {
+                            if rhs.contains("smoothstep") {
+                                st.fade = Some(FadeState::DistanceFade);
+                            } else {
+                                let val: f32 = rhs
+                                    .trim_end_matches('f')
+                                    .parse()
+                                    .unwrap_or_else(|_| panic!("non-const fade rhs: {rhs}"));
+                                st.fade = Some(FadeState::Const(val));
+                            }
+                        } else {
+                            panic!("unsupported assignment to tracked state: {s}");
+                        }
+                    }
+                    Stmt::IfChain(branches) => {
+                        for (cond_opt, body) in branches {
+                            let matched = match cond_opt {
+                                Some(cond) => eval_cond(
+                                    cond,
+                                    idx,
+                                    tint_w,
+                                    st.authored_mesh,
+                                    consts,
+                                )
+                                .unwrap_or_else(|e| {
+                                    panic!("cannot evaluate vs_main condition `{cond}`: {e}")
+                                }),
+                                None => true,
+                            };
+                            if matched {
+                                run_stmts(body, idx, tint_w, consts, st);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let build = include_str!("../../../build.rs");
-        let n = build
-            .split("const SOLDIER_INSTANCE_BASE: u32 = ")
-            .nth(1)
-            .and_then(|t| t.split('u').next())
-            .expect("build.rs 里找不到 SOLDIER_INSTANCE_BASE");
-        let n: u32 = n.trim().parse().expect("不是数字");
-        assert_eq!(
-            n,
-            crate::engine::renderer::SOLDIER_INSTANCE_BASE,
-            "build.rs 注入的士兵段基址与 renderer 侧常量分叉了"
-        );
+        let vs_raw = extract_wgsl(build, "VERTEX_SHADER_WGSL");
+        let fs_raw = extract_wgsl(build, "FRAGMENT_SHADER_WGSL");
+        let vs = strip_comments(vs_raw, false);
+        let fs = strip_comments(fs_raw, false);
+
+        let consts = parse_u32_consts(&vs);
+        let emissive_base = *consts
+            .get("EMISSIVE_INSTANCE_BASE")
+            .expect("missing EMISSIVE_INSTANCE_BASE in VERTEX_SHADER_WGSL");
+        assert_eq!(emissive_base, crate::engine::renderer::EMISSIVE_SLOT_BASE);
         assert!(
-            build.contains("output.flat_flag = 1.05;"),
-            "士兵段必须打 flat_flag = 1.05，否则会被砌体皮肤当墙刷砖纹"
+            crate::engine::renderer::SOLDIER_INSTANCE_BASE
+                > crate::engine::renderer::PROP_INSTANCE_INDEX
+                && crate::engine::renderer::SOLDIER_INSTANCE_BASE
+                    > crate::engine::renderer::GUN_INSTANCE_INDEX
+                && crate::engine::renderer::SOLDIER_INSTANCE_BASE >= emissive_base + 64,
+            "SOLDIER_INSTANCE_BASE overlaps lower instance slots"
         );
+
+        let vs_body = extract_fn_body(&vs, "vs_main");
+        let vs_stmts = parse_stmts(vs_body);
+
+        let authored_line = fs
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("let authored = input.flat_flag >"))
+            .expect("missing fragment authored classification");
+        let gt_part = authored_line
+            .split("input.flat_flag >")
+            .nth(1)
+            .and_then(|t| t.split("&&").next())
+            .expect("missing lower bound in authored gate");
+        let lt_part = authored_line
+            .split("input.flat_flag <")
+            .nth(1)
+            .and_then(|t| t.split(';').next())
+            .expect("missing upper bound in authored gate");
+        let frag_min: f32 = gt_part.trim().parse().expect("bad authored lower bound");
+        let frag_max: f32 = lt_part.trim().parse().expect("bad authored upper bound");
+
+        let eval_vs = |idx: u32, tint_w: f32| {
+            let mut st = VsEvalState {
+                authored_mesh: false,
+                flat_flag: None,
+                fade: None,
+            };
+            run_stmts(&vs_stmts, idx, tint_w, &consts, &mut st);
+            st
+        };
+
+        fn extract_soldier_tint_w(body: &str, fn_name: &str) -> f32 {
+            let push_pos = body
+                .find("soldier_parts.push(")
+                .unwrap_or_else(|| panic!("missing soldier_parts.push in {fn_name}"));
+            let (po, pc) = extract_balanced(&body[push_pos..], b'(', b')');
+            let push_arg = &body[push_pos + po..=push_pos + pc];
+            let arr_slice = if let Some(tp) = push_arg.find("tint:") {
+                let (bo, bc) = extract_balanced(&push_arg[tp..], b'[', b']');
+                &push_arg[tp + bo + 1..tp + bc]
+            } else {
+                assert!(
+                    push_arg.contains("tint"),
+                    "missing tint field in {fn_name} soldier_parts.push"
+                );
+                let prefix = &body[..push_pos];
+                let let_pos = prefix
+                    .rfind("let tint =")
+                    .unwrap_or_else(|| panic!("missing `let tint =` before soldier_parts.push in {fn_name}"));
+                let (bo, bc) = extract_balanced(&prefix[let_pos..], b'[', b']');
+                &prefix[let_pos + bo + 1..let_pos + bc]
+            };
+            let elems: Vec<&str> = arr_slice
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            assert_eq!(
+                elems.len(),
+                4,
+                "{fn_name} soldier tint must have 4 elements, got {arr_slice}"
+            );
+            elems[3]
+                .parse::<f32>()
+                .unwrap_or_else(|_| panic!("{fn_name} soldier tint.w is not numeric: {}", elems[3]))
+        }
+
+        let parts = strip_comments(include_str!("parts.rs"), true);
+        let live_tint_w = extract_soldier_tint_w(extract_fn_body(&parts, "set_npc_visuals"), "set_npc_visuals");
+        let dead_tint_w = extract_soldier_tint_w(extract_fn_body(&parts, "set_dead_bodies"), "set_dead_bodies");
+
+        let base = crate::engine::renderer::SOLDIER_INSTANCE_BASE;
+        let last = base + crate::engine::renderer::MAX_SOLDIER_INSTANCES - 1;
+        for (kind, tint_w) in [("live", live_tint_w), ("dead", dead_tint_w)] {
+            for soldier_slot in [base, base + 1, last] {
+                let st = eval_vs(soldier_slot, tint_w);
+                let ff = st.flat_flag.expect("soldier slot did not set flat_flag");
+                assert!(
+                    ff > frag_min && ff < frag_max && (ff - 1.25).abs() < 1e-5,
+                    "{kind} soldier slot {soldier_slot} (tint.w={tint_w}) evaluated flat_flag={ff}, expected 1.25 inside authored ({frag_min}..{frag_max})"
+                );
+                assert_eq!(
+                    st.fade,
+                    Some(FadeState::Const(1.0)),
+                    "{kind} soldier slot {soldier_slot} authored fade must lock to 1.0"
+                );
+            }
+        }
+
+        let unauthored = eval_vs(base, 1.0);
+        assert_eq!(unauthored.flat_flag, Some(2.0));
+        assert_eq!(unauthored.fade, Some(FadeState::DistanceFade));
+
+        let gun = eval_vs(crate::engine::renderer::GUN_INSTANCE_INDEX, live_tint_w);
+        assert_eq!(gun.flat_flag, Some(3.0));
+        assert_eq!(gun.fade, Some(FadeState::Const(1.0)));
+
+        let emissive = eval_vs(crate::engine::renderer::EMISSIVE_SLOT_BASE, 0.0);
+        assert_eq!(emissive.flat_flag, Some(1.0));
+        assert_eq!(emissive.fade, Some(FadeState::Const(2.0)));
     }
 
 mod instance_slot_layout_tests {

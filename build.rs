@@ -51,17 +51,6 @@ const NPC_SPH_BASE: u32 = NPC_INSTANCE_BASE + 6144u;
 // 槽位 >= 该值的实例为「自发光」实体（爆炸闪光等）：片元跳过光照与贴图混合，直出纯色。
 // 必须与 renderer.rs 的 EMISSIVE_SLOT_BASE 同步（NPC 区 3×3072：
 // 盒体段 + 圆柱段（四肢）+ 球体段（头），见 NPC_SLOT_BASE/NPC_CYL_SLOT_BASE/NPC_SPH_SLOT_BASE）。
-// 🔴 **士兵实例段**（2026-12-04）：`SOLDIER_INSTANCE_BASE = PROP_INSTANCE_INDEX + 1`（= 83011），
-// 与 `renderer/gpu_layout.rs` 同源。士兵走**传统管线 + 逐 NPC 实例**（mesh 路径每个 workgroup
-// 只有 50 顶点，装不下 1082 顶点的 soldier.glb），所以它们落在 marker 档 ⇒ 片元里
-// **和混凝土墙 flat_flag 完全同值（1.00）**，任何"只给角色"的效果都写不出来（实测 0.00%）。
-// 这里单独打一个标记值 **1.05**：它正好落在现有三条判据的空隙里
-// （`>1.1 && <1.4` 是 authored、`>1.5` 是 NPC、`<1.5` 是 marker；1.05 与"太小不吃砌体"的
-// marker 同值 ⇒ 同时**去掉士兵身上被误贴的砖墙纹理**：flat_flag=1.0 时砌体皮肤会照着
-// 尺寸判据把士兵当墙刷砖纹（实测裁剪图里士兵穿着"砖"）。
-// ⚠️ 数值必须与 renderer 侧一致，判据 `soldier_flat_flag_matches_the_renderer_constant` 钉住。
-const SOLDIER_INSTANCE_BASE: u32 = 83011u;
-const SOLDIER_INSTANCE_COUNT: u32 = 768u;
 
 const EMISSIVE_INSTANCE_BASE: u32 = NPC_INSTANCE_BASE + 9216u;
 
@@ -195,11 +184,6 @@ fn vs_main(
         output.flat_flag = 1.25;
         authored_mesh = true;
     }
-        // 👤 士兵实例（传统管线逐 NPC 实例）：打专用 flat_flag 1.45，见常量定义处注释。
-        if (instance_index >= SOLDIER_INSTANCE_BASE
-            && instance_index < SOLDIER_INSTANCE_BASE + SOLDIER_INSTANCE_COUNT) {
-            output.flat_flag = 1.05;
-        }
     // 枪模专用 identity 槽（renderer.rs GUN_INSTANCE_INDEX = 65536+1+8192+3072*3+64 = 83009）：
     // flat=3 = baked 顶点光照直出路径（2026-08-22：marker 改走实时光照后，枪模保持烘焙）。
     // ⚠ 这个字面量随 MAX_MARKER_INSTANCES 变化，改容量必须同步改这里两处 + renderer.rs
