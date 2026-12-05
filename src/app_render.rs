@@ -1183,6 +1183,17 @@ crate::engine::ray_tracer::PtParams {
                 self.anim_clock,
             );
             renderer.set_npc_visuals(&npc_visuals);
+            let poses = match Self::load_soldier_asset()
+                .as_ref()
+                .and_then(|a| a.skin_data.as_ref())
+            {
+                Some(skin) => {
+                    let base = skin.skin.matrices();
+                    vec![base; npc_visuals.len()]
+                }
+                None => Vec::new(),
+            };
+            renderer.set_soldier_joint_poses(poses);
             let t_npc = prep_start.elapsed().as_micros();
             // RV3D_CULL_DIAG=1：每秒报一次「NPC 遮挡剔除」的实测成本 —— 先量再改的尺子。
             // 判据 = `cull-diag: <us>/s calls=<N> npcs=<M> bodies=<B>`（关着时零成本）。

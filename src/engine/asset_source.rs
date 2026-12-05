@@ -581,6 +581,8 @@ mod asset_path_scan_tests {
         ("src/engine/plugin.rs", "std::fs::read_to_string(path)"),
         // 场景读回（引擎化 P3g）：用户数据，同 scene.save/load。
         ("src/engine/plugin.rs", "std::fs::read_to_string(&path[..])"),
+        // 工程读回（第 5 批任务 2）：读用户工程文件，同 scene.save/load，不进随包资产。
+        ("src/engine/scene_io.rs", "std::fs::read_to_string(path)"),
         // 骨骼探针（引擎化 P4）：读的是**用户指定的任意 GLB**，不是随包资产，
         // 与 `scene.save/load` 同类。真正的资产读取仍必须走 `AssetSource`。
         ("src/engine/plugin.rs", "std::fs::read(path)"),

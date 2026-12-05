@@ -7612,3 +7612,41 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 - **改什么**：[skin.rs](file:///home/jerry/Work/steel-front/src/engine/skin.rs) 提取 `skin_joint_nodes`；[app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs) 新增 `SoldierSkinData`、`LoadedSoldierAsset` 与 `parse_soldier_glb_bytes` / `load_soldier_asset` 缓存，接通 `parse_glb_skin`、`parse_glb_animations`、`parse_glb_textures`、绑定姿势误差守卫（`> 1e-2` 拒收）与权重归一化（`skins=0` 仍退回静态模式）；[app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) 启动期改调 `load_soldier_asset()` 并打印静态/骨骼状态日志（0 `dead_code`、0 `#[allow]`）。
 - **怎么验证**：新增会红单测 `soldier_asset_parses_skin_animation_and_embedded_texture` 与 `soldier_asset_rejects_broken_bind_pose_matrices`，均已录入 [injections.txt](file:///home/jerry/Work/steel-front/tools/injections.txt) 与 [judge_claims_verified.txt](file:///home/jerry/Work/steel-front/tools/judge_claims_verified.txt) 并实测 `inject_check.py` 注入变红；静态 `soldier.glb` 画面逐像素 `0 / 504,000` 差值；无头 iGPU `RV3D_CAM='fly:-97,1.7,62:0,0'` 吞吐 fps（窗口帧数/窗口时长）由改前 `12.7s / 297 帧 = 23.4 fps`（`logs/perf_20261205_171930.log`）到改后 `12.6s / 338 帧 = 26.8 fps`（`logs/perf_20261205_172715.log`，属 ±20% 单对噪声范围内）；`RV3D_VALIDATION=1` 正常退出（exit 0，但本机未安装 `vulkan-validation-layers` 包，日志明确报告验证层不可用，按 `docs/linux-native.md:392` 记为不适用）。
 - **怎么回滚**：`git checkout -- src/app_assets.rs src/app_events.rs src/engine/skin.rs`。
+
+---
+
+### 2026-12-05 · 第 5 批（引擎线）：检视面板可编辑 / 工程存取 / GPU 骨骼变换第 2 步
+
+⚠ 环境限制说明：本机（Arch Linux）未安装 `vulkan-validation-layers` 包且无 root 权限，**本机验证层不可用 ⇒ 涉及 VUID 的验收项按「该项不适用」实报**。
+
+#### 1. 检视面板材质编辑 + 撤销 + 逐位往返（选方案 A：`tint.rgb` + `emissive`）
+- **为什么选方案 A**：`tint` 与 `emissive` 直接绑定在每个实体的 `Slot`（`EntityId`）上：① 撤销时经 `apply_to` 重建天然递增并校验 `EntityId.generation`；② `f32` 最短可逆十进制往返可将 `to_bits()` 逐位一致性钉死；③ 渲染侧只改变该选中实体的 `InstanceData.tint`，不会像方向光方位角那样改动全屏光影与天空。
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs)：`Slot` 新增 `tint: [f32; 3]`（默认 `DEFAULT_TINT = [0.35, 0.85, 1.0]`）与 `emissive: f32`（默认 `0.0`），提供 `tint_of` / `set_tint` / `emissive_of` / `set_emissive`（及 `#[cfg(test)] generation_of`）。
+  - [scene_view.rs](file:///home/jerry/Work/steel-front/src/engine/scene_view.rs)：`SceneView::extract` 将 `[r*(1+em), g*(1+em), b*(1+em), Authored(6.0)]` 写入渲染快照。
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：同步打通 `to_toml` / `from_toml` / `apply_to`（抽共用 `replace_scene_from`）及 `dump_lines`（末尾追加 `tint=... em=...`）。
+  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) + [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) + [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs) + [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs)：统一命令表注册 `scene.set_tint` 与 `scene.set_emissive`（命令数由 `38 → 42`）；检视面板增显 `tint`/`emissive` 行及底栏共用布局按钮 `[TINT]` / `[EM+]` / `[EM-]`，点击直接派发同一命令表并由 `run_command` 统一入撤销栈。
+- **验证**：
+  - 单测 A `inspector_material_edit_and_undo_restores_value_and_bumps_generation`：设置属性 → 连续两次 `scene.undo` → 回到初始 `DEFAULT_TINT` / `0.0`，旧句柄失效且新 `EntityId.generation` 递增。
+  - 单测 B `material_tint_and_emissive_roundtrip_bitwise_exact`：`[0.12345679, 0.45678902, 0.8765432]` 与 `3.1415927` 经 `project_to_toml` → `apply_project_to` 后 `.to_bits()` 逐位相等。
+  - 能红判据：`inject_check.py --only inspector_material_edit_and_undo_restores_value_and_bumps_generation` 将 `scene.undo` 还原改为空操作，实测 **RED** 并已记账。
+  - 无头截图取证（`RV3D_EDIT=1 RV3D_GPU=igpu RV3D_HEADLESS=1 1280x720`，`RV3D_CAM='fly:0,2.5,0:0,0'`，`#2` 置于 `(0, 2.0, -5.0)`）：
+    - 改前（`t1_before.png`）→ 改后（`t1_after.png`，`tint=[1.0, 0.25, 0.08], emissive=5.0`）：3D 视口改动 **12,294 像素（1.779%）**，包围盒严格限于实体本身 `x=[576..703], y=[360..473]`（实体均值 RGB `[91.21, 131.02, 133.87] → [212.55, 160.59, 94.73]`）；面板数字变化 **2,142 像素** `x=[970..1195], y=[633..709]`；**天空 `[0..960, 0..100]` 与路面 `[0..960, 520..720]` 变化均为 `0.0000%`**。
+
+#### 2. 工程概念：`project.save` / `project.load` / `RV3D_PROJECT`
+- **改动**：[scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) 新增 `PROJECT_VERSION = 1`、`SaveError::BadVersion(u32)`、`project_to_toml`、`project_from_toml`（校验头字段/版本号/实体行格式）、`apply_project_to`、`load_project_file`（在 [asset_source.rs](file:///home/jerry/Work/steel-front/src/engine/asset_source.rs) `ALLOWED_STD_FS_READS` 按用户工程数据登记）；[plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) 注册 `project.save` / `project.load`；[app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs) 启动接入 `RV3D_PROJECT`（未设时默认行为零变化，失败时报错并保持默认场景不变）。
+- **验证**：
+  - 单测 `project_save_and_load_roundtrips_dump_lines_hash_identically`：`project.save` → 破坏当前场景 → `project.load` ⇒ `dump_lines` FNV-1a 哈希与文本列表逐字节相等。
+  - 单测 `project_load_is_fail_closed_and_preserves_scene_on_error`：缺文件 / 坏 TOML / `version = 2` / 缺版本号全部返回 `Err` 且原场景 `dump_lines` 哈希不变。
+  - 能红判据：`inject_check.py --only project_load_is_fail_closed_and_preserves_scene_on_error` 在 `apply_project_to` 校验前插入 `scene.clear();`，实测 **RED** 并已记账。
+
+#### 3. GPU 骨骼变换第 2 步：固定上限每在飞帧骨骼矩阵存储缓冲与上传通道（不接着色器）
+- **改什么**：
+  - [gpu_layout.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/gpu_layout.rs)：新增 `MAX_SOLDIER_JOINTS = 64`、`SOLDIER_JOINT_MAT_BYTES = 64` 与固定上限字节数 `SOLDIER_JOINT_BUF_BYTES = MAX_SOLDIER_INSTANCES * MAX_SOLDIER_JOINTS * 64 = 3,145,728 B`（带编译期断言，不按当前人数或资产关节数分配）。
+  - [renderer.rs](file:///home/jerry/Work/steel-front/src/engine/renderer.rs) / [device.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/device.rs) / [drop.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/drop.rs) / [instances.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/instances.rs) / [frame.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/frame.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：启动阶段按 `SOLDIER_JOINT_BUF_BYTES` 创建每在飞帧持久映射 `STORAGE_BUFFER` 并全量初始化为单位阵，逐帧通过 `upload_soldier_joints`（底层走 `write_soldier_joints_frame` + `skin::joint_matrix_buffer`，同时清零尾部未使用关节/实例槽位防跨帧残留）；**不修改顶点/网格/片元着色器与 44 B `Vertex`**。
+- **怎么验证**：
+  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs) `soldier_joint_buffer_matches_cpu_pose_and_allocates_at_max_capacity` 验证已知非单位姿势矩阵与 `skin::joint_matrix_buffer` 逐元素误差 `< 1e-6`，且分配尺寸严格锁定 `SOLDIER_JOINT_BUF_BYTES`（3,145,728 B）。
+  - `soldier_joint_buffer_leaves_no_stale_pose_across_consecutive_frames` 验证连续两帧切换 2 个不同姿势（第 1 帧 2 人 6/4 关节 → 第 2 帧 1 人 2 关节），前帧矩阵清回单位阵零残留；`inject_check.py --only soldier_joint_buffer_leaves_no_stale_pose_across_consecutive_frames`（删掉尾部清零循环）实测 **RED** 并已记账。
+  - 无头 iGPU 吞吐对比（`scripts/perf_run.sh -Secs 12 -Extra "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：改前 `mean 10.53 / median 10.50 fps`（`logs/perf_20261205_174133.log`, 稳态 n=7）→ 改后 `mean 11.22 / median 11.20 fps`（`logs/perf_20261205_175447.log`, 稳态 n=8，`soldier-skin: 2 帧 × 3145728 B` 已就绪）；`audit_vk_resources.py` 无新句柄泄漏；**本机验证层不可用 ⇒ VUID 项不适用**。
+- **怎么回滚**：运行期 `RV3D_NO_GPU_SKIN=1` 一键跳过每帧关节矩阵更新；代码侧移除 `soldier_joint_*` 字段/分配/上传/释放与 `gpu_layout.rs` 新增常量即可，着色器零改动。
+

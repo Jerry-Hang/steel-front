@@ -66,6 +66,9 @@ pub enum SceneError {
     WouldCycle,
 }
 
+/// 实体默认材质颜色（与渲染快照默认颜色同源）。
+pub const DEFAULT_TINT: [f32; 3] = [0.35, 0.85, 1.0];
+
 struct Slot {
     generation: u32,
     alive: bool,
@@ -84,6 +87,8 @@ struct Slot {
     /// 是否进渲染快照（`SceneView`）。默认 true：`scene.spawn` 出来的东西就是"看得见的物体"；
     /// 世界根与玩家由 `Game::new` 显式关掉（它们是场景结构，不是要画的东西）。
     visible: bool,
+    tint: [f32; 3],
+    emissive: f32,
     parent: Option<EntityId>,
     children: Vec<EntityId>,
     local: Transform,
@@ -229,6 +234,8 @@ impl Scene {
                     mesh: None,
                     readonly: false,
                     visible: true,
+                    tint: DEFAULT_TINT,
+                    emissive: 0.0,
                     parent: None,
                     children: Vec::new(),
                     local: Transform::IDENTITY,
@@ -241,6 +248,8 @@ impl Scene {
         slot.visible = true;
         slot.mesh = None;
         slot.readonly = false;
+        slot.tint = DEFAULT_TINT;
+        slot.emissive = 0.0;
         slot.parent = parent;
         slot.children.clear();
         slot.local = local;
@@ -300,6 +309,37 @@ impl Scene {
     pub fn set_local(&mut self, id: EntityId, local: Transform) -> Result<(), SceneError> {
         self.slot_mut(id)?.local = local;
         Ok(())
+    }
+
+    pub fn tint_of(&self, id: EntityId) -> Result<[f32; 3], SceneError> {
+        Ok(self.slot(id)?.tint)
+    }
+
+    pub fn set_tint(&mut self, id: EntityId, rgb: [f32; 3]) -> Result<(), SceneError> {
+        let s = self.slot_mut(id)?;
+        s.tint = [
+            if rgb[0].is_finite() { rgb[0].clamp(0.0, 1.0) } else { s.tint[0] },
+            if rgb[1].is_finite() { rgb[1].clamp(0.0, 1.0) } else { s.tint[1] },
+            if rgb[2].is_finite() { rgb[2].clamp(0.0, 1.0) } else { s.tint[2] },
+        ];
+        Ok(())
+    }
+
+    pub fn emissive_of(&self, id: EntityId) -> Result<f32, SceneError> {
+        Ok(self.slot(id)?.emissive)
+    }
+
+    pub fn set_emissive(&mut self, id: EntityId, intensity: f32) -> Result<(), SceneError> {
+        let s = self.slot_mut(id)?;
+        if intensity.is_finite() {
+            s.emissive = intensity.max(0.0);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn generation_of(&self, id: EntityId) -> u32 {
+        id.generation
     }
 
     pub fn parent(&self, id: EntityId) -> Result<Option<EntityId>, SceneError> {

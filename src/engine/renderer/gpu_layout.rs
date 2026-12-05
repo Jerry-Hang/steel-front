@@ -238,6 +238,15 @@ pub(crate) const MAX_SOLDIER_INSTANCES: u32 = 768;
 /// ⚠️ 换更细的士兵模型要同步放大，否则 `set_soldier_mesh` 会拒绝上传并打 error。
 pub(crate) const SOLDIER_MESH_VERTS: u32 = 4096;
 pub(crate) const SOLDIER_MESH_INDICES: u32 = 8192;
+/// 士兵骨骼动画关节上限（第 2 步固定容量存储缓冲上限，不按当前模型关节数分配）。
+pub(crate) const MAX_SOLDIER_JOINTS: u32 = 64;
+/// 单个骨骼变换矩阵字节数（列主序 `mat4x4<f32>`）。
+pub(crate) const SOLDIER_JOINT_MAT_BYTES: usize = 64;
+/// 每在飞帧一份关节矩阵存储缓冲的固定字节数（`768 * 64 * 64 B = 3,145,728 B`）。
+pub(crate) const SOLDIER_JOINT_BUF_BYTES: u64 =
+    MAX_SOLDIER_INSTANCES as u64 * MAX_SOLDIER_JOINTS as u64 * SOLDIER_JOINT_MAT_BYTES as u64;
+const _: () = assert!(SOLDIER_JOINT_BUF_BYTES == 3_145_728);
+const _: () = assert!(SOLDIER_MESH_VERTS == 4096);
 /// 实例 storage buffer 的总元素数。**唯一权威定义**——历史上它是三份互相抄写的副本
 /// （`buffer_elems` + 主管线 descriptor `.range()` + 阴影 pass descriptor `.range()`），
 /// 加一个槽位只要漏改任一份，shader 就会对那一槽越界读 storage buffer：驱动不会报错，

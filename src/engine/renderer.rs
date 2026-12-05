@@ -973,6 +973,16 @@ pub struct Renderer {
     soldier_parts: Vec<InstanceData>,
     /// 本帧实际写入的实例数（= `soldier_parts.len().min(MAX_SOLDIER_INSTANCES)`）
     soldier_drawn: u32,
+    /// GPU 骨骼变换第 2 步：每在飞帧一份固定上限关节矩阵存储缓冲（暂未接顶点着色器）。
+    soldier_joint_buffers: Vec<vk::Buffer>,
+    soldier_joint_buffers_memory: Vec<vk::DeviceMemory>,
+    soldier_joint_mapped: Vec<*mut std::ffi::c_void>,
+    /// 每个在飞帧上一次写入的有效士兵槽数（帧间清零残留用）。
+    soldier_joint_prev_slots: [usize; MAX_FRAMES_IN_FLIGHT_CAP],
+    /// 上层推送的逐士兵骨骼变换矩阵（帧末上传后清空）。
+    soldier_joint_poses: Vec<Vec<glam::Mat4>>,
+    /// `RV3D_NO_GPU_SKIN=1` 回滚开关：为 false 时跳过每帧骨骼矩阵更新。
+    gpu_skin_enabled: bool,
     /// NPC 段数触顶告警的**一次性闩**（2026-09-14）。
     ///
     /// 为什么需要它：`set_npc_visuals` / `set_dead_bodies` 里三处

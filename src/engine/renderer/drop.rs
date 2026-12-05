@@ -438,6 +438,29 @@ impl Drop for Renderer {
                     self.device.free_memory(memory, None);
                 }
             }
+            // GPU 骨骼变换第 2 步：固定上限关节矩阵存储缓冲（先解映射再销毁，随后置空）
+            for (i, &mapped) in self.soldier_joint_mapped.iter().enumerate() {
+                if !mapped.is_null() {
+                    if let Some(&memory) = self.soldier_joint_buffers_memory.get(i) {
+                        if memory != vk::DeviceMemory::null() {
+                            self.device.unmap_memory(memory);
+                        }
+                    }
+                }
+            }
+            self.soldier_joint_mapped.clear();
+            for &buffer in &self.soldier_joint_buffers {
+                if buffer != vk::Buffer::null() {
+                    self.device.destroy_buffer(buffer, None);
+                }
+            }
+            self.soldier_joint_buffers.clear();
+            for &memory in &self.soldier_joint_buffers_memory {
+                if memory != vk::DeviceMemory::null() {
+                    self.device.free_memory(memory, None);
+                }
+            }
+            self.soldier_joint_buffers_memory.clear();
 
             // 释放纹理资源
             if self.texture_sampler != vk::Sampler::null() {

@@ -41,10 +41,13 @@ impl SceneView {
             // 直接把世界矩阵喂进去等于"1 单位见方"，看起来是一块压扁的板
             // （实测第一版就是这样：截图里是个扁盒子）。
             let world = scene.world_matrix(id).unwrap_or(local.matrix());
+            let rgb = scene.tint_of(id).unwrap_or(crate::engine::scene::DEFAULT_TINT);
+            let em = scene.emissive_of(id).unwrap_or(0.0).max(0.0);
+            let gain = 1.0 + em;
             items.push(SceneDrawItem {
                 model: world * glam::Mat4::from_scale(DEFAULT_HALF_EXTENT),
                 half_extent: DEFAULT_HALF_EXTENT,
-                tint: EDITOR_TINT,
+                tint: [rgb[0] * gain, rgb[1] * gain, rgb[2] * gain, EDITOR_TINT[3]],
             });
         }
         SceneView { items }

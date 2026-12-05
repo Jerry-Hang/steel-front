@@ -171,3 +171,9 @@ soldier_authored_flag_is_never_overwritten_in_vertex_shader | build.rs | if (ins
 soldier_asset_parses_skin_animation_and_embedded_texture | src/app_assets.rs | let normalized_weights = crate::engine::skin::normalized_weights(&skin); | let normalized_weights = skin.weights.clone();
 
 soldier_asset_rejects_broken_bind_pose_matrices | src/app_assets.rs | if !bind_err.is_finite() || bind_err > 1e-2 { | if false {
+
+inspector_material_edit_and_undo_restores_value_and_bumps_generation | src/engine/plugin.rs |             let n = crate::engine::scene_io::apply_to(ctx.scene, &prev) |             let n = Ok::<usize, crate::engine::scene_io::SaveError>(ctx.scene.len())
+
+project_load_is_fail_closed_and_preserves_scene_on_error | src/engine/scene_io.rs |     let (fresh, _map) = project_from_toml(text)?; |     scene.clear(); let (fresh, _map) = project_from_toml(text)?;
+
+soldier_joint_buffer_leaves_no_stale_pose_across_consecutive_frames | src/engine/renderer/instances.rs |         for j in active..joints_cap { |         for j in active..active {

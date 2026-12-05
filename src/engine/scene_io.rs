@@ -24,6 +24,9 @@
 use crate::engine::scene::{Scene, Transform};
 use glam::{Quat, Vec3};
 
+/// 当前工程文件版本号（`project.save` / `project.load`）。
+pub const PROJECT_VERSION: u32 = 1;
+
 /// 存盘失败的原因。**不吞错误** —— 编辑器要弹提示、AI 接口要把原因回给调用方。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveError {
@@ -35,6 +38,8 @@ pub enum SaveError {
     BadField(String),
     /// 读回时 `r` 不是四元数长度（零四元数无法归一化）。
     BadRotation(String),
+    /// 工程版本号不匹配。
+    BadVersion(u32),
 }
 
 impl std::fmt::Display for SaveError {
@@ -44,6 +49,9 @@ impl std::fmt::Display for SaveError {
             SaveError::BadParent(s) => write!(f, "parent 非法：{s}"),
             SaveError::BadField(s) => write!(f, "字段解析失败：{s}"),
             SaveError::BadRotation(s) => write!(f, "旋转四元数非法：{s}"),
+            SaveError::BadVersion(v) => {
+                write!(f, "工程版本不符：期望 version={PROJECT_VERSION}，实际 version={v}")
+            }
         }
     }
 }
@@ -83,6 +91,15 @@ pub fn to_toml(scene: &Scene) -> Result<String, SaveError> {
         // 网格引用也要持久化：否则"实例化一个模型 → 存盘 → 读回"会变回方块
         if let Some(mesh) = scene.mesh_of(id) {
             out.push_str(&format!("mesh = \"{mesh}\"\n"));
+        }
+        // 材质属性（颜色调制与自发光强度）：用默认 `{}` 格式确保最短可逆表示（逐位往返）。
+        let tint = scene.tint_of(id).unwrap_or(crate::engine::scene::DEFAULT_TINT);
+        if tint != crate::engine::scene::DEFAULT_TINT {
+            out.push_str(&format!("tint = [{}, {}, {}]\n", tint[0], tint[1], tint[2]));
+        }
+        let emissive = scene.emissive_of(id).unwrap_or(0.0);
+        if emissive != 0.0 {
+            out.push_str(&format!("emissive = {emissive}\n"));
         }
     }
     Ok(out)
@@ -152,6 +169,8 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         t: Transform,
         visible: bool,
         mesh: Option<String>,
+        tint: [f32; 3],
+        emissive: f32,
     }
     let mut recs: Vec<Rec> = Vec::new();
     for b in &blocks {
@@ -181,6 +200,36 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
             .unwrap_or(true);
         // 网格路径：去掉两端引号（字符串值在 TOML 里是 `mesh = "…"`）
         let mesh = get("mesh").map(|v| v.trim().trim_matches('"').to_string());
+        let tint = if let Some(raw) = get("tint") {
+            let v = parse_vec3(raw, "tint")?;
+            if !v.x.is_finite()
+                || !v.y.is_finite()
+                || !v.z.is_finite()
+                || v.x < 0.0
+                || v.x > 1.0
+                || v.y < 0.0
+                || v.y > 1.0
+                || v.z < 0.0
+                || v.z > 1.0
+            {
+                return Err(SaveError::BadField(format!("tint 超界或非有限数：{raw}")));
+            }
+            [v.x, v.y, v.z]
+        } else {
+            crate::engine::scene::DEFAULT_TINT
+        };
+        let emissive = if let Some(raw) = get("emissive") {
+            let v: f32 = raw
+                .trim()
+                .parse()
+                .map_err(|_| SaveError::BadField(format!("emissive = {raw}")))?;
+            if !v.is_finite() || v < 0.0 {
+                return Err(SaveError::BadField(format!("emissive 非法：{raw}")));
+            }
+            v
+        } else {
+            0.0
+        };
         recs.push(Rec {
             file_id: id,
             parent,
@@ -191,6 +240,8 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
             },
             visible,
             mesh,
+            tint,
+            emissive,
         });
     }
 
@@ -205,6 +256,8 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         if let Some(m) = rec.mesh.clone() {
             scene.set_mesh(handle, Some(m)).ok();
         }
+        scene.set_tint(handle, rec.tint).ok();
+        scene.set_emissive(handle, rec.emissive).ok();
         map.push((rec.file_id as usize, handle));
     }
     // 连上下级（二次遍历：上一级可能写在下一级后面）
@@ -235,13 +288,7 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
 }
 
 
-/// 把文件内容**应用到现有场景**（先清空再重建）。返回读回的实体数。
-///
-/// 与 `from_toml` 的区别：那个返回一个**新** `Scene`，调用方拿到的是另一份世界；
-/// 编辑器要的是"换掉当前世界的全部内容" —— 调用方（`Game`/`App`）持有的是同一个
-/// `Scene` 引用，换对象就等于要求所有持有者一起换引用，那是不现实的。
-pub fn apply_to(scene: &mut Scene, text: &str) -> Result<usize, SaveError> {
-    let (fresh, _map) = from_toml(text)?;
+fn replace_scene_from(scene: &mut Scene, fresh: &Scene) -> Result<usize, SaveError> {
     scene.clear();
     // 按文件顺序重建：`from_toml` 已经解好了上一层子关系，这里把结构与变换一起搬过来。
     let mut map: Vec<(crate::engine::scene::EntityId, crate::engine::scene::EntityId)> = Vec::new();
@@ -267,8 +314,84 @@ pub fn apply_to(scene: &mut Scene, text: &str) -> Result<usize, SaveError> {
         if let Some(m) = fresh.mesh_of(*old) {
             scene.set_mesh(*new, Some(m)).ok();
         }
+        if let Ok(tint) = fresh.tint_of(*old) {
+            scene.set_tint(*new, tint).ok();
+        }
+        if let Ok(em) = fresh.emissive_of(*old) {
+            scene.set_emissive(*new, em).ok();
+        }
     }
     Ok(scene.len())
+}
+
+/// 把文件内容**应用到现有场景**（先清空再重建）。返回读回的实体数。
+///
+/// 与 `from_toml` 的区别：那个返回一个**新** `Scene`，调用方拿到的是另一份世界；
+/// 编辑器要的是"换掉当前世界的全部内容" —— 调用方（`Game`/`App`）持有的是同一个
+/// `Scene` 引用，换对象就等于要求所有持有者一起换引用，那是不现实的。
+pub fn apply_to(scene: &mut Scene, text: &str) -> Result<usize, SaveError> {
+    let (fresh, _map) = from_toml(text)?;
+    replace_scene_from(scene, &fresh)
+}
+
+/// 把当前场景序列化为带版本号的工程 TOML 文本（`project.save` 使用）。
+pub fn project_to_toml(scene: &Scene) -> Result<String, SaveError> {
+    let body = to_toml(scene)?;
+    Ok(format!("version = {PROJECT_VERSION}\n{body}"))
+}
+
+/// 严格校验并解析工程 TOML 文本：坏格式 / 缺版本号 / 版本不符一律报 Err。
+pub fn project_from_toml(
+    text: &str,
+) -> Result<(Scene, Vec<(usize, crate::engine::scene::EntityId)>), SaveError> {
+    let mut seen_version: Option<u32> = None;
+    let mut in_entity = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "[[entity]]" {
+            in_entity = true;
+            continue;
+        }
+        if !in_entity {
+            let Some((k, v)) = line.split_once('=') else {
+                return Err(SaveError::BadField(format!("工程头非法行：{line}")));
+            };
+            if k.trim() != "version" {
+                return Err(SaveError::BadField(format!("工程头未知字段：{}", k.trim())));
+            }
+            if seen_version.is_some() {
+                return Err(SaveError::BadField("工程头重复 version".to_string()));
+            }
+            let ver: u32 = v
+                .trim()
+                .parse()
+                .map_err(|_| SaveError::BadField(format!("version 不是整数：{}", v.trim())))?;
+            seen_version = Some(ver);
+        } else if !line.contains('=') {
+            return Err(SaveError::BadField(format!("实体段非法行：{line}")));
+        }
+    }
+    match seen_version {
+        None => return Err(SaveError::BadField("缺工程版本号 version".to_string())),
+        Some(v) if v != PROJECT_VERSION => return Err(SaveError::BadVersion(v)),
+        Some(_) => {}
+    }
+    from_toml(text)
+}
+
+/// 从工程 TOML 文本替换当前场景：**必须先校验并解析完再动 `scene`**（fail-closed）。
+pub fn apply_project_to(scene: &mut Scene, text: &str) -> Result<usize, SaveError> {
+    let (fresh, _map) = project_from_toml(text)?;
+    replace_scene_from(scene, &fresh)
+}
+
+/// 从磁盘文件加载工程并替换当前场景：**读盘或解析任一失败都不触碰 `scene`**。
+pub fn load_project_file(scene: &mut Scene, path: &str) -> Result<usize, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("读工程文件失败（{path}）：{e}"))?;
+    apply_project_to(scene, &text).map_err(|e| format!("加载工程失败（{path}）：{e}"))
 }
 
 
@@ -295,8 +418,10 @@ pub fn dump_lines(scene: &Scene) -> Vec<String> {
         let t = local.translation;
         let r = local.rotation;
         let s = local.scale;
+        let tint = scene.tint_of(id).unwrap_or(crate::engine::scene::DEFAULT_TINT);
+        let em = scene.emissive_of(id).unwrap_or(0.0);
         out.push(format!(
-            "#{} p={parent} t={:.6},{:.6},{:.6} r={:.6},{:.6},{:.6},{:.6} s={:.6},{:.6},{:.6} v={} ro={} m={}",
+            "#{} p={parent} t={:.6},{:.6},{:.6} r={:.6},{:.6},{:.6},{:.6} s={:.6},{:.6},{:.6} v={} ro={} m={} tint={},{},{} em={}",
             scene.index_of(id),
             t.x,
             t.y,
@@ -311,6 +436,10 @@ pub fn dump_lines(scene: &Scene) -> Vec<String> {
             if scene.is_visible(id) { 1 } else { 0 },
             if scene.is_readonly(id) { 1 } else { 0 },
             scene.mesh_of(id).unwrap_or_else(|| "-".to_string()),
+            tint[0],
+            tint[1],
+            tint[2],
+            em,
         ));
     }
     out
@@ -563,5 +692,102 @@ mod tests {
             Err(e) => panic!("应是 BadRotation，实际 {e:?}"),
             Ok(_) => panic!("零四元数必须被拒，但读回成功了"),
         }
+    }
+
+    /// 🔴 任务 1 单测 B：材质 tint 与自发光存盘读回必须**逐位相等**（`to_bits()` 完全一致）。
+    #[test]
+    fn material_tint_and_emissive_roundtrip_bitwise_exact() {
+        let mut s = Scene::new();
+        let e = s.spawn(None, Transform::from_translation(Vec3::new(1.25, 2.5, -3.75)));
+        let tint_in = [0.12345679f32, 0.45678902f32, 0.8765432f32];
+        let em_in = 3.1415927f32;
+        s.set_tint(e, tint_in).unwrap();
+        s.set_emissive(e, em_in).unwrap();
+
+        let text = project_to_toml(&s).expect("导出工程");
+        let mut loaded = Scene::new();
+        apply_project_to(&mut loaded, &text).expect("读回工程");
+        assert_eq!(loaded.len(), 1);
+        let (back_id, _) = loaded.iter_alive().next().unwrap();
+        let tint_out = loaded.tint_of(back_id).unwrap();
+        let em_out = loaded.emissive_of(back_id).unwrap();
+
+        for ch in 0..3 {
+            assert_eq!(
+                tint_out[ch].to_bits(),
+                tint_in[ch].to_bits(),
+                "通道 {ch} 必须逐位相等：got={:?} want={:?}",
+                tint_out[ch],
+                tint_in[ch]
+            );
+        }
+        assert_eq!(
+            em_out.to_bits(),
+            em_in.to_bits(),
+            "自发光强度必须逐位相等：got={em_out} want={em_in}"
+        );
+
+        let view = crate::engine::scene_view::SceneView::extract(&loaded);
+        assert_eq!(view.len(), 1);
+        let gain = 1.0 + em_in;
+        assert_eq!(
+            view.items[0].tint[0].to_bits(),
+            (tint_in[0] * gain).to_bits()
+        );
+    }
+
+    fn dump_hash(scene: &Scene) -> u64 {
+        let joined = dump_lines(scene).join("\n");
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in joined.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    /// 🔴 任务 2 失败守卫：缺失路径 / 坏 TOML / 版本不符必须报错，且**当前场景保持不变**。
+    ///
+    /// 反向验证：在 `apply_project_to` 里把 `let (fresh, _map) = project_from_toml(text)?;` 改成 `scene.clear(); let (fresh, _map) = project_from_toml(text)?;` ⇒ 失败后场景被清空，哈希断言红。
+    #[test]
+    fn project_load_is_fail_closed_and_preserves_scene_on_error() {
+        let mut scene = Scene::new();
+        let a = scene.spawn(None, Transform::from_translation(Vec3::new(2.0, 0.5, -1.0)));
+        scene.set_tint(a, [0.9, 0.3, 0.1]).unwrap();
+        scene.set_emissive(a, 2.5).unwrap();
+        let before_hash = dump_hash(&scene);
+        let before_len = scene.len();
+
+        // 1) 路径不存在
+        let err_missing = load_project_file(&mut scene, "/tmp/steel_front_nonexistent_proj_999.toml");
+        assert!(err_missing.is_err(), "不存在的路径必须报错");
+        assert_eq!(dump_hash(&scene), before_hash, "缺文件不能破坏原场景");
+        assert_eq!(scene.len(), before_len);
+
+        // 2) TOML 坏格式
+        let err_bad = apply_project_to(&mut scene, "version = 1\n坏行没有等号\n");
+        assert!(err_bad.is_err(), "坏 TOML 必须报错");
+        assert_eq!(dump_hash(&scene), before_hash, "坏 TOML 不能破坏原场景");
+        assert_eq!(scene.len(), before_len);
+
+        // 3) 版本不符
+        let wrong_ver = format!(
+            "version = 2\n{}",
+            to_toml(&scene).unwrap()
+        );
+        let err_ver = apply_project_to(&mut scene, &wrong_ver);
+        assert!(
+            matches!(err_ver, Err(SaveError::BadVersion(2))),
+            "版本不符应报 BadVersion(2)，实际 {err_ver:?}"
+        );
+        assert_eq!(dump_hash(&scene), before_hash, "版本不符不能破坏原场景");
+
+        // 4) 缺少版本号（把裸场景当工程加载也必须拒）
+        let raw_scene = to_toml(&scene).unwrap();
+        assert!(
+            apply_project_to(&mut scene, &raw_scene).is_err(),
+            "缺 version 的 TOML 必须报错"
+        );
+        assert_eq!(dump_hash(&scene), before_hash, "缺 version 不能破坏原场景");
     }
 }

@@ -3169,3 +3169,146 @@ fn explosion_layers_stay_small() {
         );
     }
 }
+
+/// 🔴 GPU 骨骼变换第 2 步：已知姿势上传到固定上限存储缓冲后，缓冲区矩阵必须与 CPU 期望逐元素匹配（误差 < 1e-6），
+/// 且缓冲总字节数必须按上限常量 `SOLDIER_JOINT_BUF_BYTES` 分配，而不是当前人数或关节数。
+#[test]
+fn soldier_joint_buffer_matches_cpu_pose_and_allocates_at_max_capacity() {
+    use glam::{Mat4, Quat, Vec3};
+
+    // 确认生产分配代码按 SOLDIER_JOINT_BUF_BYTES 固定上限申请缓冲
+    let inst_src = include_str!("instances.rs");
+    let fn_idx = inst_src
+        .find("fn init_soldier_joint_buffers(")
+        .expect("找不到 init_soldier_joint_buffers");
+    let fn_body = &inst_src[fn_idx..];
+    assert!(
+        fn_body.contains("let size = SOLDIER_JOINT_BUF_BYTES;"),
+        "关节矩阵缓冲大小必须来自 SOLDIER_JOINT_BUF_BYTES 固定上限"
+    );
+    assert_eq!(
+        SOLDIER_JOINT_BUF_BYTES,
+        MAX_SOLDIER_INSTANCES as u64 * MAX_SOLDIER_JOINTS as u64 * 64
+    );
+
+    let mut gpu_buf = vec![0u8; SOLDIER_JOINT_BUF_BYTES as usize];
+    Renderer::init_joint_buffer_identity(&mut gpu_buf);
+
+    let pose = [
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(1.0, 1.0, 1.0),
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_3),
+            Vec3::new(0.5, 1.25, -0.75),
+        ),
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(1.0, 1.0, 1.0),
+            Quat::from_rotation_x(0.45) * Quat::from_rotation_z(-0.25),
+            Vec3::new(-0.3, 0.8, 0.2),
+        ),
+        Mat4::from_translation(Vec3::new(2.0, -1.0, 3.0)),
+    ];
+    let cpu_expected = crate::engine::skin::joint_matrix_buffer(&pose);
+    let wrote = Renderer::write_soldier_joints_frame(&mut gpu_buf, &[&pose], 0);
+    assert_eq!(wrote, 1);
+
+    let read_mat_floats = |buf: &[u8], slot: usize, joint: usize| -> [f32; 16] {
+        let base = (slot * MAX_SOLDIER_JOINTS as usize + joint) * SOLDIER_JOINT_MAT_BYTES;
+        let mut out = [0.0f32; 16];
+        for (k, v) in out.iter_mut().enumerate() {
+            let o = base + k * 4;
+            *v = f32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
+        }
+        out
+    };
+
+    for j in 0..pose.len() {
+        let got = read_mat_floats(&gpu_buf, 0, j);
+        for k in 0..16 {
+            let want = cpu_expected[j * 16 + k];
+            assert!(
+                (got[k] - want).abs() < 1e-6,
+                "关节 {j} 元素 {k} 不匹配：got={} want={want}",
+                got[k]
+            );
+        }
+    }
+    // 未用到的尾槽保持单位阵，不是未初始化全零
+    assert_eq!(
+        read_mat_floats(&gpu_buf, MAX_SOLDIER_INSTANCES as usize - 1, 0),
+        Mat4::IDENTITY.to_cols_array()
+    );
+}
+
+/// 🔴 GPU 骨骼变换第 2 步：连续两帧切换 2 个不同姿势，第 1 帧数据绝对不许在第 2 帧残留。
+///
+/// 反向验证：把 `write_soldier_joint_slot` 里 `for j in active..joints_cap {` 改成 `for j in active..active {` ⇒ 第 2 帧第 3 个关节残留第 1 帧数据，断言红。
+#[test]
+fn soldier_joint_buffer_leaves_no_stale_pose_across_consecutive_frames() {
+    use glam::{Mat4, Quat, Vec3};
+
+    let mut gpu_buf = vec![0u8; SOLDIER_JOINT_BUF_BYTES as usize];
+    Renderer::init_joint_buffer_identity(&mut gpu_buf);
+
+    let pose_a_0: Vec<Mat4> = (0..6)
+        .map(|j| {
+            Mat4::from_rotation_translation(
+                Quat::from_rotation_y(0.3 * (j as f32 + 1.0)),
+                Vec3::new(1.0 + j as f32, 2.0, -3.0),
+            )
+        })
+        .collect();
+    let pose_a_1: Vec<Mat4> = (0..4)
+        .map(|j| Mat4::from_translation(Vec3::new(-2.0, j as f32 + 0.5, 4.0)))
+        .collect();
+
+    // 第 1 帧：2 名士兵，分别 6 个 / 4 个非单位关节
+    let prev = Renderer::write_soldier_joints_frame(&mut gpu_buf, &[&pose_a_0, &pose_a_1], 0);
+    assert_eq!(prev, 2);
+
+    // 第 2 帧：换第 2 个姿势（只剩 1 名士兵，且仅 2 个关节）
+    let pose_b = [
+        Mat4::from_rotation_translation(
+            Quat::from_rotation_z(-0.7),
+            Vec3::new(-5.0, 1.5, 0.25),
+        ),
+        Mat4::from_translation(Vec3::new(0.75, -0.5, 6.0)),
+    ];
+    let active = Renderer::write_soldier_joints_frame(&mut gpu_buf, &[&pose_b], prev);
+    assert_eq!(active, 1);
+
+    let read_mat = |buf: &[u8], slot: usize, joint: usize| -> [f32; 16] {
+        let base = (slot * MAX_SOLDIER_JOINTS as usize + joint) * SOLDIER_JOINT_MAT_BYTES;
+        let mut out = [0.0f32; 16];
+        for (k, v) in out.iter_mut().enumerate() {
+            let o = base + k * 4;
+            *v = f32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
+        }
+        out
+    };
+    let id_arr = Mat4::IDENTITY.to_cols_array();
+
+    // 新姿势的 0..2 关节准确写入姿势 B
+    let want_b = crate::engine::skin::joint_matrix_buffer(&pose_b);
+    for j in 0..2 {
+        let got = read_mat(&gpu_buf, 0, j);
+        for k in 0..16 {
+            assert!((got[k] - want_b[j * 16 + k]).abs() < 1e-6);
+        }
+    }
+    // 原姿势 A 的 2..6 尾部关节必须清回单位阵，绝不残留第 1 帧矩阵
+    for j in 2..6 {
+        assert_eq!(
+            read_mat(&gpu_buf, 0, j),
+            id_arr,
+            "士兵 0 关节 {j} 残留了第 1 帧姿势 A 数据"
+        );
+    }
+    // 原第 2 名士兵（槽 1）的关节必须全部清回单位阵
+    for j in 0..4 {
+        assert_eq!(
+            read_mat(&gpu_buf, 1, j),
+            id_arr,
+            "士兵 1 关节 {j} 残留了第 1 帧数据"
+        );
+    }
+}

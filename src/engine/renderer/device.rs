@@ -37,6 +37,7 @@ impl Renderer {
         renderer.init_render_pass()?;
         renderer.init_command_pool()?;
         renderer.create_instance_buffer()?;
+        renderer.init_soldier_joint_buffers()?;
         // 必须在 msaa/depth/framebuffers 之前（三者都读 render_extent）
         // 诊断：MV 调试开关是否读到（`RV3D_MV_DEBUG` / Android `setprop debug.sf.mv_debug 1`）。
         // 不加这条就只能靠"画面没变"去猜 —— 而那分不清"开关没读到"和"开关读了但没生效"。
@@ -787,6 +788,12 @@ impl Renderer {
             pt_box_cap_warned: false,
             wait_idle_warned: false,
             soldier_drawn: 0,
+            soldier_joint_buffers: Vec::new(),
+            soldier_joint_buffers_memory: Vec::new(),
+            soldier_joint_mapped: Vec::new(),
+            soldier_joint_prev_slots: [0; MAX_FRAMES_IN_FLIGHT_CAP],
+            soldier_joint_poses: Vec::new(),
+            gpu_skin_enabled: crate::syscfg::cfg("RV3D_NO_GPU_SKIN").as_deref() != Some("1"),
             prop_vertex_buffer: vk::Buffer::null(),
             prop_vertex_memory: vk::DeviceMemory::null(),
             prop_index_buffer: vk::Buffer::null(),

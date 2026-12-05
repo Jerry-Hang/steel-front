@@ -1268,6 +1268,84 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         },
     );
     reg.add_command(
+        "scene.set_tint",
+        "设置选中实体材质颜色：scene.set_tint <r> <g> <b>（0..1）",
+        |ctx, args| {
+            if args.len() < 3 {
+                return Err("参数不足：需要 r g b".to_string());
+            }
+            let sel = ctx.selection.ok_or_else(|| "没有选中实体".to_string())?;
+            reject_readonly(ctx.scene, sel)?;
+            let mut rgb = [0.0f32; 3];
+            for i in 0..3 {
+                let v: f32 = args[i]
+                    .parse()
+                    .map_err(|_| format!("第 {i} 个参数不是数字：{}", args[i]))?;
+                if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+                    return Err(format!("颜色分量必须在 0..=1 内：{}", args[i]));
+                }
+                rgb[i] = v;
+            }
+            ctx.scene
+                .set_tint(sel, rgb)
+                .map_err(|_| "写回颜色失败".to_string())?;
+            Ok(format!(
+                "tint #{} = ({:.3},{:.3},{:.3})",
+                ctx.scene.index_of(sel),
+                rgb[0],
+                rgb[1],
+                rgb[2]
+            ))
+        },
+    );
+    reg.add_command(
+        "scene.set_emissive",
+        "设置选中实体自发光强：scene.set_emissive <值>=0",
+        |ctx, args| {
+            let raw = args.first().ok_or_else(|| "缺自发光参数".to_string())?;
+            let v: f32 = raw
+                .parse()
+                .map_err(|_| format!("自发光参数不是数字：{raw}"))?;
+            if !v.is_finite() || v < 0.0 {
+                return Err(format!("自发光参数必须 >= 0：{raw}"));
+            }
+            let sel = ctx.selection.ok_or_else(|| "没有选中实体".to_string())?;
+            reject_readonly(ctx.scene, sel)?;
+            ctx.scene
+                .set_emissive(sel, v)
+                .map_err(|_| "写回自发光失败".to_string())?;
+            Ok(format!(
+                "emissive #{} = {v:.3}",
+                ctx.scene.index_of(sel)
+            ))
+        },
+    );
+    reg.add_command(
+        "project.save",
+        "保存工程文件（含版本与场景）：project.save <路径>",
+        |ctx, args| {
+            let path = args.first().ok_or_else(|| "缺路径".to_string())?;
+            let text = crate::engine::scene_io::project_to_toml(ctx.scene)
+                .map_err(|e| format!("导出工程失败：{e}"))?;
+            std::fs::write(&path[..], text)
+                .map_err(|e| format!("写工程文件失败：{e}"))?;
+            Ok(format!(
+                "project_saved entities={} path={path}",
+                ctx.scene.len()
+            ))
+        },
+    );
+    reg.add_command(
+        "project.load",
+        "加载工程文件并替换当前场景：project.load <路径>",
+        |ctx, args| {
+            let path = args.first().ok_or_else(|| "缺路径".to_string())?;
+            let n = crate::engine::scene_io::load_project_file(ctx.scene, path)?;
+            ctx.selection = None;
+            Ok(format!("project_loaded entities={n} path={path}"))
+        },
+    );
+    reg.add_command(
         "scene.mesh",
         "绑定/解绑网格资产：scene.mesh <路径|clear>",
         |ctx, args| {
@@ -1837,5 +1915,122 @@ mod tests {
             let _ = reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
         }
         assert_eq!(scene.len(), before + 1, "scene.spawn 必须真的建实体");
+    }
+
+    /// 🔴 任务 1 单测 A：经命令表设 `tint`/`emissive` 后撤销 ⇒ 属性回初值且 `EntityId` generation 递增。
+    ///
+    /// 反向验证：在 `scene.undo` 里把 `crate::engine::scene_io::apply_to(ctx.scene, &prev)` 改成 `Ok::<usize, crate::engine::scene_io::SaveError>(ctx.scene.len())` ⇒ 撤销变成空操作、值与代号都不变，红。
+    #[test]
+    fn inspector_material_edit_and_undo_restores_value_and_bumps_generation() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let orig_id = ctx.selection.expect("spawn 必须接管选中");
+        let orig_idx = ctx.scene.index_of(orig_id);
+        let orig_gen = ctx.scene.generation_of(orig_id);
+        assert_eq!(ctx.scene.tint_of(orig_id).unwrap(), crate::engine::scene::DEFAULT_TINT);
+        assert_eq!(ctx.scene.emissive_of(orig_id).unwrap(), 0.0);
+
+        reg.run_command("scene.set_tint", &["0.9", "0.2", "0.1"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.set_emissive", &["4.25"], &mut ctx)
+            .unwrap();
+        assert_eq!(ctx.scene.tint_of(orig_id).unwrap(), [0.9, 0.2, 0.1]);
+        assert_eq!(ctx.scene.emissive_of(orig_id).unwrap(), 4.25);
+
+        // 连撤两次回到初值（每次 apply_to 清空重建都会让槽位 generation +1）
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+
+        assert!(
+            ctx.scene.tint_of(orig_id).is_err(),
+            "撤销重建后旧 EntityId 句柄必须失效"
+        );
+        let (restored_id, _) = ctx
+            .scene
+            .iter_alive()
+            .find(|(id, _)| ctx.scene.index_of(*id) == orig_idx)
+            .expect("原下标实体应已按初始快照重建");
+        let new_gen = ctx.scene.generation_of(restored_id);
+        assert_ne!(new_gen, orig_gen, "撤销后 EntityId generation 必须变化");
+        assert!(new_gen > orig_gen, "generation 应递增：{orig_gen} -> {new_gen}");
+        assert_eq!(
+            ctx.scene.tint_of(restored_id).unwrap(),
+            crate::engine::scene::DEFAULT_TINT,
+            "撤销两次后材质 tint 必须回到初值"
+        );
+        assert_eq!(
+            ctx.scene.emissive_of(restored_id).unwrap(),
+            0.0,
+            "撤销两次后自发光必须回到 0.0"
+        );
+    }
+
+    fn scene_dump_hash(scene: &Scene) -> u64 {
+        let text = crate::engine::scene_io::dump_lines(scene).join("\n");
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in text.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    /// 🔴 任务 2 工程往返：`project.save` → `project.load` ⇒ `dump_lines` 哈希与保存前逐字节一致。
+    #[test]
+    fn project_save_and_load_roundtrips_dump_lines_hash_identically() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let path = std::env::temp_dir().join("steel_front_project_roundtrip.toml");
+        let path_s = path.to_string_lossy().to_string();
+
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+            reg.run_command("scene.set", &["1.5", "0.75", "-2.25"], &mut ctx)
+                .unwrap();
+            reg.run_command("scene.set_tint", &["0.875", "0.125", "0.5"], &mut ctx)
+                .unwrap();
+            reg.run_command("scene.set_emissive", &["2.75"], &mut ctx)
+                .unwrap();
+            reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+            reg.run_command("scene.visible", &["0"], &mut ctx).unwrap();
+            reg.run_command("project.save", &[&path_s], &mut ctx)
+                .unwrap();
+        }
+        let saved_lines = crate::engine::scene_io::dump_lines(&scene);
+        let saved_hash = scene_dump_hash(&scene);
+
+        // 把当前场景破坏后再经 project.load 恢复
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+            reg.run_command("scene.set", &["99", "99", "99"], &mut ctx)
+                .unwrap();
+        }
+        assert_ne!(scene_dump_hash(&scene), saved_hash);
+
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            reg.run_command("project.load", &[&path_s], &mut ctx)
+                .unwrap();
+            assert!(ctx.selection.is_none(), "project.load 应清空旧选中句柄");
+            // 坏文件再尝试加载一次：必须报错且当前场景哈希不许动
+            let bad = reg.run_command(
+                "project.load",
+                &["/tmp/steel_front_nonexistent_cmd_999.toml"],
+                &mut ctx,
+            );
+            assert!(bad.is_err());
+        }
+        assert_eq!(crate::engine::scene_io::dump_lines(&scene), saved_lines);
+        assert_eq!(scene_dump_hash(&scene), saved_hash);
+        let _ = std::fs::remove_file(&path);
     }
 }

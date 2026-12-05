@@ -26,6 +26,7 @@ const MAX_ROWS: usize = 16;
 /// 面板配色（与 HUD 的深色半透明一致，选中用青色靠拢本仓 HUD 强调色）。
 const BG: Color = Color::new(0.05, 0.06, 0.09, 0.82);
 const ROW_SEL: Color = Color::new(0.10, 0.30, 0.38, 0.95);
+const BTN_BG: Color = Color::new(0.14, 0.22, 0.30, 0.95);
 const HEAD: Color = Color::new(0.55, 0.85, 1.0, 1.0);
 const BODY: Color = Color::new(0.78, 0.80, 0.84, 1.0);
 const DIM: Color = Color::new(0.55, 0.57, 0.62, 1.0);
@@ -130,12 +131,12 @@ pub fn panel_quads(
             &mut q,
         );
     }
-    // 底部：检视块（选中实体的坐标 / 层级 / 可见性）
-    //
-    // 位置从"距底 4 行"起向上排：检视块的行数固定为 4（见 `inspector_lines`），
-    // 所以这里可以写死偏移，不需要先量高度。
+    // 底部：检视块（选中实体的坐标 / 层级 / 可见性 / 材质）+ 可点击材质按钮行
     let lines = inspector_lines(scene, selection);
-    let base_y = h - ROW_H * 1.5 * s - (lines.len() as f32 - 1.0) * ROW_H * s;
+    let can_edit_mat = selection
+        .is_some_and(|id| scene.is_alive(id) && !scene.is_readonly(id));
+    let btn_reserve = if can_edit_mat { ROW_H * 1.3 * s } else { 0.0 };
+    let base_y = h - ROW_H * 1.5 * s - btn_reserve - (lines.len() as f32 - 1.0) * ROW_H * s;
     for (i, line) in lines.iter().enumerate() {
         crate::ui::render_text(
             line,
@@ -145,6 +146,34 @@ pub fn panel_quads(
             text_scale,
             &mut q,
         );
+    }
+    if can_edit_mat {
+        let tint = selection
+            .and_then(|id| scene.tint_of(id).ok())
+            .unwrap_or(crate::engine::scene::DEFAULT_TINT);
+        for (kind, r, label) in inspector_buttons_layout(screen_w, screen_h, s) {
+            let bg = match kind {
+                InspectorButton::CycleTint => Color::new(tint[0], tint[1], tint[2], 0.85),
+                _ => BTN_BG,
+            };
+            let fg = match kind {
+                InspectorButton::CycleTint
+                    if (tint[0] * 0.3 + tint[1] * 0.59 + tint[2] * 0.11) > 0.6 =>
+                {
+                    Color::new(0.05, 0.06, 0.09, 1.0)
+                }
+                _ => Color::WHITE,
+            };
+            q.push(Quad::new(r, bg));
+            crate::ui::render_text(
+                label,
+                r.x + 6.0 * s,
+                r.y + 2.0 * s,
+                fg,
+                text_scale,
+                &mut q,
+            );
+        }
     }
     q
 }
@@ -496,6 +525,8 @@ pub fn inspector_lines(scene: &Scene, selection: Option<EntityId>) -> Vec<String
         Ok(None) => "-".to_string(),
         Err(_) => "?".to_string(),
     };
+    let tint = scene.tint_of(id).unwrap_or(crate::engine::scene::DEFAULT_TINT);
+    let em = scene.emissive_of(id).unwrap_or(0.0);
     vec![
         format!("#{}", scene.index_of(id)),
         format!("pos {:.3} {:.3} {:.3}", t.x, t.y, t.z),
@@ -504,10 +535,92 @@ pub fn inspector_lines(scene: &Scene, selection: Option<EntityId>) -> Vec<String
             "visible {}",
             if scene.is_visible(id) { "on" } else { "off" }
         ),
+        format!("tint {:.2} {:.2} {:.2}", tint[0], tint[1], tint[2]),
+        format!("emissive {:.2}", em),
         // 🔴 只读要**写在面板上**：这类实体拖不动、删不掉，
         // 不标出来用户只会以为编辑器坏了。
         if scene.is_readonly(id) { "只读镜像" } else { "可编辑" }.to_string(),
     ]
+}
+
+/// 检视面板底部的材质交互按钮（绘制与命中判定**共用这一份布局**）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorButton {
+    CycleTint,
+    EmissiveUp,
+    EmissiveDown,
+}
+
+/// 材质预设轮换表（面板点击直接通过同一命令表 `scene.set_tint` 写入）。
+pub const TINT_PRESETS: [[f32; 3]; 4] = [
+    crate::engine::scene::DEFAULT_TINT,
+    [1.0, 0.25, 0.08],
+    [0.20, 0.90, 0.30],
+    [1.0, 0.82, 0.15],
+];
+
+/// 下一个颜色预设（按当前值找最近邻再步进 1 格）。
+pub fn next_tint_preset(cur: [f32; 3]) -> [f32; 3] {
+    let mut best_i = 0usize;
+    let mut best_d = f32::MAX;
+    for (i, p) in TINT_PRESETS.iter().enumerate() {
+        let d = (p[0] - cur[0]).powi(2) + (p[1] - cur[1]).powi(2) + (p[2] - cur[2]).powi(2);
+        if d < best_d {
+            best_d = d;
+            best_i = i;
+        }
+    }
+    TINT_PRESETS[(best_i + 1) % TINT_PRESETS.len()]
+}
+
+pub fn inspector_buttons_layout(
+    screen_w: f32,
+    screen_h: f32,
+    ui_scale: f32,
+) -> [(InspectorButton, Rect, &'static str); 3] {
+    let s = ui_scale;
+    let w = PANEL_W * s;
+    let x = (screen_w - w).max(0.0);
+    let inner_w = w - PAD * 2.0 * s;
+    let gap = 6.0 * s;
+    let bw = ((inner_w - gap * 2.0) / 3.0).max(12.0 * s);
+    let bh = ROW_H * s;
+    let by = screen_h - bh - PAD * s;
+    [
+        (InspectorButton::CycleTint, Rect::new(x + PAD * s, by, bw, bh), "TINT"),
+        (
+            InspectorButton::EmissiveUp,
+            Rect::new(x + PAD * s + (bw + gap), by, bw, bh),
+            "EM+",
+        ),
+        (
+            InspectorButton::EmissiveDown,
+            Rect::new(x + PAD * s + (bw + gap) * 2.0, by, bw, bh),
+            "EM-",
+        ),
+    ]
+}
+
+/// 点中检视面板里的哪个材质按钮；只读或无选中时一律返回 `None`。
+pub fn inspector_button_at(
+    scene: &Scene,
+    selection: Option<EntityId>,
+    screen_w: f32,
+    screen_h: f32,
+    ui_scale: f32,
+    px: f32,
+    py: f32,
+) -> Option<InspectorButton> {
+    let id = selection?;
+    if !scene.is_alive(id) || scene.is_readonly(id) {
+        return None;
+    }
+    for (kind, r, _) in inspector_buttons_layout(screen_w, screen_h, ui_scale) {
+        if px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h {
+            return Some(kind);
+        }
+    }
+    None
 }
 
 /// 左键按下时的**全部决策**：是否点在实体上？落在哪根把手上？能否起拖？
@@ -890,12 +1003,14 @@ mod tests {
             Transform::from_translation(Vec3::new(1.5, -2.0, 3.25)),
         );
         let lines = inspector_lines(&s, Some(e));
-        assert_eq!(lines.len(), 5, "行数固定为 5，面板高度才稳定：{lines:?}");
+        assert_eq!(lines.len(), 7, "行数固定为 7，面板高度才稳定：{lines:?}");
         assert_eq!(lines[0], format!("#{}", s.index_of(e)));
         assert_eq!(lines[1], "pos 1.500 -2.000 3.250");
         assert_eq!(lines[2], format!("parent #{}", s.index_of(root)));
         assert_eq!(lines[3], "visible on");
-        assert_eq!(lines[4], "可编辑", "默认实体应标为可编辑");
+        assert_eq!(lines[4], "tint 0.35 0.85 1.00");
+        assert_eq!(lines[5], "emissive 0.00");
+        assert_eq!(lines[6], "可编辑", "默认实体应标为可编辑");
         // 改坐标 ⇒ 文字必须跟着变
         s.set_local(e, Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)))
             .unwrap();
@@ -903,6 +1018,32 @@ mod tests {
         // 关掉可见性 ⇒ 文字跟着变
         s.set_visible(e, false).unwrap();
         assert_eq!(inspector_lines(&s, Some(e))[3], "visible off");
+        // 改材质 ⇒ 文字跟着变
+        s.set_tint(e, [1.0, 0.25, 0.08]).unwrap();
+        s.set_emissive(e, 3.5).unwrap();
+        assert_eq!(inspector_lines(&s, Some(e))[4], "tint 1.00 0.25 0.08");
+        assert_eq!(inspector_lines(&s, Some(e))[5], "emissive 3.50");
+    }
+
+    #[test]
+    fn inspector_buttons_layout_and_hit_test_share_coordinates() {
+        let mut s = Scene::new();
+        let e = s.spawn(None, Transform::IDENTITY);
+        let (sw, sh, sc) = (1280.0, 720.0, 1.0);
+        for (want, rect, _) in inspector_buttons_layout(sw, sh, sc) {
+            let cx = rect.x + rect.w * 0.5;
+            let cy = rect.y + rect.h * 0.5;
+            assert_eq!(
+                inspector_button_at(&s, Some(e), sw, sh, sc, cx, cy),
+                Some(want)
+            );
+        }
+        assert_eq!(inspector_button_at(&s, None, sw, sh, sc, 1000.0, 700.0), None);
+        s.set_readonly(e, true).unwrap();
+        assert_eq!(
+            inspector_button_at(&s, Some(e), sw, sh, sc, 1000.0, 700.0),
+            None
+        );
     }
 
     /// 没选中 / 句柄失效时必须给**明确的文字**，不能空着（空面板看不出是没选中还是坏了）。

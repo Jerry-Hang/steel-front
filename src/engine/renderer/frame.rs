@@ -613,6 +613,7 @@ impl Renderer {
         //   GLB 生效时右边应当是 **0**（活体每人 1 个实例、尸体也是 1 个），
         //   所以"右边不为 0"就是回退路径被走到的**直接证据**，不必再靠别的字段推断。
         let soldiers = self.upload_soldiers();
+        let _joint_slots = self.upload_soldier_joints();
         {
             use std::sync::atomic::{AtomicU32, Ordering};
             static TICK: AtomicU32 = AtomicU32::new(0);

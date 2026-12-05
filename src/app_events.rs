@@ -889,9 +889,12 @@ impl GameApp {
                         // 转视角（`dragging` 分支）和拖物体，两个动作叠在一起很难看出意图。
                         if self.mode == crate::engine::mode::Mode::Edit {
                             if pressed {
-                                // 🔴 **先判资产面板，再判物体拖拽**：面板压在场景上方，
-                                // 点面板时要"选资产"，不是"点穿到后面的物体"。
+                                // 🔴 **先判资产面板与检视按钮，再判物体拖拽**：面板压在场景上方，
+                                // 点面板时要操作 UI，不是"点穿到后面的物体"。
                                 if self.editor_click_asset_panel() {
+                                    return;
+                                }
+                                if self.editor_click_inspector() {
                                     return;
                                 }
                                 // 场景树同理：右侧面板压在场景上，点它是要选实体，不是点穿。

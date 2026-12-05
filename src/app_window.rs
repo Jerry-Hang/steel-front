@@ -362,6 +362,51 @@ impl GameApp {
         );
     }
 
+    /// 编辑态左键：落在检视面板材质按钮上 ⇒ 走统一命令表执行，返回是否吃掉点击。
+    pub(crate) fn editor_click_inspector(&mut self) -> bool {
+        let (px, py) = self.last_cursor;
+        let (px, py) = (px as f32, py as f32);
+        let Some(btn) = crate::engine::editor::inspector_button_at(
+            self.game.scene(),
+            self.selection,
+            self.game.hud.screen_w,
+            self.game.hud.screen_h,
+            self.game.hud.ui_scale(),
+            px,
+            py,
+        ) else {
+            return false;
+        };
+        let Some(id) = self.selection else {
+            return false;
+        };
+        match btn {
+            crate::engine::editor::InspectorButton::CycleTint => {
+                let cur = self
+                    .game
+                    .scene()
+                    .tint_of(id)
+                    .unwrap_or(crate::engine::scene::DEFAULT_TINT);
+                let next = crate::engine::editor::next_tint_preset(cur);
+                let (r, g, b) = (next[0].to_string(), next[1].to_string(), next[2].to_string());
+                self.run_editor_command("scene.set_tint", &[&r, &g, &b]);
+            }
+            crate::engine::editor::InspectorButton::EmissiveUp => {
+                let cur = self.game.scene().emissive_of(id).unwrap_or(0.0);
+                let next = (cur + 1.0).min(10.0);
+                let v = next.to_string();
+                self.run_editor_command("scene.set_emissive", &[&v]);
+            }
+            crate::engine::editor::InspectorButton::EmissiveDown => {
+                let cur = self.game.scene().emissive_of(id).unwrap_or(0.0);
+                let next = (cur - 1.0).max(0.0);
+                let v = next.to_string();
+                self.run_editor_command("scene.set_emissive", &[&v]);
+            }
+        }
+        true
+    }
+
     /// 编辑态左键：落在**场景树**上就选中那一行，返回是否吃掉点击。
     pub(crate) fn editor_click_scene_tree(&mut self) -> bool {
         let (px, py) = self.last_cursor;

@@ -1123,4 +1123,142 @@ impl Renderer {
             Self::cull_spheres_scalar(cx, cy, cz, radii, planes, out);
         }
     }
+
+    /// 把固定上限关节矩阵缓冲全部初始化为单位阵（`MAX_SOLDIER_INSTANCES * MAX_SOLDIER_JOINTS` 格）。
+    pub(crate) fn init_joint_buffer_identity(buf: &mut [u8]) {
+        let id_cols = glam::Mat4::IDENTITY.to_cols_array();
+        let stride = SOLDIER_JOINT_MAT_BYTES;
+        let total = buf.len() / stride;
+        let id_raw =
+            unsafe { std::slice::from_raw_parts(id_cols.as_ptr() as *const u8, stride) };
+        for j in 0..total {
+            let off = j * stride;
+            buf[off..off + stride].copy_from_slice(id_raw);
+        }
+    }
+
+    /// 把单个士兵的一组骨骼矩阵写入缓冲对应槽位，并用单位阵清零未用到的尾部关节。
+    pub(crate) fn write_soldier_joint_slot(
+        buf: &mut [u8],
+        instance_idx: usize,
+        mats: &[glam::Mat4],
+    ) {
+        if instance_idx >= MAX_SOLDIER_INSTANCES as usize {
+            return;
+        }
+        let joints_cap = MAX_SOLDIER_JOINTS as usize;
+        let slot_bytes = joints_cap * SOLDIER_JOINT_MAT_BYTES;
+        let base = instance_idx * slot_bytes;
+        if base + slot_bytes > buf.len() {
+            return;
+        }
+        let active = mats.len().min(joints_cap);
+        if active > 0 {
+            let flat = crate::engine::skin::joint_matrix_buffer(&mats[..active]);
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    flat.as_ptr() as *const u8,
+                    active * SOLDIER_JOINT_MAT_BYTES,
+                )
+            };
+            buf[base..base + active * SOLDIER_JOINT_MAT_BYTES].copy_from_slice(bytes);
+        }
+        let id_cols = glam::Mat4::IDENTITY.to_cols_array();
+        let id_raw = unsafe {
+            std::slice::from_raw_parts(id_cols.as_ptr() as *const u8, SOLDIER_JOINT_MAT_BYTES)
+        };
+        for j in active..joints_cap {
+            let off = base + j * SOLDIER_JOINT_MAT_BYTES;
+            buf[off..off + SOLDIER_JOINT_MAT_BYTES].copy_from_slice(id_raw);
+        }
+    }
+
+    /// 写入整帧士兵骨骼矩阵到单帧槽位缓冲，并把多出的旧实例槽位清零为单位阵。
+    pub(crate) fn write_soldier_joints_frame(
+        buf: &mut [u8],
+        poses: &[&[glam::Mat4]],
+        prev_instances: usize,
+    ) -> usize {
+        let cap = MAX_SOLDIER_INSTANCES as usize;
+        let active = poses.len().min(cap);
+        for (i, pose) in poses.iter().take(active).enumerate() {
+            Self::write_soldier_joint_slot(buf, i, pose);
+        }
+        let prev = prev_instances.min(cap);
+        for i in active..prev {
+            Self::write_soldier_joint_slot(buf, i, &[]);
+        }
+        active
+    }
+
+    /// 按固定上限（`SOLDIER_JOINT_BUF_BYTES`）为每个在飞帧分配并持久映射骨骼矩阵存储缓冲。
+    pub(crate) fn init_soldier_joint_buffers(&mut self) -> Result<(), String> {
+        let size = SOLDIER_JOINT_BUF_BYTES;
+        for _ in 0..self.max_frames_in_flight {
+            let (buffer, memory) =
+                self.create_host_buffer(vk::BufferUsageFlags::STORAGE_BUFFER, size)?;
+            let mapped = match unsafe {
+                self.device
+                    .map_memory(memory, 0, size, vk::MemoryMapFlags::empty())
+            } {
+                Ok(p) => p,
+                Err(e) => {
+                    unsafe {
+                        self.device.destroy_buffer(buffer, None);
+                        self.device.free_memory(memory, None);
+                    }
+                    return Err(format!("映射骨骼矩阵缓冲失败: {e}"));
+                }
+            };
+            unsafe {
+                let slice = std::slice::from_raw_parts_mut(mapped as *mut u8, size as usize);
+                Self::init_joint_buffer_identity(slice);
+            }
+            self.soldier_joint_buffers.push(buffer);
+            self.soldier_joint_buffers_memory.push(memory);
+            self.soldier_joint_mapped.push(mapped);
+        }
+        log::info!(
+            "soldier-skin: 每飞帧骨骼矩阵存储缓冲就绪（{} 帧 × {} B，关节上限 {}/人）",
+            self.max_frames_in_flight,
+            size,
+            MAX_SOLDIER_JOINTS
+        );
+        Ok(())
+    }
+
+    /// 接收上层推送的逐士兵骨骼变换矩阵（每帧由 `upload_soldier_joints` 消费）。
+    pub(crate) fn set_soldier_joint_poses(&mut self, poses: Vec<Vec<glam::Mat4>>) {
+        self.soldier_joint_poses = poses;
+    }
+
+    /// 把本帧骨骼矩阵写入当前在飞帧槽缓冲（`RV3D_NO_GPU_SKIN=1` 时跳过更新）。
+    pub(crate) fn upload_soldier_joints(&mut self) -> u32 {
+        if !self.gpu_skin_enabled {
+            self.soldier_joint_poses.clear();
+            return 0;
+        }
+        let slot_idx = self.current_frame.min(self.soldier_joint_prev_slots.len() - 1);
+        let mapped = match self.soldier_joint_mapped.get(self.current_frame) {
+            Some(&p) if !p.is_null() => p as *mut u8,
+            _ => {
+                self.soldier_joint_poses.clear();
+                return 0;
+            }
+        };
+        let prev = self.soldier_joint_prev_slots[slot_idx];
+        let pose_refs: Vec<&[glam::Mat4]> = self
+            .soldier_joint_poses
+            .iter()
+            .map(|v| v.as_slice())
+            .collect();
+        let active = unsafe {
+            let slice =
+                std::slice::from_raw_parts_mut(mapped, SOLDIER_JOINT_BUF_BYTES as usize);
+            Self::write_soldier_joints_frame(slice, &pose_refs, prev)
+        };
+        self.soldier_joint_prev_slots[slot_idx] = active;
+        self.soldier_joint_poses.clear();
+        active as u32
+    }
 }

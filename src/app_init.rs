@@ -29,6 +29,14 @@ impl GameApp {
         }
         let shot_t0 = None;
         let mut game = Game::new();
+        // `RV3D_PROJECT=<路径>`：启动时加载工程；缺省不设则保持默认场景逐字节不变，
+        // 加载失败时明确报错且场景保持原状（fail-closed）。
+        if let Some(proj) = crate::syscfg::cfg("RV3D_PROJECT") {
+            match crate::engine::scene_io::load_project_file(&mut game.scene, &proj) {
+                Ok(n) => log::info!("RV3D_PROJECT: 已加载 {proj}（{n} 个实体）"),
+                Err(e) => log::error!("RV3D_PROJECT 加载失败（保持原场景）：{e}"),
+            }
+        }
         // 加载持久化配置（键位/音量/灵敏度）；文件缺失回退默认，见 config.rs
         let cfg = config::load();
         game.hud.volume = cfg.volume;
