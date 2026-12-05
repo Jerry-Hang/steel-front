@@ -75,6 +75,34 @@ mod marker_scale_tests {
 // ============================================================
 
 #[cfg(test)]
+    /// 士兵实例段必须与 `renderer` 侧常量**同源**，且片元能把它与墙区分开（2026-12-04）。
+    ///
+    /// 背景（实测代价）：士兵走 `SOLDIER_INSTANCE_BASE` 的传统实例路径，顶点着色器只按
+    /// marker/NPC 分档 ⇒ 士兵 `flat_flag` 与混凝土墙**同为 1.00**，于是被"砌体皮肤"当成墙
+    /// **刷了一层砖纹**（裁剪图里士兵穿着砖）。修法 = 士兵段打 `flat_flag = 1.05`
+    /// （与"太小不吃砌体"的 marker 同值）。
+    ///
+    /// 反向验证：把 build.rs 的 `SOLDIER_INSTANCE_BASE: u32 = 83011u` 改掉 ⇒ 红。
+    #[test]
+    fn soldier_flat_flag_matches_the_renderer_constant() {
+        let build = include_str!("../../../build.rs");
+        let n = build
+            .split("const SOLDIER_INSTANCE_BASE: u32 = ")
+            .nth(1)
+            .and_then(|t| t.split('u').next())
+            .expect("build.rs 里找不到 SOLDIER_INSTANCE_BASE");
+        let n: u32 = n.trim().parse().expect("不是数字");
+        assert_eq!(
+            n,
+            crate::engine::renderer::SOLDIER_INSTANCE_BASE,
+            "build.rs 注入的士兵段基址与 renderer 侧常量分叉了"
+        );
+        assert!(
+            build.contains("output.flat_flag = 1.05;"),
+            "士兵段必须打 flat_flag = 1.05，否则会被砌体皮肤当墙刷砖纹"
+        );
+    }
+
 mod instance_slot_layout_tests {
     use super::*;
 

@@ -165,3 +165,5 @@ vcol_debug_channel_has_its_own_feature_bit | build.rs | if ((bits & 1024u) != 0u
 shadow_keeps_most_of_the_sky_light | build.rs | let sky_occ = 1.0 - 0.15 * shadow_factor; | let sky_occ = 1.0 - 0.35 * shadow_factor;
 
 backlit_sky_bounce_is_gated_and_bounded | build.rs | & 2048u) != 0u | & 2048u) != 1u
+
+soldier_flat_flag_matches_the_renderer_constant | build.rs | const SOLDIER_INSTANCE_BASE: u32 = 83011u; | const SOLDIER_INSTANCE_BASE: u32 = 83010u;
