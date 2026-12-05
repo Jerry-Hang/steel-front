@@ -7476,3 +7476,28 @@ std 下降是预期：消失的是"假的高频"（砖缝），换来正确的�
 **判据**：`soldier_flat_flag_matches_the_renderer_constant`（注入值 == renderer 常量 +
 `flat_flag = 1.05` 那行存在）。反向验证实测：把 83011 改成 83010 ⇒ 红
 （`build.rs 注入的士兵段基址与 renderer 侧常量分叉了`）。
+
+### 2026-12-05（棕色无窗方块）：五种解释全部否掉，仍未定位
+
+街景图中央那栋**棕色无窗方块**（约 34–37 m 处）本轮继续追，逐条否掉：
+
+| 假设 | 验证 | 结果 |
+|---|---|---|
+| 立面贴图把窗盖住了 | `RV3D_GEN_TEX_OFF=1` | 关掉后该块 82.3 vs 81.7（逐位级无差）⇒ 不是 |
+| 调色板墙色非中性、窗带判据跳过 | 把全部 palette 的 `wall` 临时改成 `CONCRETE_LIGHT` | 均值/std 完全相同（81.7/53.35）⇒ 不是 |
+| LOD 代理无窗 | 上一轮 `RV3D_NO_PROP_LOD=1` | 依然空白 ⇒ 不是 |
+| 烘焙 chunk（旧资产） | `city_chunks_enabled()` 要求 `RV3D_CITY_CHUNKS=1`，本机未设 ⇒ **chunk 路径没跑** | 不是 |
+| 资产本身没窗 | `preview_glb.py` 四视图 | **四面都有 punched openings** ⇒ 资产正确 |
+
+**唯一留下的线索**：诊断通道读该块 `flat_flag ≈ 0.89~1.0`，而同一场景里 `downtown` 楼读
+**1.25**（= authored）。1.25 才会跳过"程序化立面/砌体皮肤"并让窗洞按真实几何呈现；
+≈1.0 会走 marker 路径（砌体皮肤 + 不画窗带）。
+
+**下一轮的第一步（已想好，别再重复上面五条）**：
+在 `props::merge` 出口与 `Shape::Authored` 的 `tint.w=6.0` 之间加一条**一次性日志**
+（打印合并后 buffer 里前 N 个实例的 `tint.w`），确认这个方块到底是不是从 props 路径画的；
+若不是，就去查"哪条路径会在 1.0 档画一个 13 m 高的深色盒子"（marker 侧只有
+`canonical.is_none()` 才会留下可见核心，而 `building_tall` 在契约里）。
+
+⚠️ 顺带记录：AGENTS 里写的 AIPC 命令 `pick.at` **在现行命令表里已不存在**
+（`grep` 全仓无实现）⇒ 那份文档过期，别照着它排障。
