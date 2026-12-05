@@ -1,36 +1,114 @@
 // 由 src/lib.rs 拆出（2026-11-11，纯移动 + 仅加 pub(crate)）：角色/世界资产的装载入口。
 //
-// 目前放**士兵 GLB 的加载与缓存**（`load_soldier_glb` 只做查缓存，未命中才走 `_uncached`）。
-// 与 `app_gun` 里的枪模加载对称：两者都是"外部资产 → 引擎网格"的同一条流水线。
+// 目前放**士兵 GLB 的加载与缓存**（`load_soldier_asset` 只查缓存，未命中才走
+// `_uncached`）。GPU 骨骼变换 Step 1（`docs/PLAN-gpu-skin.md`）在此接通 CPU 骨骼、动画通道与内嵌贴图解析。
 use crate::GameApp;
 
-impl GameApp {
-    pub(crate) fn load_soldier_glb() -> Option<(Vec<[f32; 11]>, Vec<u32>)> {
-        // 画质 M2：士兵 GLB 若没带 NORMAL（与道具同样的合并流程），加载侧补平滑法线。
+/// CPU 侧士兵骨骼、动画通道与归一化权重包（GPU 骨骼变换第 1 步，无骨骼资产时为 `None`）。
+#[derive(Clone, Debug)]
+pub(crate) struct SoldierSkinData {
+    pub(crate) skin: crate::engine::skin::Skin,
+    pub(crate) joint_nodes: Vec<usize>,
+    pub(crate) channels: Vec<crate::engine::anim::Channel>,
+    pub(crate) base_positions: Vec<glam::Vec3>,
+    pub(crate) normalized_weights: Vec<[f32; 4]>,
+}
 
-        // 🔴🔴 2026-09-13：**必须缓存**。调用点在每帧的渲染准备段里，而这个是
-        // "读盘 + 解析 GLB" —— 实测 12 秒内被调用 **1277 次**（每次 45KB 读盘 + 全量解析）。
-        // 士兵网格只在启动时用一次，缓存后每帧只是取一个 `&`。
-        // `OnceLock` 是 std 的，不引入依赖（本项目硬约束：不新增第三方依赖）。
-        static CACHE: std::sync::OnceLock<Option<(Vec<[f32; 11]>, Vec<u32>)>> =
+impl SoldierSkinData {
+    pub(crate) fn anim_duration(&self) -> f32 {
+        self.channels
+            .iter()
+            .filter_map(|c| c.times.last().copied())
+            .fold(0.0f32, f32::max)
+    }
+
+    pub(crate) fn bind_pose_error(&self) -> f32 {
+        crate::engine::skin::bind_pose_error(&self.skin, &self.base_positions)
+    }
+}
+
+/// 士兵 GLB 完整 CPU 解析结果：几何 + 可选骨骼动画数据 + 可选内嵌反照率贴图。
+#[derive(Clone, Debug)]
+pub(crate) struct LoadedSoldierAsset {
+    pub(crate) verts: Vec<[f32; 11]>,
+    pub(crate) indices: Vec<u32>,
+    pub(crate) skin_data: Option<SoldierSkinData>,
+    pub(crate) albedo_tex: Option<crate::engine::asset_texture::ImportedTexture>,
+}
+
+/// 解析士兵 GLB 字节流：几何始终保持原有 `[f32; 11]` + 平滑法线；有骨骼时校验绑定姿势并归一化权重。
+pub(crate) fn parse_soldier_glb_bytes(bytes: &[u8]) -> Result<LoadedSoldierAsset, String> {
+    let mesh = crate::engine::assets::parse_glb(bytes)?;
+    if mesh.verts.is_empty() || mesh.indices.is_empty() {
+        return Err("空网格".into());
+    }
+    let mut verts = mesh.verts;
+    crate::engine::props::ensure_smooth_normals(&mut verts, &mesh.indices);
+
+    let skin_data = if let Some((skin, base_positions)) = crate::engine::skin::parse_glb_skin(bytes)? {
+        if skin.vertex_count() != verts.len() {
+            return Err(format!(
+                "骨骼顶点数 {} 与网格顶点数 {} 不一致",
+                skin.vertex_count(),
+                verts.len()
+            ));
+        }
+        let (json, _) = crate::engine::skin::split_glb(bytes)?;
+        let joint_nodes = crate::engine::skin::skin_joint_nodes(&json);
+        if joint_nodes.len() != skin.joint_count() {
+            return Err(format!(
+                "骨骼节点数 {} 与矩阵数 {} 不一致",
+                joint_nodes.len(),
+                skin.joint_count()
+            ));
+        }
+        let bind_err = crate::engine::skin::bind_pose_error(&skin, &base_positions);
+        if !bind_err.is_finite() || bind_err > 1e-2 {
+            return Err(format!("绑定姿势误差过大: {bind_err:.6}"));
+        }
+        let normalized_weights = crate::engine::skin::normalized_weights(&skin);
+        let channels = crate::engine::anim::parse_glb_animations(bytes)?;
+        Some(SoldierSkinData {
+            skin,
+            joint_nodes,
+            channels,
+            base_positions,
+            normalized_weights,
+        })
+    } else {
+        None
+    };
+
+    let albedo_tex = match crate::engine::asset_texture::parse_glb_textures(bytes) {
+        Ok(texs) => texs.into_iter().next(),
+        Err(e) => {
+            log::warn!("soldier: 内嵌贴图解析跳过（{e}）");
+            None
+        }
+    };
+
+    Ok(LoadedSoldierAsset {
+        verts,
+        indices: mesh.indices,
+        skin_data,
+        albedo_tex,
+    })
+}
+
+impl GameApp {
+    pub(crate) fn load_soldier_asset() -> Option<LoadedSoldierAsset> {
+        static CACHE: std::sync::OnceLock<Option<LoadedSoldierAsset>> =
             std::sync::OnceLock::new();
         if let Some(cached) = CACHE.get() {
-            // 只有 `Some` 需要克隆一次给调用方；`None` 直接返回。
-            // 克隆发生在每帧，但 1082 个顶点 × 44 字节 ≈ 47KB —— 比读盘+解析便宜两个量级。
             return cached.clone();
         }
-        let loaded = Self::load_soldier_glb_uncached();
+        let loaded = Self::load_soldier_asset_uncached();
         let _ = CACHE.set(loaded.clone());
         loaded
     }
 
-    pub(crate) fn load_soldier_glb_uncached() -> Option<(Vec<[f32; 11]>, Vec<u32>)> {
+    pub(crate) fn load_soldier_asset_uncached() -> Option<LoadedSoldierAsset> {
         const PATH: &str = "assets/soldier/soldier.glb";
-        // 🔴 **走资产抽象层**（2026-10-15，外部复核指出第 3 条，已确认）：
-        // 原来这里是 `std::fs::read` ⇒ 在 Android（`AAssetManager`）与
-        // `RV3D_ASSETS_FROM_MEMORY=1`（`MemSource`）下**必然失败**；
-        // 而旁边同族的 `load_gun_glb` 在第 5 批已经改过来了
-        // —— **同一件事两处实现、只改了一处**（本仓最贵的缺陷形态）。
         let bytes = match crate::engine::asset_source::global().read(PATH) {
             Ok(b) => b,
             Err(e) => {
@@ -38,25 +116,225 @@ impl GameApp {
                 return None;
             }
         };
-        match crate::engine::assets::parse_glb(&bytes) {
-            Ok(mesh) => {
-                if mesh.verts.is_empty() || mesh.indices.is_empty() {
-                    log::warn!("soldier: {PATH} 为空网格，NPC 继续用 18 段箱体");
-                    return None;
-                }
-                let mut verts = mesh.verts;
-                crate::engine::props::ensure_smooth_normals(&mut verts, &mesh.indices);
+        match parse_soldier_glb_bytes(&bytes) {
+            Ok(asset) => {
                 log::info!(
                     "soldier: 载入 {PATH}（{} 顶点 / {} 索引，原始尺度与朝向，未归一化）",
-                    verts.len(),
-                    mesh.indices.len()
+                    asset.verts.len(),
+                    asset.indices.len()
                 );
-                Some((verts, mesh.indices))
+                Some(asset)
             }
             Err(e) => {
                 log::warn!("soldier: {PATH} 解析失败（{e}），NPC 继续用 18 段箱体");
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack_glb(json: &str, bin: &[u8]) -> Vec<u8> {
+        let mut j = json.as_bytes().to_vec();
+        while j.len() % 4 != 0 {
+            j.push(b' ');
+        }
+        let mut b = bin.to_vec();
+        while b.len() % 4 != 0 {
+            b.push(0);
+        }
+        let total = 12 + 8 + j.len() + 8 + b.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(j.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        out.extend_from_slice(&j);
+        out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        out.extend_from_slice(&b);
+        out
+    }
+
+    fn push_f32s(buf: &mut Vec<u8>, vals: &[f32]) -> (usize, usize) {
+        while buf.len() % 4 != 0 {
+            buf.push(0);
+        }
+        let off = buf.len();
+        for &v in vals {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        (off, buf.len() - off)
+    }
+
+    fn push_bytes(buf: &mut Vec<u8>, data: &[u8]) -> (usize, usize) {
+        while buf.len() % 4 != 0 {
+            buf.push(0);
+        }
+        let off = buf.len();
+        buf.extend_from_slice(data);
+        (off, data.len())
+    }
+
+    fn encode_tiny_png() -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([120, 180, 90, 255]));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode png");
+        cursor.into_inner()
+    }
+
+    fn build_skinned_animated_glb(ib0_shift_x: f32) -> Vec<u8> {
+        let mut bin = Vec::new();
+        // 0: POSITION (3 verts)
+        let (p_off, p_len) = push_f32s(
+            &mut bin,
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        );
+        // 1: indices (u16 x 3)
+        let (i_off, i_len) = push_bytes(
+            &mut bin,
+            &[0u16, 1, 2]
+                .into_iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>(),
+        );
+        // 2: JOINTS_0 (UNSIGNED_BYTE VEC4 x 3)
+        let (j_off, j_len) = push_bytes(
+            &mut bin,
+            &[0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+        );
+        // 3: WEIGHTS_0 (FLOAT VEC4 x 3) — 故意不归一（和为 0.5 / 0.5 / 0.4）
+        let (w_off, w_len) = push_f32s(
+            &mut bin,
+            &[
+                0.5, 0.0, 0.0, 0.0,
+                0.5, 0.0, 0.0, 0.0,
+                0.4, 0.0, 0.0, 0.0,
+            ],
+        );
+        // 4: inverseBindMatrices (2 mat4): joint 0 at origin, joint 1 rotated/shifted via ib0_shift_x
+        let mut ibm = glam::Mat4::IDENTITY.to_cols_array().to_vec();
+        ibm.extend_from_slice(
+            &glam::Mat4::from_translation(glam::Vec3::new(ib0_shift_x, 0.0, 0.0)).to_cols_array(),
+        );
+        let (ib_off, ib_len) = push_f32s(&mut bin, &ibm);
+        // 5: anim times [0.0, 1.0]
+        let (t_off, t_len) = push_f32s(&mut bin, &[0.0, 1.0]);
+        // 6: anim rotations on node 2 (joint 1): identity -> +90deg around +Y
+        let q0 = glam::Quat::IDENTITY;
+        let q1 = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let (r_off, r_len) = push_f32s(&mut bin, &[q0.x, q0.y, q0.z, q0.w, q1.x, q1.y, q1.z, q1.w]);
+        // 7: embedded PNG
+        let png = encode_tiny_png();
+        let (png_off, png_len) = push_bytes(&mut bin, &png);
+
+        let json = format!(
+            r#"{{
+  "asset": {{"version":"2.0"}},
+  "buffers": [{{"byteLength": {}}}],
+  "bufferViews": [
+    {{"buffer":0,"byteOffset":{p_off},"byteLength":{p_len}}},
+    {{"buffer":0,"byteOffset":{i_off},"byteLength":{i_len}}},
+    {{"buffer":0,"byteOffset":{j_off},"byteLength":{j_len}}},
+    {{"buffer":0,"byteOffset":{w_off},"byteLength":{w_len}}},
+    {{"buffer":0,"byteOffset":{ib_off},"byteLength":{ib_len}}},
+    {{"buffer":0,"byteOffset":{t_off},"byteLength":{t_len}}},
+    {{"buffer":0,"byteOffset":{r_off},"byteLength":{r_len}}},
+    {{"buffer":0,"byteOffset":{png_off},"byteLength":{png_len}}}
+  ],
+  "accessors": [
+    {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+    {{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}},
+    {{"bufferView":2,"componentType":5121,"count":3,"type":"VEC4"}},
+    {{"bufferView":3,"componentType":5126,"count":3,"type":"VEC4"}},
+    {{"bufferView":4,"componentType":5126,"count":2,"type":"MAT4"}},
+    {{"bufferView":5,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}},
+    {{"bufferView":6,"componentType":5126,"count":2,"type":"VEC4"}}
+  ],
+  "images": [{{"name":"camo","bufferView":7,"mimeType":"image/png"}}],
+  "nodes": [
+    {{"mesh":0,"skin":0}},
+    {{"name":"b0","children":[2]}},
+    {{"name":"b1"}}
+  ],
+  "skins": [{{"joints":[1,2],"inverseBindMatrices":4}}],
+  "meshes": [{{"primitives":[{{"attributes":{{"POSITION":0,"JOINTS_0":2,"WEIGHTS_0":3}},"indices":1}}]}}],
+  "animations": [{{
+    "samplers": [{{"input":5,"output":6,"interpolation":"LINEAR"}}],
+    "channels": [{{"sampler":0,"target":{{"node":2,"path":"rotation"}}}}]
+  }}]
+}}"#,
+            bin.len()
+        );
+        pack_glb(&json, &bin)
+    }
+
+    /// GPU 骨骼变换第 1 步判据：士兵资产解析管线必须同时正确接通静态 `soldier.glb`（回退无骨骼）与
+    /// 带骨骼/动画/内嵌贴图的 GLB（归一化权重、绑定误差 < 1e-5、关节节点动画求值一致）。
+    ///
+    /// 反向验证：把 `app_assets.rs` 里 `skin::normalized_weights(&skin)` 改成 `skin.weights.clone()` ⇒ 非归一权重样本的 `shader_reference_skin` 少走 50% 位移，红。
+    #[test]
+    fn soldier_asset_parses_skin_animation_and_embedded_texture() {
+        // 1. 静态士兵资产基线：skins=0 时不强造骨骼，保持刚体网格兼容
+        let static_asset = GameApp::load_soldier_asset().expect("assets/soldier/soldier.glb 应存在且可解析");
+        assert!(static_asset.skin_data.is_none(), "当前 soldier.glb 尚无骨骼");
+        assert!(!static_asset.verts.is_empty() && !static_asset.indices.is_empty());
+
+        // 2. 带骨骼 + 非归一权重 + 旋转动画 + 内嵌 PNG 的 GLB
+        let glb = build_skinned_animated_glb(0.0);
+        let parsed = parse_soldier_glb_bytes(&glb).expect("带骨骼 GLB 解析不应失败");
+        let sd = parsed.skin_data.expect("应产出 SoldierSkinData");
+        assert_eq!(sd.skin.joint_count(), 2);
+        assert_eq!(sd.joint_nodes, vec![1, 2]);
+        assert!(sd.bind_pose_error() < 1e-5, "绑定姿势误差 {}", sd.bind_pose_error());
+        assert!((sd.anim_duration() - 1.0).abs() < 1e-5);
+        assert_eq!(sd.normalized_weights.len(), 3);
+        assert!(
+            (sd.normalized_weights[1][0] - 1.0).abs() < 1e-5,
+            "未归一化权重 [0.5,0,0,0] 必须被归一化成 [1,0,0,0]，实际 {:?}",
+            sd.normalized_weights[1]
+        );
+
+        let (json, _) = crate::engine::skin::split_glb(&glb).unwrap();
+        let worlds = crate::engine::anim::sample_pose_worlds(&json, 0, &sd.channels, 1.0);
+        let mats: Vec<glam::Mat4> = sd
+            .joint_nodes
+            .iter()
+            .enumerate()
+            .map(|(k, node)| worlds[*node] * sd.skin.inverse_bind[k])
+            .collect();
+        // v1=(1,0,0) 绑到 joint 1，t=1s 绕 +Y 转 +90° 后应落到 (0,0,-1)
+        let moved = crate::engine::skin::shader_reference_skin(
+            sd.base_positions[1],
+            sd.skin.joints[1],
+            sd.normalized_weights[1],
+            &mats,
+        );
+        assert!(
+            (moved - glam::Vec3::new(0.0, 0.0, -1.0)).length() < 1e-4,
+            "t=1s v1 期望 (0,0,-1)，实际 {moved:?}"
+        );
+
+        let tex = parsed.albedo_tex.expect("应解出内嵌 PNG 贴图");
+        assert_eq!((tex.width, tex.height), (2, 2));
+        assert_eq!(tex.pixel(0, 0), Some([120, 180, 90, 255]));
+    }
+
+    /// 绑定姿势误差门禁：坏的 `inverseBindMatrices`（> 1cm 误差）必须被 `parse_soldier_glb_bytes` 拒绝，
+    /// 避免把错乱骨骼矩阵静默带入后续 GPU 骨骼变换路径。
+    ///
+    /// 反向验证：把 `app_assets.rs` 里 `if !bind_err.is_finite() || bind_err > 1e-2` 改成 `if false` ⇒ 坏骨骼静默通过，红。
+    #[test]
+    fn soldier_asset_rejects_broken_bind_pose_matrices() {
+        let bad_glb = build_skinned_animated_glb(0.8);
+        let err = parse_soldier_glb_bytes(&bad_glb)
+            .expect_err("错位的 inverseBindMatrices 必须被绑定误差守卫拒绝");
+        assert!(err.contains("绑定姿势误差过大"), "实际错误: {err}");
     }
 }

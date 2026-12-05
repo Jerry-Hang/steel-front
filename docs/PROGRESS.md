@@ -7588,3 +7588,27 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 #### 3. 设计与核查交付物指针
 - `2026-12-05` GPU 逐顶点蒙皮与角色材质贴图接入方案：[PLAN-gpu-skin.md](file:///home/jerry/Work/steel-front/docs/PLAN-gpu-skin.md)（零改 `src/`）。
 - `2026-12-05` 文档与判据一致性只读核查报告：[AUDIT-2026-12-05.md](file:///home/jerry/Work/steel-front/docs/AUDIT-2026-12-05.md)（未改 `AGENTS.md` 与 `docs/JUDGE-DEBT.md`）。
+
+---
+
+### 2026-12-05 · 第 3 批收尾：资产盲墙修复 / 文档漂移对齐 / GPU 骨骼变换第 1 步
+
+#### 1. 修复 `downtown_*` 四面开窗（资产侧 `build_city_kit.py`）
+- **改动**：在 `tools/blender/build_city_kit.py` 新增 `downtown_large`、`downtown_medium`、`downtown_small`（东欧板楼风格，四立面统一开窗、加转角连续窗台/层间腰线 `_wrap_band`，不改 `city.rs` yaw）；并用 `/home/jerry/opt/blender-5.2.3-linux-x64/blender` 同步生成完整模型与 `_lod1` / `_lod2`（严格对齐 `CONTRACT_SIZES` 精确尺寸，`use_uv=False` 保持冷灰混凝土顶点色，避免误采 `prop_atlas.png` 杂色格）；`preview_glb.py` 四视图已目视确认。
+- **逐面 `dark_window_tris` 实测**（改前 `-Z`/`+X` 均为 `0`）：
+  - `downtown_large.glb`（`7764v / 3882t`, `20.644×16.645×28.000`）：`-Z=112`、`+Z=112`、`-X=96`、`+X=96`（`_lod1` `5820v` & `_lod2` `2468v` 同为 `112/112/96/96`）。
+  - `downtown_medium.glb`（`5436v / 2718t`, `15.056×13.056×25.009`）：`-Z=70`、`+Z=70`、`-X=56`、`+X=56`（`_lod1` `3780v` & `_lod2` `1740v` 同为 `70/70/56/56`）。
+  - `downtown_small.glb`（`4008v / 2004t`, `12.460×14.536×17.026`）：`-Z=40`、`+Z=40`、`-X=50`、`+X=50`（`_lod1` `2784v` & `_lod2` `1320v` 同为 `40/40/50/50`）。
+- **引擎同机位对比**（无头 iGPU `RV3D_CAM='fly:-97,1.7,62:0,0'`，900×560）：
+  - `[560..700, 120..260]`：改前（`/tmp/steel_front_1796462206.png`）`avg=[84.48, 66.16, 51.30]`、`dark(<60)=2210/19600` ⇒ 改后（`/tmp/steel_front_1796462380.png`）`avg=[107.41, 111.03, 115.71]`、`dark(<60)=1270/19600`；
+  - 天空 `[0..350, 0..80]`（`0/28000`）与路面 `[0..900, 430..560]`（`0/117000`）像素变化均为 **`0.00%`**；
+  - `propdraw:` 全城道具总顶点 `1,274,172 → 1,092,148`（`-182,024`，`-14.3%`），总三角 `1,184,934 → 1,076,354`，可见顶点区间合计 `228,960 → 183,454`（提交三角 `2,399,507 → 2,393,652`）。
+
+#### 2. 修复 `AGENTS.md` 与 `docs/JUDGE-DEBT.md` 审计漂移
+- `AGENTS.md`（更新后 **`57,202 B` < `57,344 B`**，远低于 `65,536 B` 上限）：命令数 `37 → 38`、`GROUND_DETAIL_SIZE=512 / 0.00390625`、`INSTANCE_BUFFER_ELEMS = SOLDIER_INSTANCE_BASE + MAX_SOLDIER_INSTANCES (83779)`、`PROP_BIN_CELL_M = 10.0`、`#[allow` `82 → 95`、`linux-native.md §21.81(a)` 断链改指 `docs/progress/ai-net-audio.md`、删除已过期的未结案第 1 条（`config.rs` `pt_enable` 已移入已结案）。
+- `docs/JUDGE-DEBT.md`：补全当前实测 `193 / 195（99.0%）`，修正「剩余 2 条」与 `A 类` 表述为 `scale_factor_doubles_per_handle_length` 与 `obstacles_are_identical_with_and_without_assets`。
+
+#### 3. GPU 蒙皮第 1 步落地（不改 GPU 顶点/管线/mesh shader）
+- **改什么**：[skin.rs](file:///home/jerry/Work/steel-front/src/engine/skin.rs) 提取 `skin_joint_nodes`；[app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs) 新增 `SoldierSkinData`、`LoadedSoldierAsset` 与 `parse_soldier_glb_bytes` / `load_soldier_asset` 缓存，接通 `parse_glb_skin`、`parse_glb_animations`、`parse_glb_textures`、绑定姿势误差守卫（`> 1e-2` 拒收）与权重归一化（`skins=0` 仍退回静态模式）；[app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) 启动期改调 `load_soldier_asset()` 并打印静态/骨骼状态日志（0 `dead_code`、0 `#[allow]`）。
+- **怎么验证**：新增会红单测 `soldier_asset_parses_skin_animation_and_embedded_texture` 与 `soldier_asset_rejects_broken_bind_pose_matrices`，均已录入 [injections.txt](file:///home/jerry/Work/steel-front/tools/injections.txt) 与 [judge_claims_verified.txt](file:///home/jerry/Work/steel-front/tools/judge_claims_verified.txt) 并实测 `inject_check.py` 注入变红；静态 `soldier.glb` 画面逐像素 `0 / 504,000` 差值；无头 iGPU `RV3D_CAM='fly:-97,1.7,62:0,0'` 吞吐 fps（窗口帧数/窗口时长）由改前 `12.7s / 297 帧 = 23.4 fps`（`logs/perf_20261205_171930.log`）到改后 `12.6s / 338 帧 = 26.8 fps`（`logs/perf_20261205_172715.log`，属 ±20% 单对噪声范围内）；`RV3D_VALIDATION=1` 正常退出（exit 0，但本机未安装 `vulkan-validation-layers` 包，日志明确报告验证层不可用，按 `docs/linux-native.md:392` 记为不适用）。
+- **怎么回滚**：`git checkout -- src/app_assets.rs src/app_events.rs src/engine/skin.rs`。

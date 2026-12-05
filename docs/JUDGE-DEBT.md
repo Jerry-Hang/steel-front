@@ -9,21 +9,21 @@
 | 项 | 值 |
 |---|---|
 | 起始 | 48 / 174（28%） |
-| 最终 | **187 / 189（99%）** |
+| 最终（2026-11-26 快照） | 187 / 189（99%） |
+| 当前实测（`judge_audit.py`） | **193 / 195（99.0%）** |
 | 新增验证 | **139 条** |
 | 剩余 | **2 条**（都是"退化输入不可判别"） |
 | 撤掉/改写不可兑现或恒真的声称 | 8 条 |
 | 期间抓到的真缺陷/恒真断言 | 13 条 |
 
-## 剩余 2 条（类 B：退化输入不可判别）
+## 剩余 2 条（与 `judge_audit.py` 实测对齐）
 
-| 判据 | 为什么压不掉 | 由谁承接 |
+| 判据 | 为什么压不掉 / 现状 | 由谁承接 |
 |---|---|---|
-| `scale_factor_doubles_per_handle_length` | `GIZMO_LEN == 1.0` ⇒ `delta/1.0 ≡ delta`，两种写法**数学同值** | `scale_factor_is_inverse_in_handle_length_not_just_delta`（handle_len = 2.0） |
-| `glb_skin_bind_pose_roundtrips_without_moving_vertices` | 绑定姿势下 `w·ib == I`，互逆矩阵换序仍是单位阵 | `matrices_multiply_world_before_inverse_bind`（非单位 world） |
+| `scale_factor_doubles_per_handle_length`（`gizmo.rs:651`） | `GIZMO_LEN == 1.0` ⇒ `delta/1.0 ≡ delta`，两种写法**数学同值**（类 B 退化） | `scale_factor_is_inverse_in_handle_length_not_just_delta`（`handle_len = 2.0`） |
+| `obstacles_are_identical_with_and_without_assets`（`city.rs:3549`） | 生成器**当前不读资产尺寸**（`set` 只用于日志）⇒ 声称的注入等于新增代码；`city.rs:3555` 仍保留 `/// 反向验证：`，故 `judge_audit.py` 仍计为未验证 | 防未来回归护栏（待实测验证或改写为覆盖说明） |
 
-这两条**保留**（它们压的是更强的整体性质：翻倍语义、绑定姿势顶点不动），
-只是"声称的反向验证"做不到 —— 已在源码注释里改成**覆盖范围说明**并指向承接判据。
+`scale_factor_doubles_per_handle_length` 在注释中已指出由 `handle_len = 2.0` 承接；此前列表里写的 `glb_skin_bind_pose_roundtrips_without_moving_vertices`（`skin.rs:760`）已于 2026-11-26 改写为**覆盖范围说明**（不含 `反向验证：`），并由 `matrices_multiply_world_before_inverse_bind` 承接，不再占未验证名额。
 
 ## 曾经的 A / C 类：全部清空
 
@@ -31,7 +31,7 @@
 
 | 判据 | 实际注入 |
 |---|---|
-| `obstacles_are_identical_with_and_without_assets` | 生成器**当前不读资产尺寸**（`set` 只用于日志）⇒ 声称的注入等于新增代码；判据是**防未来回归的护栏**（唯一真正的 A 类，已随声称改写并入覆盖说明） |
+| `obstacles_are_identical_with_and_without_assets` | 生成器**当前不读资产尺寸**（`set` 只用于日志）⇒ 声称的注入等于新增代码；判据是**防未来回归的护栏**（唯一 A 类，源码 `city.rs:3555` 仍保留 `反向验证：` 字样并留在剩余 2 条清单中） |
 | `destructible_cover_blocks_the_blast_that_destroys_it` | `damage_obstacle(i, …)` 改成空操作 ⇒ 红 |
 | `gizmo_mouse_drag_moves_along_the_picked_axis` | 拖动入口换成固定 `Axis::X` ⇒ 红 |
 | `ai_roundtrip_matches_every_field_of_every_entity` | `apply_to` 不搬网格 ⇒ 红 |

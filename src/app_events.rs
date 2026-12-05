@@ -215,8 +215,27 @@ impl GameApp {
                 // ⚠️ 顶点**不做任何归一化**：`soldier.glb` 是按铁律 D 的约定导出的
                 // （1 单位 = 1 米、原点在底面中心、`export_yup=True`），本来就是引擎要的尺度与朝向；
                 // 枪模那套"缩放到 0.94m + 居中 + 长轴对齐 +Z"是针对 Sketchfab 抠件的，**不要照抄**。
-                if let Some((sv, si)) = Self::load_soldier_glb() {
-                    renderer.set_soldier_mesh(&sv, &si);
+                if let Some(soldier) = Self::load_soldier_asset() {
+                    renderer.set_soldier_mesh(&soldier.verts, &soldier.indices);
+                    let tex_desc = soldier
+                        .albedo_tex
+                        .as_ref()
+                        .map(|t| format!("{}({}x{},{}B)", t.name, t.width, t.height, t.rgba8.len()))
+                        .unwrap_or_else(|| "none".to_string());
+                    if let Some(sd) = &soldier.skin_data {
+                        log::info!(
+                            "soldier: CPU 骨骼解析就绪（{} 关节/{} 节点, {} 归一化权重, {} 通道, {:.2}s, bind_err={:.6}, tex={}）",
+                            sd.skin.joint_count(),
+                            sd.joint_nodes.len(),
+                            sd.normalized_weights.len(),
+                            sd.channels.len(),
+                            sd.anim_duration(),
+                            sd.bind_pose_error(),
+                            tex_desc
+                        );
+                    } else {
+                        log::info!("soldier: 静态模式（skins=0, tex={tex_desc}），继续刚体实例化绘制");
+                    }
                 }
                 // ---- RT core 纯求交吞吐基准（RV3D_PT_BENCH=1）----
                 if crate::syscfg::cfg("RV3D_PT_BENCH").as_deref() == Some("1") {

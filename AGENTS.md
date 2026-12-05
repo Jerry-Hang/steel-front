@@ -52,9 +52,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **AI 控制面**（`RV3D_AIPC=<端口>`）：TCP 行文本协议，命令表**只有一张**
   （`src/engine/plugin.rs`）——编辑器点出来与 AI 发过来走同一条路径。`pick.at <ndc_x> <ndc_y>`
   就注册在 `:403`（按 NDC 点选，**存在**，别照旧结论说它被删了）。
-  🔴 **统计口径（别再数出第三个值）**：`grep -cE '^\s+"[a-z_]+\.[a-z_.]+",\s*$' src/engine/plugin.rs`
-  = **37** 条注册项；`grep -c add_command src/engine/plugin.rs` = **41**（多出的含 `fn add_command`
-  定义与 `#[cfg(test)]` 里的 2 条测试桩）。
+  🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **38** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **41**，扣去 1 条 `fn add_command` 定义与 `#[cfg(test)]` 2 条测试桩；此前只扫独立行 `^\s+"[a-z_]+\.[a-z_.]+",\s*$` 的正则会漏掉单行写法 `reg.add_command("plugin.list", …)` 而误计为 37）。
 - **分层**：`core ← engine ← {editor, game} ← app / aipc`；判据
   `engine_layer_does_not_grow_game_dependencies`（engine 不反向依赖 game，基线 0）。
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
@@ -103,7 +101,7 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
 
 - **机器**：ASUS TUF FA608PM（RTX 5060 Laptop + 8940HX，12GB）／2560x1600。🔴 **混合输出**：面板挂
   **AMD 610M**、独显不直连 ⇒ 每帧跨卡拷贝 + 核显合成；MUX 开关（`asusctl armoury set gpu_mux_mode 0`，
-  需重启）可消掉，细节见 `docs/linux-native.md` §21.81(a)。
+  需重启）可消掉，细节见 `docs/progress/ai-net-audio.md`（21.81(a) 节）。
 - **编译** `cargo build --release`；**测试** `cargo test --release`（**0 警告**是硬红线，passed 数见
   `docs/PROGRESS.md`）。UDP 回环测试在沙箱内 bind 会 PermissionDenied ⇒ 需提权跑。
 - **GPU 能力（Windows 实测，勿回退）**：`VK_EXT_mesh_shader=true`、光追 RT pipeline/AS/ray_query=true、
@@ -189,7 +187,7 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
   **正向绕序 → 整片地面消失只剩 clear color，这就是它的诊断信号**。
   地面实例矩阵纯平移 y=+0.05；地形下沉 `TERRAIN_RENDER_SINK=0.35` 防 z-fighting。
 - 地面细节层：`GROUND_DETAIL_BINDING=9`，图像必须 `R8G8B8A8_UNORM`（线性、**非** SRGB）；
-  纹素半值编码 `lum*0.5`；`GROUND_DETAIL_SIZE=256` 使 `2.0/256 == GROUND_DETAIL_TEXEL_M=0.0078125`；
+  纹素半值编码 `lum*0.5`；`GROUND_DETAIL_SIZE=512`（`procedural.rs:521`）使 `2.0/512 == GROUND_DETAIL_TEXEL_M=0.00390625`（`build.rs`）；
   增益 `GROUND_DETAIL_GAIN=2.0`；`build.rs` 以 `light_data.flags.w >= 0.5` 门控并在 `g<=0` 退回 ×1。
   **改一侧必须同时看另一侧**，否则静默"地面变糊"。
 - 地形程序化高度：`terrain_height` 在**方盘** `max(|x|,|z|) ≤ 230m` 内 y=0（城市外缘 ±222m
@@ -201,14 +199,14 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
   否则会挡 HUD/粒子）。
 - GLB 绕序与引擎约定相反，已在 `props::merge` 统一换面。外部建模的顶点变换（纯旋转+等比缩放+平移）
   本身不改绕序，索引交换是**刻意**的。
-- **实例 buffer 元素数只允许 `INSTANCE_BUFFER_ELEMS = PROP_INSTANCE_INDEX + 1` 单一定义
-  + 编译期 `const _: () = assert!(...)`**。三处（建 buffer、主管线 `descriptor.range()`、
+- **实例 buffer 元素数只允许 `INSTANCE_BUFFER_ELEMS = SOLDIER_INSTANCE_BASE + MAX_SOLDIER_INSTANCES`（83779）
+  单一定义 + 编译期 `const _: () = assert!(...)`**（`renderer/gpu_layout.rs:247`）。三处（建 buffer、主管线 `descriptor.range()`、
   阴影 pass `descriptor.range()`）必须同源 —— 不同步 = **静默越界读**（驱动不崩不报 VUID、
   返回全零 → 几何全消失）。这是本项目最贵的一类 bug。
 - 道具 buffer **固定容量一次分配**，绝不照抄枪模 `next_power_of_two` 按需重建
   （destroy 在飞 buffer → NVIDIA device-lost）。`PROP_INSTANCE_INDEX = GUN_INSTANCE_INDEX + 1`（83010）单槽。
 - 道具要剔除 → 在**合并阶段按街区分桶**、每桶一次 draw call，不动实例系统
-  （已落地 `merge_binned(cell=40m)`，实测 fps 112→152）。
+  （生产走 `PROP_BIN_CELL_M = 10.0`，`gpu_layout.rs:258`；早期 `cell=40m` 分桶方案实测 fps 112→152）。
 - 验证层 `RV3D_VALIDATION=1`（默认关）是**本仓最强的排障工具**：**改 pipeline / swapchain /
   同步 / 描述符前先开它跑一轮**；交换链路径用 `scripts/run_resize_probe.ps1`（VUID=0）。
   🔴 **最强跑法 = 整局 gameplay + 验证层**：`RV3D_VALIDATION=1 DISABLE_RTSS_LAYER=1
@@ -244,7 +242,7 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
   **玩家路径由 `SteelFront.bat` 设 `mailbox`**（FIFO 在独显直连下等不到 vblank 会锁死）。
 - 🔴 **失焦 ≠ 停止渲染**：修法 = **`RV3D_BG_FPS`**（失焦上限；**引擎默认 0 = 不限**，否则 perf/冒烟
   会被静默变成 20 fps；`SteelFront.bat` 设 20：fps 165→19.9）。本机混合输出（面板挂 610M、
-  游戏跑 5060）⇒ 窄的是**核显链**（§21.81(a)）。GPU Engine 计数器按 `luid` 分组（否则两卡相加）；
+  游戏跑 5060）⇒ 窄的是**核显链**（见 `docs/progress/ai-net-audio.md` 21.81(a)）。GPU Engine 计数器按 `luid` 分组（否则两卡相加）；
   开关 `RV3D_FORCE_UNFOCUSED=1`。
 - ⚠️ **IMMEDIATE 在真实显示器上持续撕裂**；静态截图抓的是已合成帧 ⇒ 别用它证伪撕裂。
 - 🔴 **独显长跑用 `mailbox`；所有 Vulkan 等待必须有上界**：acquire 1s（连 3 次 ⇒ 降级 mailbox
@@ -481,7 +479,7 @@ blender --background --python tools/blender/preview_glb.py -- <in.glb> <prefix> 
   引用一律用「」或中文引号（2026-09-23 一天踩了三次）。
 - 🔴 **脚本里取备份必须取"未改动的"那一份**（脚本跑两次 ⇒ 第二次的备份已是剥过的版本，回滚会把坏文件写回去）：备份从 `git show HEAD:` 取，或开头判断"备份已存在则复用"，**回滚用 `git checkout --`**（教训 30）。
 - **看到"规划中"的 dead code，必须回答"那它为什么没被接线"，不许加 `#[allow]` 了事。**
-  现状 82 处，绝大多数是有注释的"预留接口"。🔴 **清陈旧压制，判据只能是编译器**（删掉 `#[allow]`
+  实测 95 处（`#[allow` / `#![allow`，其中 `allow(dead_code)` 88 处），绝大多数是有注释的"预留接口"。🔴 **清陈旧压制，判据只能是编译器**（删掉 `#[allow]`
   后仍 0 警告即为陈旧），不能是文本匹配。
 - 🔴 **未结案条目会过期，而"过期的待办"和"错的结论"一样有害**：
   **动某条之前先用 `rg` 确认它引用的符号/文件还在**；**结案一条时必须把条目本身改掉或删掉**
@@ -576,17 +574,17 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
 
 > 按"值不值得下一轮动手"排序。**没有 lead 的不要瞎猜。**
 
-1. **`config.rs` 不读 `pt_enable`**：`load_from`/`save_to` 都缺 ⇒ 面板开不了 PT。
-   🔴 **「字段存在 + 有人在读」≠「接线完成」，要看 parse 分支。**
-2. **D12 士兵近距观感**：`soldier.glb` 已实例化绘制；🔴 阵营色 = 队色 × `tint.w = 6.0`。
-   **仍缺**骨骼动画（`docs/HANDOFF-soldier.md`）。
-3. **PT 与光栅同屏叠加未做**（现为整体替换）。**lead** = 像素重投影复用或运动自适应 spp；
+1. **D12 士兵近距观感**：`soldier.glb` 已实例化绘制；🔴 阵营色 = 队色 × `tint.w = 6.0`。
+   **仍缺**骨骼动画（`docs/HANDOFF-soldier.md` / `docs/PLAN-gpu-skin.md`）。
+2. **PT 与光栅同屏叠加未做**（现为整体替换）。**lead** = 像素重投影复用或运动自适应 spp；
    `signature()` 分层（~0.5m/~3°/~0.01），**勿回退到 1mm**。PT 曝光已进 `config.rs`。
-4. **联网**：UDP Input/Snapshot + 插值 + 超时 + 清理 + 重连已接线（`net.rs` 单测）；
+3. **联网**：UDP Input/Snapshot + 插值 + 超时 + 清理 + 重连已接线（`net.rs` 单测）；
    **双进程握手已验通**（`net_pair.sh`）。**未做**：NAT 打洞真机、回滚、快照增量压缩、会话恢复。
-5. **GLB `byteStride`**：已支持交错布局。⚠️ 读错时每个数**都是合法浮点数** ⇒ 凡"支持"都要补一条会红的测试。
+4. **GLB `byteStride`**：已支持交错布局。⚠️ 读错时每个数**都是合法浮点数** ⇒ 凡"支持"都要补一条会红的测试。
 
 ### 已结案（一行一条，别再照旧条目找；细节见 `docs/PROGRESS.md`）
+
+- **`config.rs` `pt_enable` 持久化**：`load_from` / `save_to` 均已接线并有单测。
 
 - **道具焊接**：改道具 = 改生成器 → 重跑 → 再焊接，**绝不在已焊结果上补颜色**。
 - **`pick_building` 缩放取 `min`**（取 `max` ⇒ 相邻楼穿插）；`FLOOR_H` 6 模块实测 6/6。

@@ -136,7 +136,7 @@ def wall_panel(part, run, sign, at, thick, u0, u1, z0, z1, col,
                # jamb_ao（2026-12-04）：0.40 → 0.18。走廊式 reveal 的**后壁**亮度，
                # 原来 40% 在 1.7m 眼高下几乎读不出"这是洞"，窗格与墙面糊成一片。
                # 只改顶点色、不动几何 ⇒ 尺寸契约（摆放/导航的唯一真源）不会漂。
-               revealed=True, jamb_ao=0.18):
+               revealed=True, jamb_ao=0.18, backing_inset=0.0):
     """A facade plane with real punched openings, reveals, sills and panel joints.
 
     `run` is the axis the wall RUNS along ('x' or 'y'); `at` is the coordinate on
@@ -228,6 +228,21 @@ def wall_panel(part, run, sign, at, thick, u0, u1, z0, z1, col,
                        pt(run_b, at, zb), pt(run_a, at, zb), cols, out_n)
 
     if not revealed:
+        if backing_inset > 0.0:
+            for op in openings:
+                ua, ub, za, zb = op[0], op[1], op[2], op[3]
+                inner_g = at - sign * backing_inset
+                ua = min(max(ua, u0), u1)
+                ub = min(max(ub, u0), u1)
+                za = min(max(za, z0), z1)
+                zb = min(max(zb, z0), z1)
+                if ub - ua <= 1e-5 or zb - za <= 1e-5:
+                    continue
+                bc = backing if backing is not None else C["glass"]
+                kk = exposure_ao(za, floor_h) * 0.55
+                add_quad_n(part, pt(ua, inner_g, za), pt(ub, inner_g, za),
+                           pt(ub, inner_g, zb), pt(ua, inner_g, zb),
+                           (_ao(bc, kk),) * 4, out_n)
         return
 
     for op in openings:
@@ -330,9 +345,17 @@ def storey_zs(floors, parapet, target_h):
 
 
 # ============================================================== the building
+def _wrap_band(p, hw, hd, proto, z0, z1, col, top_ao=1.06):
+    """Emit a continuous 4-sided perimeter band around all corners without overlap."""
+    slab(p, -hw - proto, hw + proto, hd, hd + proto, z0, z1, col, top_ao=top_ao)
+    slab(p, -hw - proto, hw + proto, -hd - proto, -hd, z0, z1, col, top_ao=top_ao)
+    slab(p, hw, hw + proto, -hd, hd, z0, z1, col, top_ao=top_ao)
+    slab(p, -hw - proto, -hw, -hd, hd, z0, z1, col, top_ao=top_ao)
+
+
 def building(name, w, d, floors, bay_long, bay_short, target_h, seed=1,
              wall="concrete", parapet=0.44, entrance=True, loggias=True,
-             drainpipes=True, damaged=False):
+             drainpipes=True, damaged=False, wrap_bands=False, lod=0):
     """A designed mid-rise block: plinth, punched facades, entrance, recessed
     loggias, parapet with coping, drainpipes.
 
@@ -348,7 +371,8 @@ def building(name, w, d, floors, bay_long, bay_short, target_h, seed=1,
     zs, z_top = storey_zs(floors, parapet, target_h)
     wall_top = zs[-1]
     col = C[wall]
-    T = 0.34                      # facade thickness
+    T = 0.24 if lod == 1 else (0.12 if lod >= 2 else 0.34)
+    jamb_ao = 0.28 if wrap_bands else 0.18
     hw, hd = w * 0.5, d * 0.5
     PLINTH_H = 0.52
     LOGGIA_D = 1.35               # recessed => costs no footprint
@@ -359,8 +383,9 @@ def building(name, w, d, floors, bay_long, bay_short, target_h, seed=1,
     box(p, (0.0, 0.0, PLINTH_H * 0.5), (w + 0.12, d + 0.12, PLINTH_H), C["plinth"])
 
     bl = w / float(bay_long)
-    WIN_W = min(1.62, bl * 0.62)          # 1.62 m: a real dwelling window
-    WIN_H = 1.55
+    bs = d / float(bay_short)
+    WIN_W = min(1.85, bl * 0.68) if wrap_bands else min(1.62, bl * 0.62)
+    WIN_H = 1.50 if wrap_bands else 1.55
     SILL = 0.95
     joints = [zs[i] for i in range(1, floors + 1)]
 
@@ -369,7 +394,7 @@ def building(name, w, d, floors, bay_long, bay_short, target_h, seed=1,
         step = span / float(count)
         for i in range(count):
             c0 = -span * 0.5 + i * step
-            ww = WIN_W if run == "x" else min(WIN_W, step * 0.62)
+            ww = WIN_W if run == "x" else (min(1.85, bs * 0.68) if wrap_bands else min(WIN_W, step * 0.62))
             ua = c0 + (step - ww) * 0.5
             ub = ua + ww
             for fi in range(floors):
@@ -380,28 +405,31 @@ def building(name, w, d, floors, bay_long, bay_short, target_h, seed=1,
                     # a footprint violation.
                     cx = c0 + step * 0.5
                     openings.append((cx - 0.65, cx + 0.65, z0 + 0.02, z0 + 2.38, 0.55))
-                elif loggias and long_side and fi >= 1 and i in (0, count - 1):
+                elif loggias and long_side and fi >= 1 and i in (0, count - 1) and not wrap_bands:
                     openings.append((c0 + 0.22, c0 + step - 0.22,
                                      z0 + 0.05, z0 + 2.34, LOGGIA_D))
                 else:
                     openings.append((ua, ub, z0 + SILL, z0 + SILL + WIN_H))
         wall_panel(p, run, sign, at, T, -span * 0.5, span * 0.5,
                    0.0, wall_top, col, openings=openings, joints=joints,
-                   floor_h=FLOOR_H, backing=C["glass"])
+                   floor_h=FLOOR_H, backing=C["glass"],
+                   revealed=(lod < 2), jamb_ao=jamb_ao,
+                   backing_inset=(0.03 if lod >= 2 else 0.0))
         # loggia breast wall: the solid parapet that makes the recess read as a
         # balcony instead of a hole in the wall
-        for op in openings:
-            if len(op) <= 4:
-                continue
-            ua, ub, za = op[0], op[1], op[2]
-            bh = 1.06
-            if run == "x":
-                slab(p, ua, ub, at - sign * 0.16, at, za, za + bh,
-                     C["concrete_l"], top_ao=1.08)
-            else:
-                slab(p, at - sign * 0.16, at, ua, ub, za, za + bh,
-                     C["concrete_l"], top_ao=1.08)
-        if door_bay is not None:
+        if lod < 2:
+            for op in openings:
+                if len(op) <= 4:
+                    continue
+                ua, ub, za = op[0], op[1], op[2]
+                bh = 1.06
+                if run == "x":
+                    slab(p, ua, ub, at - sign * 0.16, at, za, za + bh,
+                         C["concrete_l"], top_ao=1.08)
+                else:
+                    slab(p, at - sign * 0.16, at, ua, ub, za, za + bh,
+                         C["concrete_l"], top_ao=1.08)
+        if door_bay is not None and lod == 0:
             cx = -span * 0.5 + (door_bay + 0.5) * step
             slab(p, cx - 0.86, cx + 0.86, at - 0.55, at + 0.06,
                  zs[0] + 2.38, zs[0] + 2.52, C["concrete_l"], top_ao=1.0)
@@ -414,18 +442,26 @@ def building(name, w, d, floors, bay_long, bay_short, target_h, seed=1,
     facade("y", -1.0, -hw, d, bay_short, False)
     facade("y", 1.0, hw, d, bay_short, False)
 
-    # ---- projecting sills: the cheapest thing that makes a window read as a hole
-    step_l = bl
-    for i in range(bay_long):
-        c0 = -hw + i * step_l + (step_l - WIN_W) * 0.5
+    # ---- projecting sills / continuous corner window bands
+    if wrap_bands and lod == 0:
+        # Continuous East-European concrete sill & spandrel belts wrapping all 4 corners.
         for fi in range(floors):
             zb = zs[fi] + SILL
-            for (yy, sg) in ((hd, 1.0), (-hd, -1.0)):
-                slab(p, c0 - 0.085, c0 + WIN_W + 0.085,
-                     yy, yy + sg * 0.06, zb - 0.085, zb, C["sill"], top_ao=1.06)
+            _wrap_band(p, hw, hd, 0.055, zb - 0.09, zb, C["sill"], top_ao=1.08)
+            _wrap_band(p, hw, hd, 0.045, zb + WIN_H, zb + WIN_H + 0.14, C["concrete_l"], top_ao=1.06)
+    elif lod == 0:
+        step_l = bl
+        for i in range(bay_long):
+            c0 = -hw + i * step_l + (step_l - WIN_W) * 0.5
+            for fi in range(floors):
+                zb = zs[fi] + SILL
+                for (yy, sg) in ((hd, 1.0), (-hd, -1.0)):
+                    slab(p, c0 - 0.085, c0 + WIN_W + 0.085,
+                         yy, yy + sg * 0.06, zb - 0.085, zb, C["sill"], top_ao=1.06)
 
     # ---- drainpipes: cheap, and the single most "inhabited" street-level detail
-    if drainpipes:
+    if drainpipes and lod == 0:
+        step_l = bl
         for i in range(1, bay_long):
             px = -hw + i * step_l
             for (yy, sg) in ((hd, 1.0), (-hd, -1.0)):
@@ -451,16 +487,17 @@ def building(name, w, d, floors, bay_long, bay_short, target_h, seed=1,
     # height budget leaves only ~0.4 m, and on building_shed (parapet 0.19) there is
     # barely any, so the stack height is derived from what is actually left. A fixed
     # 0.28 m stack overshot the shed's contract by 0.12 m.
-    stack_max = z_top + COPING_H - 0.02
-    for (vx, vy, vr) in ((-hw * 0.5, hd * 0.36, 0.26),
-                         (-hw * 0.2, hd * 0.42, 0.19),
-                         (hw * 0.30, -hd * 0.40, 0.22)):
-        base = wall_top + 0.12
-        hh = stack_max - base
-        if hh < 0.12:
-            continue
-        hh = min(0.28, hh)
-        box(p, (vx, vy, base + hh * 0.5), (vr * 2.0, vr * 2.0, hh), C["metal"])
+    if lod == 0:
+        stack_max = z_top + COPING_H - 0.02
+        for (vx, vy, vr) in ((-hw * 0.5, hd * 0.36, 0.26),
+                             (-hw * 0.2, hd * 0.42, 0.19),
+                             (hw * 0.30, -hd * 0.40, 0.22)):
+            base = wall_top + 0.12
+            hh = stack_max - base
+            if hh < 0.12:
+                continue
+            hh = min(0.28, hh)
+            box(p, (vx, vy, base + hh * 0.5), (vr * 2.0, vr * 2.0, hh), C["metal"])
 
     if damaged:
         # a shelled corner: coping knocked off one end, darker exposed fabric
@@ -490,7 +527,7 @@ def box_project_uv(me, scale=0.30):
             uv.data[li].uv = (u * scale, t * scale)
 
 
-def finish_object(part):
+def finish_object(part, use_uv=True):
     me = bpy.data.meshes.new(part.name)
     me.from_pydata(part.verts, [], part.tris)
     me.validate()
@@ -500,13 +537,14 @@ def finish_object(part):
     ca = me.color_attributes.new(name="Col", type="BYTE_COLOR", domain="POINT")
     for i, c in enumerate(part.colour):
         ca.data[i].color = (c[0], c[1], c[2], 1.0)
-    box_project_uv(me)
+    if use_uv:
+        box_project_uv(me)
     ob = bpy.data.objects.new(part.name, me)
     bpy.context.collection.objects.link(ob)
     return ob
 
 
-def export_glb(ob, out_path):
+def export_glb(ob, out_path, use_uv=True):
     bpy.ops.object.select_all(action="DESELECT")
     ob.select_set(True)
     bpy.context.view_layer.objects.active = ob
@@ -517,7 +555,7 @@ def export_glb(ob, out_path):
         export_yup=True,
         export_apply=True,
         export_normals=True,
-        export_texcoords=True,
+        export_texcoords=use_uv,
         export_vertex_color="NAME",
         export_vertex_color_name="Col",
         export_materials="NONE",
@@ -538,20 +576,25 @@ MODULES = {
     "building_tall":   (12.0,  9.925, 4, 4, 3, 0.69, 13.790, "concrete", False),
     "building_corner": (11.0, 10.925, 3, 4, 4, 0.44, 10.390, "plaster", False),
     "building_shed":   (13.0,  8.925, 2, 4, 3, 0.19,  6.990, "plaster", False),
-    "panel_block":     (20.5,  12.500, 5, 7, 4, 1.075, 17.325, "concrete", True),
+    "panel_block":     (20.5, 12.500, 5, 7, 4, 1.075, 17.325, "concrete", True),
+    # 东欧板楼（四立面统一开窗 + 转角窗带不断，精确匹配 CONTRACT_SIZES ±0.140 coping）
+    "downtown_large":  (20.504, 16.505, 8, 7, 6, 1.075, 28.000, "concrete_l", False),
+    "downtown_medium": (14.916, 12.916, 7, 5, 4, 1.075, 25.009, "concrete_l", False),
+    "downtown_small":  (12.320, 14.396, 5, 4, 5, 0.690, 17.026, "concrete", False),
 }
 
 
-def build_one(name):
+def build_one(name, lod=0):
     w, d, floors, bl, bs, para, target_h, style, dmg = MODULES[name]
     # Deterministic seed: Python randomises str.__hash__ per process unless
     # PYTHONHASHSEED is pinned, so `hash(name)` would make the build non-reproducible
     # and every run would produce a different GLB.
     seed = zlib.crc32(name.encode("utf-8")) & 0x7FFFFFFF
+    is_downtown = name.startswith("downtown_")
     part = building(name, w, d, floors, bl, bs, target_h, seed=seed,
                     wall=style, parapet=para,
-                    entrance=True, loggias=floors >= 2, drainpipes=True,
-                    damaged=dmg)
+                    entrance=True, loggias=(not is_downtown and floors >= 2),
+                    drainpipes=True, damaged=dmg, wrap_bands=is_downtown, lod=lod)
     return part, target_h
 
 
@@ -559,26 +602,38 @@ def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     if not argv:
         raise SystemExit("usage: blender --background --python build_city_kit.py "
-                         "-- <out_dir> [name...]")
+                         "-- <out_dir> [--with-lods] [name...]")
     out_dir = argv[0]
-    names = argv[1:] or list(MODULES.keys())
+    with_lods = False
+    names = []
+    for a in argv[1:]:
+        if a == "--with-lods":
+            with_lods = True
+        else:
+            names.append(a)
+    if not names:
+        names = [k for k in MODULES.keys() if not k.startswith("downtown_")]
     os.makedirs(out_dir, exist_ok=True)
 
     for name in names:
-        bpy.ops.wm.read_factory_settings(use_empty=True)
-        part, h = build_one(name)
-        ob = finish_object(part)
-        path = os.path.join(out_dir, name + ".glb")
-        export_glb(ob, path)
-        tris = len(part.tris)
-        zs = [v[2] for v in part.verts]
-        xs = [v[0] for v in part.verts]
-        ys = [v[1] for v in part.verts]
-        print("KIT %-18s verts=%-6d tris=%-6d size=(%.3f, %.3f, %.3f) min_z=%.3f"
-              % (name, len(part.verts), tris,
-                 max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs),
-                 min(zs)))
-        print("KIT %-18s expected_height=%.3f actual_top=%.3f" % (name, h, max(zs)))
+        use_uv = not name.startswith("downtown_")
+        lods = (0, 1, 2) if with_lods else (0,)
+        for lod in lods:
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            part, h = build_one(name, lod=lod)
+            ob = finish_object(part, use_uv=use_uv)
+            suffix = "" if lod == 0 else f"_lod{lod}"
+            path = os.path.join(out_dir, name + suffix + ".glb")
+            export_glb(ob, path, use_uv=use_uv)
+            tris = len(part.tris)
+            zs = [v[2] for v in part.verts]
+            xs = [v[0] for v in part.verts]
+            ys = [v[1] for v in part.verts]
+            print("KIT %-20s verts=%-6d tris=%-6d size=(%.3f, %.3f, %.3f) min_z=%.3f"
+                  % (name + suffix, len(part.verts), tris,
+                     max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs),
+                     min(zs)))
+            print("KIT %-20s expected_height=%.3f actual_top=%.3f" % (name + suffix, h, max(zs)))
 
 
 # 2026-09-13: guard added so this module can be IMPORTED for its helpers

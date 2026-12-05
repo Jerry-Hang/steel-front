@@ -167,3 +167,7 @@ shadow_keeps_most_of_the_sky_light | build.rs | let sky_occ = 1.0 - 0.15 * shado
 backlit_sky_bounce_is_gated_and_bounded | build.rs | & 2048u) != 0u | & 2048u) != 1u
 
 soldier_authored_flag_is_never_overwritten_in_vertex_shader | build.rs | if (instance_index == 83009u) { | if (instance_index >= 83011u) { output.flat_flag = 1.05; } if (instance_index == 83009u) {
+
+soldier_asset_parses_skin_animation_and_embedded_texture | src/app_assets.rs | let normalized_weights = crate::engine::skin::normalized_weights(&skin); | let normalized_weights = skin.weights.clone();
+
+soldier_asset_rejects_broken_bind_pose_matrices | src/app_assets.rs | if !bind_err.is_finite() || bind_err > 1e-2 { | if false {

@@ -169,6 +169,23 @@ pub fn bind_pose_error(skin: &Skin, positions: &[Vec3]) -> f32 {
     worst
 }
 
+/// 从已解析的 glTF JSON 读出第一个 `skin` 的关节节点下标序列。
+pub fn skin_joint_nodes(json: &crate::llm_cmd::Json) -> Vec<usize> {
+    json.get("skins")
+        .and_then(|s| s.as_arr())
+        .and_then(|s| s.first())
+        .and_then(|s| s.get("joints"))
+        .and_then(|j| j.as_arr())
+        .map(|a| {
+            a.iter()
+                .map(|v| v.as_f64().unwrap_or(-1.0) as isize)
+                .filter(|v| *v >= 0)
+                .map(|v| v as usize)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// 从 GLB 字节里读骨骼。没有 `skins` 时返回 `Ok(None)`（**不是错误**：绝大多数模型没有骨骼）。
 ///
 /// 只读第一个 skin 与它的第一个骨骼变换网格 —— 多 skin 的资产等真遇到再扩，
@@ -201,15 +218,10 @@ pub fn parse_glb_skin(bytes: &[u8]) -> Result<Option<(Skin, Vec<Vec3>)>, String>
     let Some(skin0) = skins.first() else {
         return Ok(None);
     };
-    let joints_idx: Vec<usize> = skin0
-        .get("joints")
-        .and_then(|j| j.as_arr())
-        .ok_or("skin 缺 joints")?
-        .iter()
-        .map(|v| v.as_f64().unwrap_or(-1.0) as isize)
-        .filter(|v| *v >= 0)
-        .map(|v| v as usize)
-        .collect();
+    if skin0.get("joints").and_then(|j| j.as_arr()).is_none() {
+        return Err("skin 缺 joints".into());
+    }
+    let joints_idx = skin_joint_nodes(&json);
     if joints_idx.is_empty() {
         return Err("skin.joints 为空".into());
     }
