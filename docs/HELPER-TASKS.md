@@ -12,135 +12,68 @@
 
 ---
 
-## 任务 1（最高优先）　回炉 `547a750`：删掉士兵 `flat_flag=1.05` 分支，并把假判据换成实测判据
+## 任务 1（最高优先）　修 `downtown_*` 资产的两面盲墙（根因已定位）
 
-### 已完成的事实（审计结论，已入库 `docs/PROGRESS.md`）
+### 已定位的根因（上一轮实证，已入库 `docs/PROGRESS.md`）
 
-- `parts.rs:344-352` 给士兵 `tint.w = 6.0` ⇒ `build.rs:193-197` 判成 `flat_flag = 1.25` + `authored_mesh = true`；
-- `build.rs:198-202` 的士兵分支**在其后**覆盖成 `1.05` ⇒ 掉出 authored 档；
-- 砌体皮肤闸是 `flat_flag < 1.02`（`build.rs:1161`）⇒ **1.25 和 1.05 都不吃砖**，这条改动不可能去砖纹；
-- `authored_mesh` 唯一消费者是 `build.rs:236`（`output.fade = 1.0`）⇒ 士兵现在会**距离淡出**，
-  且重新受 `window_dark` / `glass_shade` 影响。+28% 亮度是真的，但归因错了。
+「棕色无窗方块」= GLB 道具 `downtown_large.glb`（`(1,3)` shop_block 中列 `(-82.50, 0.00, 27.50)`，
+`yaw = π`、`scale = 0.571`）。问题不在引擎：**该资产只有 `+Z` 与 `-X` 两面建了立面**
+（`+Z` 1,789 外朝三角 / `-X` 1,395），**`-Z` 与 `+X` 是盲墙**（`dark_window_tris = 0`）；
+而 `city.rs:692-697` 固定按 `-Z` 当正面置 `yaw = π`，正好把两面盲墙转向街面与相机。
+`downtown_medium` / `downtown_small` 同构。
 
-### 要做的三件事
+### 要做的事
 
-1. **删掉士兵分支**（`build.rs:198-202` 那 5 行）与 `SOLDIER_INSTANCE_BASE/COUNT` 两个常量
-   （若常量在别处还被引用则保留常量、只删 `flat_flag` 赋值）。目标：士兵回到 1.25（authored）。
-   ⚠ 如果你判断"士兵确实需要距离淡出"，**不要靠掉出 authored 档顺带得到**，要显式给士兵段写
-   `output.fade = …` 并在 PROGRESS 里说明理由与实测。
-2. **把 `soldier_flat_flag_matches_the_renderer_constant` 换成实测型判据**：现行写法只断言
-   `build.rs` 里**存在**字符串 `output.flat_flag = 1.05;` —— 分支永不生效它也会绿（假判据，教训 14/46）。
-   建议判据形态：断言"士兵段**不再**覆盖 `flat_flag`"（即那段代码不存在），或断言 authored 判定
-   与士兵段**求值顺序**不会互相覆盖；并在注释里写清它为什么能红。
-3. **`docs/PROGRESS.md` 补一条更正**：说明 `547a750` 的结论作废、回退理由、以及"1.00 是基线"这个
-   错误说法不再成立（判据台账/注释里若有同样说法一并改）。
+1. **资产侧修**（首选）：让 `downtown_large` / `downtown_medium` / `downtown_small` **四面都有窗洞**
+   （prompt: 「东欧板楼，四立面统一开窗，转角处不断窗带」）。生成器在
+   `tools/blender/build_city_kit.py` / `import_external.py`，改完用 `preview_glb.py` 出四视图**肉眼确认**。
+2. **不要**用「改 `city.rs` 的 yaw」绕过：那只会把盲墙转到背面，且会把真实门廊转到街背面。
+3. 若某型号确实是「单侧临街、背面盲墙」的合法设计，**必须**在 `city.rs` 的摆放逻辑里
+   按朝向选择型号（背面贴邻楼），并在 PROGRESS 写清判据 —— 但不许留成"随机翻转"。
 
 ### 验收（我查什么）
 
-- `grep -n "flat_flag = 1.05" build.rs` ⇒ **0 命中**；
-- 新判据在"故意把士兵段加回去"时**必须红**（把注入结果写进 `tools/injections.txt` +
-  `tools/judge_claims_verified.txt`，并在注释里写明注入点）；
-- `docs/PROGRESS.md` 有更正条目；六道闸门全绿；
-- ⚠ 不要 `git commit`（我提交）。
+- 三个 `downtown_*` GLB：**每一面的 `dark_window_tris > 0`**（给我逐面数字，别只给总数）；
+- 引擎同机位（`fly:-97,1.7,62:0,0`，900x560）该区域 `[560..700, 120..260]`：
+  均值从 `[84.5, 66.2, 51.3]` 明显上升、`dark_px(<60)` 明显下降，且**天空/路面区域 0.0% 变化**；
+- `propdraw:` 顶点数与改动前对比（资产改动必须报几何量）；
+- 六道闸门全绿；资产文件名与尺寸契约**不变**（`city.rs` 按占地摆放，改大改小会插进邻居）。
 
 ---
 
-## 任务 2　定位街景中央「棕色无窗方块」
+## 任务 2　按审计清单修文档漂移（只改文档，不改码）
 
-### 已排除（**不要再重跑这 5 条**）
+`docs/AUDIT-2026-12-05.md` 里列出的漂移**我抽查三条都成立**，请逐条修：
 
-| 假设 | 我的实测 |
-|---|---|
-| 立面贴图把窗盖住 | `RV3D_GEN_TEX_OFF=1`：该块 82.3 vs 81.7（无差） |
-| 调色板墙色非中性、窗带判据跳过 | 全 palette 临时改 `CONCRETE_LIGHT`：均值/std **逐位不变** |
-| LOD 代理无窗 | `RV3D_NO_PROP_LOD=1`：依然空白 |
-| 烘焙 chunk（旧资产） | `city_chunks_enabled()` 要求 `RV3D_CITY_CHUNKS=1`，本机未设 ⇒ 路径没跑 |
-| 资产本身没窗 | `preview_glb.py` 四视图：四面都有 punched openings |
+| 位置 | 现在写的 | 实测 |
+|---|---|---|
+| `AGENTS.md` 命令数 | 注册项 **37** | **38**（`plugin.list` 的 `reg.add_command("plugin.list", …)` 写法不被那条严格正则匹配） |
+| `AGENTS.md` 地面细节 | `GROUND_DETAIL_SIZE=256`、`2.0/256 == 0.0078125` | `procedural.rs:521` = **512**，半值 **0.00390625** |
+| `AGENTS.md` 道具分桶 | `merge_binned(cell=40m)` | `gpu_layout.rs:258` `PROP_BIN_CELL_M = 10.0` |
+| `docs/JUDGE-DEBT.md` | `187/189`、"剩余 `glb_skin_bind_pose_…`" | `judge_audit` 报 `193/195`，剩余两条是 `obstacles_are_identical_with_and_without_assets` / `scale_factor_doubles_per_handle_length` |
+| `AGENTS.md` 未结案第 1 条 | 「`config.rs` 不读 `pt_enable`」 | 已能读写 ⇒ 该条过期，应删或改 |
 
-### 唯一留下的线索
+另外审计里报的 `INSTANCE_BUFFER_ELEMS = 83779`、`#[allow` 实测 **95 处**、`linux-native.md §21.81(a)`
+断链，请一并核对后改。**改完必须重报 `wc -c AGENTS.md`（硬上限 65,536 B）**。
 
-`RV3D_DEBUG_VCOL=1` 读该块 `flat_flag ≈ 0.89~1.0`；同场景 `downtown` 楼读 **1.25**（Authored）。
-编码：R 通道写 `flat_flag/3.0` 到 **sRGB** 帧缓冲 ⇒ 读图必须解码 `((p+0.055)/1.055)^2.4 * 3`。
-
-### 建议步骤
-
-1. `src/engine/props.rs` 的 `merge` 出口加**一次性**日志，打印合并后前 N 个实例的 `tint.w`
-   与每 bin 的实例数 —— 先确认 GLB 道具路径给的是不是 6.0；
-2. 若确是 6.0 ⇒ 那盒子不是道具，去 `city.rs` 找"会画 13m 高深色盒子"的路径
-   （已知：`canonical.is_none()` 时核心盒可见；`block_edges` 只生成 0.55m 路缘）；
-3. 复现机位（固定）：
-```
-RV3D_GPU=igpu RV3D_HEADLESS=1 RV3D_HEADLESS_SIZE=900x560 RV3D_AUTOSTART=1 \
-RV3D_SHOT_AT=9 RV3D_EXIT_AFTER=13 RV3D_EDIT=1 RV3D_NO_HUD=1 RV3D_CAM='fly:-97,1.7,62:0,0'
-```
-盒子在图中约 `x 520..760, y 90..300`。附近道具：`building_tall(-97.0, 27.5)`、
-`downtown_large(-82.5, 27.5)`、`building_block(-68.0, 27.5)`。
-
-### 交付与验收
-
-- `docs/PROGRESS.md` 一节 = **根因结论**（一句话）+ 证据（日志行 / 数值 / 截图路径）；
-  若顺手修好了，附 A/B 两数 + "其余区域 0.0%" 的证明；
-- 允许只交"结论 + 证据 + 下一步"；临时日志必须回退。
+验收：上述每一格都能在文件里 grep 到新值；`AGENTS.md` 仍 < 57,344 B；六道闸门全绿。
 
 ---
 
-## 任务 3　规划：GPU 逐顶点蒙皮 + 材质贴图接入（只写文档）
+## 任务 3　GPU 蒙皮：按 `docs/PLAN-gpu-skin.md` 落地**第 1 步**（只做一步）
 
-产出 `docs/PLAN-gpu-skin.md`，**不改 `src/`**。要本仓具体文件/函数/行号，不要泛泛而谈：
+方案文档已入库 `344a7c4`。请只实施**第一步**（最小可验证、可单独 commit 的一步），我审查后再说第二步。
+要求：
 
-1. **现状**：CPU 蒙皮与姿势烘焙已打通（`src/engine/skin.rs`、`src/engine/anim.rs`）；
-   `soldier.glb` 1082 顶点 / 540 三角形，走 `SOLDIER_INSTANCE_BASE=83011` 传统管线实例。
-   核实每帧 CPU 蒙皮代价在哪、每 NPC 多少次矩阵乘，有无实测数据。
-2. **两条路线对比**：
-   - A：顶点加 `JOINTS_0/WEIGHTS_0`，骨骼矩阵进 storage/UBO，顶点着色器 4 权重混合；
-     说明 `Vertex`（现 44 B：pos/color/uv/normal，`gpu_layout.rs:64-71`）如何扩、
-     `stride` 契约怎么改、哪些断言会红（`gpu_layout.rs:43`、`renderer/tests_geom.rs` 槽位测试）。
-   - B：保持 CPU 蒙皮但分帧摊销（每 NPC 每 N 帧更新 + 插值）。
-   - 必须说明 mesh 路径每 workgroup 只能输出 50 顶点 / 96 图元（`build.rs::MeshOutput`，
-     见 `gpu_layout.rs:219` 注释）对两条路线各意味着什么。
-3. **风险清单**：顶点格式变更导致"属性整体错位且不报 VUID"；`INSTANCE_BUFFER_ELEMS` 三处副本同源；
-   阴影 pass 用同一套布局；`SOLDIER_MESH_VERTS=4096` 是否够。
-4. **分步计划**：4–6 步，每步写改哪些文件、怎么验证、失败怎么回滚。
-5. **验收判据**：可测数字（fps / CPU 时间 / 顶点数 / VUID=0）+ 噪声底怎么量
-   （教训 43/45：fps 必须是窗口内帧数/窗口时长；1 对噪声 ±20%）。
+- 先说清这一步"改什么 / 怎么验证 / 失败怎么回滚"，再动手；
+- 不许动 mesh 管线（士兵继续走传统 VERTEX+FRAGMENT，理由见方案文档里 50 顶点/96 图元上限）；
+- 顶点格式若要扩（`JOINTS_0/WEIGHTS_0`），**必须**同步改五处重排点与 `stride` 断言，
+  并按教训 15 把"三处副本同源"的编译期 `assert!` 收口；
+- 判据要能红：新增的每条断言都要写清"注入什么会红"，并记账到 `injections.txt` / `judge_claims_verified.txt`。
 
-验收：文档落地 + `docs/PROGRESS.md` 加一行指针；`src/` 零改动。
+验收：`cargo build --release` 0 警告、`cargo test --release` 全绿、新增判据有注入记录、
+`RV3D_VALIDATION=1` 跑一轮 VUID=0、并给出"改前/改后"的可比数字（fps 用窗口内帧数/窗口时长，
+1 对噪声 ±20%，见教训 43/45）。
 
 ---
 
-## 任务 4　审计：判据台账与文档一致性巡检（只读，出清单）
-
-我这轮改过 AGENTS，可能有新的漂移。请**只读**巡检并交一份清单（放 `docs/AUDIT-2026-12-05.md`）：
-
-1. 用 `python3 tools/judge_audit.py` 取当前真实数字（我这边是 `193 / 共 195`），
-   核对 `AGENTS.md` 里写的数字、`docs/JUDGE-DEBT.md` 里记的欠账条目**是否一致**；
-   ⚠️ 已知 `JUDGE-DEBT.md` 里写的两条剩余项与实际**不同**（它写 `glb_skin_bind_pose_…`，
-   而 `judge_audit` 实际报的是 `obstacles_are_identical_with_and_without_assets`）—— 请确认并指出。
-2. 抽查 `AGENTS.md` 里所有**带行号**的引用（如 `parts.rs:1280`、`gpu_layout.rs:64-71`、
-   `build.rs:112-115`、`plugin.rs:403`），逐条 `sed -n` 核对是否指向它声称的东西，
-   列出**错的行号**（行号漂移是最常见的过期原因）。
-3. 核对 `AGENTS.md` 声称的常量值与源码（用 `rg --fixed-strings "const NAME"` 打整行看，别写正则）。
-4. 报告 `AGENTS.md` 字节数（当前 56,898 B，硬上限 65,536）。
-
-验收：`docs/AUDIT-2026-12-05.md` 存在，每条结论都带"文件:行号 + 原文片段 + 判定（对/错/已漂移）"。
-**不要顺手改代码或文档**，只出清单 —— 我按清单决定改哪条。
-
----
-
-## 我审查时用的六道闸门
-
-```bash
-cargo build --release            # 0 警告只能用这个验（check/test 都不算）
-cargo test --release
-python3 tools/cjk_cover_check.py
-python3 tools/commit_guard.py --scan .
-python3 tools/judge_audit.py
-python3 tools/judge_audit.py --self-test
-```
-
-## 对齐用的已知数字（别量出第三套口径）
-
-- `cargo test --release`：**1093 passed**
-- `judge_audit`：`claim_coverage: 已验证 193 / 共 195`
-- 士兵区域（无砖纹）：均值 **46.3** / std **36.64**；（有砖纹）：**36.2** / **41.07**
-- `AGENTS.md`：**56,898 B**
