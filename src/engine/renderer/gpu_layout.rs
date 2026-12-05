@@ -69,10 +69,15 @@ pub(crate) struct Vertex {
     /// 世界空间法线；零向量 = 无数据（片元回退屏幕导数面法线）。画质 M2。
     pub(crate) normal: [f32; 3],
 }
-// 步长契约：主管线把它当 `stride` 用（`size_of::<Vertex>()`），而**着色器把
-// `location 0/1/2 = pos/color/uv` 与 32B 步长当成既成事实**（`build.rs` 的 mesh 路径
-// 与 `铁律 B` 的 "stride=32" 都这么写）。加字段/加补充会让属性整体错位，
-// 而 Vulkan 与驱动**都不报错**（只是画面默默变错）⇒ 在这里把它钉死。
+// 步长契约（2026-12-04 校正）：主管线把它当 `stride` 用（`size_of::<Vertex>()` = **44 B**），
+// 着色器按 `@location(0..3) = position / color / uv / normal`（`build.rs:112-115`）取属性。
+//
+// ⚠️ 旧注释把步长写成 32 字节、属性只有 pos-color-uv —— 那是画质 M2 之前的事（那时 `Vertex`
+// 没有 normal 槽位），**已过期**：现在字段是 pos(3)+color(3)+uv(2)+normal(3) = 11 个 f32。
+// 加字段/改顺序会让属性整体错位，而 Vulkan 与驱动**都不报错**（只是画面默默变错）
+// ⇒ 步长与字段顺序只能在这里改；改完必须同步 `parts.rs` 的 5 处重排
+// （道具 `:1103`、士兵 `:1280`、枪 `:598`、chunk `:729`、LOD `:805`），
+// 以及 `renderer.rs:42` 的 44 字节编译期断言。
 /// HUD 覆盖层顶点：屏幕空间 NDC 位置（Y 已翻转）+ RGBA 颜色
 #[repr(C)]
 #[derive(Clone, Copy)]

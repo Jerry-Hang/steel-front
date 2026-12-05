@@ -7499,5 +7499,10 @@ std 下降是预期：消失的是"假的高频"（砖缝），换来正确的�
 若不是，就去查"哪条路径会在 1.0 档画一个 13 m 高的深色盒子"（marker 侧只有
 `canonical.is_none()` 才会留下可见核心，而 `building_tall` 在契约里）。
 
-⚠️ 顺带记录：AGENTS 里写的 AIPC 命令 `pick.at` **在现行命令表里已不存在**
-（`grep` 全仓无实现）⇒ 那份文档过期，别照着它排障。
+✅ **更正（2026-12-05）**：上一版这里写「AIPC 命令 `pick.at` 在现行命令表里已不存在」是**错的**
+—— 当时只 grep 了 `src/aipc*.rs`，漏了 `src/engine/plugin.rs`。`pick.at` **一直在**：
+注册点在 `src/engine/plugin.rs:403`（`pick.at <ndc_x> <ndc_y>`，按 NDC 点选，复用
+`view.pick(...)` + `PICK_RADIUS`，与编辑器左键点选同一条实现）。复核命令：
+`grep -n "pick.at" src/engine/plugin.rs`（应见 403/404 两行）。
+同一段里「60+ 命令」这个数也是错的，实测是 **38 条**（`reg.add_command(` 40 处 − 2 条测试桩），
+已改在 AGENTS.md 的「AI 控制面」条目里，并附了统计命令。
