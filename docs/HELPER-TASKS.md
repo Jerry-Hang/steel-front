@@ -12,45 +12,36 @@
 
 ---
 
-## 任务 1（最高优先）　复检提交 `547a750`：是真修复还是副作用
+## 任务 1（最高优先）　回炉 `547a750`：删掉士兵 `flat_flag=1.05` 分支，并把假判据换成实测判据
 
-### 背景
+### 已完成的事实（审计结论，已入库 `docs/PROGRESS.md`）
 
-`547a750` 在顶点着色器里给士兵实例段（`instance_index >= SOLDIER_INSTANCE_BASE`）打了
-`flat_flag = 1.05`，当时的理由是"士兵被砌体皮肤当墙刷成了砖"。
+- `parts.rs:344-352` 给士兵 `tint.w = 6.0` ⇒ `build.rs:193-197` 判成 `flat_flag = 1.25` + `authored_mesh = true`；
+- `build.rs:198-202` 的士兵分支**在其后**覆盖成 `1.05` ⇒ 掉出 authored 档；
+- 砌体皮肤闸是 `flat_flag < 1.02`（`build.rs:1161`）⇒ **1.25 和 1.05 都不吃砖**，这条改动不可能去砖纹；
+- `authored_mesh` 唯一消费者是 `build.rs:236`（`output.fade = 1.0`）⇒ 士兵现在会**距离淡出**，
+  且重新受 `window_dark` / `glass_shade` 影响。+28% 亮度是真的，但归因错了。
 
-### 矛盾（这是任务的核心）
+### 要做的三件事
 
-- `src/engine/renderer/parts.rs:344-352` 给士兵实例 `tint.w = 6.0`；
-- 按 `build.rs` 顶点着色器，`tint.w ∈ (5.5, 6.5)` ⇒ `flat_flag = 1.25`（Authored）；
-- 砌体皮肤分支含 `input.flat_flag < 1.02`（`build.rs` 约 1162 行）
-  ⇒ **Authored(1.25) 本来就不该吃砌体皮肤**；
-- 可 `547a750` 让士兵均值 36.2 → 46.3（+28%），说明**确实有东西变了**。
-  ⇒ 那"砖纹"到底来自哪条分支？1.05 是"修好了"，还是"换了个坏法"？
+1. **删掉士兵分支**（`build.rs:198-202` 那 5 行）与 `SOLDIER_INSTANCE_BASE/COUNT` 两个常量
+   （若常量在别处还被引用则保留常量、只删 `flat_flag` 赋值）。目标：士兵回到 1.25（authored）。
+   ⚠ 如果你判断"士兵确实需要距离淡出"，**不要靠掉出 authored 档顺带得到**，要显式给士兵段写
+   `output.fade = …` 并在 PROGRESS 里说明理由与实测。
+2. **把 `soldier_flat_flag_matches_the_renderer_constant` 换成实测型判据**：现行写法只断言
+   `build.rs` 里**存在**字符串 `output.flat_flag = 1.05;` —— 分支永不生效它也会绿（假判据，教训 14/46）。
+   建议判据形态：断言"士兵段**不再**覆盖 `flat_flag`"（即那段代码不存在），或断言 authored 判定
+   与士兵段**求值顺序**不会互相覆盖；并在注释里写清它为什么能红。
+3. **`docs/PROGRESS.md` 补一条更正**：说明 `547a750` 的结论作废、回退理由、以及"1.00 是基线"这个
+   错误说法不再成立（判据台账/注释里若有同样说法一并改）。
 
-### 做法（每次只改一个变量，逐次记数字）
+### 验收（我查什么）
 
-1. 临时注释掉 `build.rs` 里 `output.flat_flag = 1.05;`（士兵回到 1.25），固定机位拍一张，
-   裁 `x 330..470, y 150..340`，**看有没有砖纹**；
-2. 若有砖纹 ⇒ 加 `RV3D_PROC_TEX=0` 再拍：消失则来源在程序化贴图路径，用
-   `RV3D_SKIN_TEX=0` / `RV3D_NO_FACADE_DETAIL=1` 二分定位到**具体哪一条**；
-3. 若没有砖纹 ⇒ 直接说清，并解释 1.05 为什么会让均值 +28%（哪条分支在生效）。
-
-固定机位（别改，改了数字不可比）：
-```
-RV3D_GPU=igpu RV3D_HEADLESS=1 RV3D_HEADLESS_SIZE=800x500 RV3D_AUTOSTART=1 \
-RV3D_SHOT_AT=10 RV3D_EXIT_AFTER=14 RV3D_EDIT=0 RV3D_NO_HUD=1 \
-RV3D_NPC_CAM=1 RV3D_NO_NPC_CULL=1
-```
-统计窗口：`y 175..330, x 370..425`（均值 / std）。我的记录：无砖纹 46.3 / 36.64；有砖纹 36.2 / 41.07。
-
-### 交付与验收（我查什么）
-
-- `docs/PROGRESS.md` 新增「547a750 复检」一节：**结论一句话** + 每个变体的均值/std +
-  **建议**（保留 / 回退 / 换成别的 flag 值）；
-- `git diff` 里没有遗留的调试代码；
-- 六道闸门全绿。
-- ⚠️ **不要**直接改或回退 `547a750`，只交结论与建议。
+- `grep -n "flat_flag = 1.05" build.rs` ⇒ **0 命中**；
+- 新判据在"故意把士兵段加回去"时**必须红**（把注入结果写进 `tools/injections.txt` +
+  `tools/judge_claims_verified.txt`，并在注释里写明注入点）；
+- `docs/PROGRESS.md` 有更正条目；六道闸门全绿；
+- ⚠ 不要 `git commit`（我提交）。
 
 ---
 
