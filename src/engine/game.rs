@@ -778,6 +778,8 @@ pub struct Game {
     last_net_log: f32,
     /// 游戏主状态（commit a 先提供枚举与查询；e 接入完整状态机）
     game_state: GameState,
+    /// 自定义工程接管（`RV3D_PROJECT` / `project.load` 激活后停用程序化城市/NPC 覆盖）。
+    pub(crate) custom_project_active: bool,
     /// 当前波次（Game::new 预置的 8 个 NPC 即第 1 波）
     wave: u32,
     /// 当前关卡（1 起；每关 WAVES_PER_LEVEL 波，清完升关并重新生成地图）

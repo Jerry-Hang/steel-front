@@ -68,6 +68,8 @@ pub enum SceneError {
 
 /// 实体默认材质颜色（与渲染快照默认颜色同源）。
 pub const DEFAULT_TINT: [f32; 3] = [0.35, 0.85, 1.0];
+/// 资产实例化默认材质颜色（白，保留 GLB 原材质/顶点色，避免被蓝青染色）。
+pub const DEFAULT_PROP_TINT: [f32; 3] = [1.0, 1.0, 1.0];
 
 struct Slot {
     generation: u32,
@@ -98,6 +100,8 @@ struct Slot {
 pub struct Scene {
     slots: Vec<Slot>,
     alive: usize,
+    /// 全局太阳角 `(azim_deg, elev_deg)`；`None` = 使用关卡默认值或环境变量。
+    sun: Option<(f32, f32)>,
 }
 
 impl Default for Scene {
@@ -111,12 +115,23 @@ impl Scene {
         Scene {
             slots: Vec::new(),
             alive: 0,
+            sun: None,
         }
     }
 
     /// 存活实体数。
     pub fn len(&self) -> usize {
         self.alive
+    }
+
+    /// 全局太阳角 `(方位角, 高度角)`（度）；`None` = 沿用默认。
+    pub fn sun(&self) -> Option<(f32, f32)> {
+        self.sun
+    }
+
+    /// 设置全局太阳角 `(方位角, 高度角)`（度）；传 `None` 恢复默认。
+    pub fn set_sun(&mut self, sun: Option<(f32, f32)>) {
+        self.sun = sun;
     }
 
     /// 清空所有实体（读回场景文件前用）。
@@ -134,6 +149,7 @@ impl Scene {
             }
         }
         self.alive = 0;
+        self.sun = None;
     }
 
     /// 该实体是否只读（镜像实体）。
@@ -196,6 +212,14 @@ impl Scene {
     /// 槽位下标（**只给序列化/诊断用**：它是实现细节，不是身份，身份是 `EntityId`）。
     pub fn index_of(&self, id: EntityId) -> usize {
         id.index as usize
+    }
+
+    /// 按槽位下标查找存活实体（命令接口 `<id>` 解析用）。
+    pub fn entity_at_index(&self, index: usize) -> Option<EntityId> {
+        self.slots.get(index).filter(|s| s.alive).map(|s| EntityId {
+            index: index as u32,
+            generation: s.generation,
+        })
     }
 
     pub fn is_alive(&self, id: EntityId) -> bool {

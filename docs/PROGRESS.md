@@ -7650,3 +7650,67 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
   - 无头 iGPU 吞吐对比（`scripts/perf_run.sh -Secs 12 -Extra "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：改前 `mean 10.53 / median 10.50 fps`（`logs/perf_20261205_174133.log`, 稳态 n=7）→ 改后 `mean 11.22 / median 11.20 fps`（`logs/perf_20261205_175447.log`, 稳态 n=8，`soldier-skin: 2 帧 × 3145728 B` 已就绪）；`audit_vk_resources.py` 无新句柄泄漏；**本机验证层不可用 ⇒ VUID 项不适用**。
 - **怎么回滚**：运行期 `RV3D_NO_GPU_SKIN=1` 一键跳过每帧关节矩阵更新；代码侧移除 `soldier_joint_*` 字段/分配/上传/释放与 `gpu_layout.rs` 新增常量即可，着色器零改动。
 
+---
+
+### 2026-12-06 · 第 6 批（引擎线）前序记录：GPU 骨骼变换第 3 步方案与 `.spv` 状态（先写计划再改码）
+
+⚠ 环境限制说明：本机（Arch Linux）未安装 `vulkan-validation-layers` 包且无 root 权限，**本机验证层不可用 ⇒ VUID 项不适用**。
+
+- **当前 7 个跟踪 `assets/*.spv` 基线（`ba36e6c`，第 3 步全程保持零修改）**：
+  - `assets/hud.frag.spv` (`2396 B`, sha256 `6f96b7ae...bc97b`) / `assets/hud.vert.spv` (`1128 B`, `55ec2f97...8ea27`)
+  - `assets/mesh.spv` (`27624 B`, `0f7f3f5d...709d71`) / `assets/shadow.frag.spv` (`168 B`, `c73ec20f...d2b5b`) / `assets/shadow.vert.spv` (`1280 B`, `0b24422f...1e97b3`)
+  - `assets/triangle.frag.spv` (`69136 B`, `de7edeaa...a2b5b`) / `assets/triangle.vert.spv` (`9260 B`, `f463ac05...4a7dc`)
+- **第 3 步改什么**：
+  1. [gpu_layout.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/gpu_layout.rs)：新增 `SOLDIER_JOINT_BINDING = 14` 与 `SoldierSkinAttr { joints: [u16; 4], weights: [f32; 4] }`（24 B，Vertex Binding 1），保持 44 B `Vertex` 不变；
+  2. [build.rs](file:///home/jerry/Work/steel-front/build.rs)：新增独立 `SKIN_VERTEX_SHADER_WGSL` → `SKIN_VS_SPIRV`（内联至 `OUT_DIR/shaders.rs`，不触碰 `VERTEX_SHADER_WGSL` / `FRAGMENT_SHADER_WGSL` / `MESH_SHADER_WGSL` 与任何 `assets/*.spv`）；
+  3. [descriptors.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/descriptors.rs)：主描述符集追加 `@binding(14) STORAGE_BUFFER`（绑定 `soldier_joint_buffers[i]`），描述符池 `STORAGE_BUFFER` 计数 `max_frames * 2 → max_frames * 3`（覆盖主集 binding 2+14 与阴影集 binding 1）；
+  4. [pipelines.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/pipelines.rs) / [drop.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/drop.rs) / [parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs) / [record.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/record.rs) / [app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：创建专用 `soldier_skin_pipeline` 与 `soldier_skin_buffer`，`record.rs` 仅在士兵网格绘制（且 `gpu_skin_enabled && soldier_has_skin`）时切换该管线并绑双顶点缓冲；`RV3D_NO_GPU_SKIN=1` 回退 CPU `posed_positions` + `self.pipeline`。
+- **怎么验证**：单测核对 WGSL 皮肤公式在非单位姿势下与 `anim::posed_positions` 误差 `< 1e-5`、描述符池计数、`VERTEX_SHADER_WGSL` 与 `.spv` 哈希零变化；新增能红判据记账并实测 `inject_check`；无头 iGPU `RV3D_NO_GPU_SKIN=1` vs 默认对照逐像素一致性及 5 组前后 `perf_run.sh` 对比。
+- **怎么回滚**：运行期设 `RV3D_NO_GPU_SKIN=1` 退回原 `self.pipeline` + CPU 路径；代码侧删除 `SKIN_VERTEX_SHADER_WGSL`、`soldier_skin_pipeline` / `soldier_skin_buffer` 与 binding 14 即可，既有管线与 `.spv` 无影响。
+
+---
+
+### 2026-12-06 · 第 6 批（引擎线）收尾：变换+太阳编辑 / 真资产自定义工程接管 / GPU 骨骼第 3 步落地
+
+⚠ 环境限制说明：本机（Arch Linux）未安装 `vulkan-validation-layers` 包且无 root 权限，**本机验证层不可用 ⇒ 涉及 VUID 的验收项按「该项不适用」实报**。
+
+#### 1. 光源 + 变换属性编辑（统一命令表 / 撤销 / 逐位往返 / `dump_lines` 可观测）
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs)：新增场景级全局属性 `sun: Option<(f32, f32)>`（`sun()`/`set_sun()`，`clear()` 同步复位）与 `entity_at_index(usize)`。
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：`to_toml` / `from_toml` / `project_from_toml` / `replace_scene_from` 持久化场景级 `sun = [azim, elev]`；`parse_vec4` 对已是单位四元数的旋转跳过多余 `normalize()`，保证 `Quat` 四分量 `.to_bits()` 逐位可逆；`dump_lines` 在 `scene.sun().is_some()` 时输出 `#global sun={azim},{elev}`，确保改光一定改变编辑态自证哈希。
+  - [game/view.rs](file:///home/jerry/Work/steel-front/src/engine/game/view.rs)：抽出共享 `resolve_sun`，太阳角优先级为 `RV3D_SUN_*` > `Scene::sun()` > `map_sun` > 引擎默认（`light_uniform` 与 `night_vision_factor` 同源）。
+  - [renderer/frame.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/frame.rs) / [renderer.rs](file:///home/jerry/Work/steel-front/src/engine/renderer.rs) / [device.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/device.rs) / [parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs)：新增 `shadow_static_dirty` 标志，太阳方向变动或道具重建时下一帧立即重绘静态阴影图。
+  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs)：注册 `scene.set_transform <id> <x> <y> <z> [yaw]` 与 `scene.set_sun <azim> <elev>`（自动进 `UndoStack`），检视面板扩展 `X+` / `YAW+` / `SUN+` 按钮复用同一命令表，并显示 `yaw` 与 `sun` 行。
+- **验证**：
+  - `transform_and_sun_edit_undo_restores_initial_values_and_increments_generation`：改变换/太阳 → 撤销 → 位置/旋转/太阳回到初值且旧 `EntityId` 失效、`generation` 递增；`inject_check.py`（`scene.undo` 恢复改空操作）实测 **RED** 并已记账。
+  - `sun_and_transform_roundtrip_bitwise_exact_and_change_dump_hash`：`sun` 与实体的平移/四元数往返 `.to_bits()` 逐位相等，改 `sun` 必改 `dump_lines` 哈希；`inject_check.py`（`replace_scene_from` 丢掉 `sun`）实测 **RED** 并已记账。
+  - 无头 iGPU 截图（`RV3D_GPU=igpu RV3D_HEADLESS=1 RV3D_EDIT=1 RV3D_NO_HUD=1 RV3D_CAM='fly:-35,8,20:30,12'`，`1280x720`）：默认太阳（`b6_sun_before.png`）→ `scene.set_sun 45 12`（`b6_sun_after.png`），整图变化 `917,660 / 921,600 px (99.57%)`，天空以外区域（`y >= 180` 建筑立面/地面/阴影）变化 **`687,266 / 691,200 px (99.43%)`**、`MAD = 24.50`（整图均值 RGB `[106.10, 113.66, 114.53] → [105.41, 108.97, 106.15]`）。
+
+#### 2. 真资产自定义工程接管与最小回归固件
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_view.rs](file:///home/jerry/Work/steel-front/src/engine/scene_view.rs) / [props.rs](file:///home/jerry/Work/steel-front/src/engine/props.rs)：新增 `DEFAULT_PROP_TINT = [1.0, 1.0, 1.0]`，`PropPlacement` 新增 `tint: Option<[f32; 3]>` + `with_tint()`，`SceneView::extract` 跳过带 `mesh` 的实体（由道具 GLB 管线真模绘制，不再套青色方块）。
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `ProjectLoadReport`、`apply_project_validated`、`validate_glb_asset`、`load_project_validated`（BAD TOML/版本 ⇒ 整体 fail-closed；单个失效 GLB ⇒ 打 `log::error!` + 拒绝计数，只跳过坏实体，好实体照常加载；生产 `std::fs` 读点仍保持 allowlist **23** 处不变）。
+  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [game.rs](file:///home/jerry/Work/steel-front/src/engine/game.rs) / [game/session.rs](file:///home/jerry/Work/steel-front/src/engine/game/session.rs) / [app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：新增 `custom_project_active` 与 `project_loaded`；加载工程后停用程序化城市道具 / `city_chunks` / 程序化 marker / NPC 士兵镜像与火光尸体；`editor_prop_signature` 与 `editor_prop_placements` 全量携带旋转四元数（yaw）、缩放与自定义 `tint`。
+  - [tools/fixtures/minimal_project.toml](file:///home/jerry/Work/steel-front/tools/fixtures/minimal_project.toml)：4 件真实 `assets/props/*.glb` 资产（`building_tall` / `building_block` / `car_wreck` / `barrel_metal`，不放在 `assets/maps/`）。
+- **验证**：
+  - `custom_project_preserves_multi_asset_path_pos_yaw_and_tint_exact` & `minimal_project_fixture_loads_all_four_real_assets_cleanly`：清场重读后 4 字段（资产路径 / 位置 / yaw / tint）`.to_bits()` 逐位还原。
+  - `bad_asset_in_project_reports_explicit_error_and_skips_only_broken_entity`：`inject_check.py`（把坏资产拒绝记账删成静默丢弃）实测 **RED** 并已记账。
+  - 无头对比（`RV3D_GPU=igpu RV3D_HEADLESS=1 RV3D_AUTOSTART=1 RV3D_NO_HUD=1 RV3D_CAM='fly:0,4,24:0,7'`，`1280x720`）：程序化城市（454 处摆放 / 1,092,148 顶点）vs `RV3D_PROJECT=tools/fixtures/minimal_project.toml`（4 处摆放 / 12,925 顶点），像素差 **`902,797 / 921,600 px (97.96%)`**、`MAD = 36.47`。
+
+#### 3. GPU 骨骼变换第 3 步落地（士兵专用着色路径）
+- **改动落地与资源清单**：
+  - [gpu_layout.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/gpu_layout.rs)（`SOLDIER_JOINT_BINDING = 14`, `SoldierSkinAttr` 24 B）、[build.rs](file:///home/jerry/Work/steel-front/build.rs)（独立 `SKIN_VERTEX_SHADER_WGSL` → `SKIN_VS_SPIRV`）、[pipelines.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/pipelines.rs)（`soldier_skin_pipeline`）、[descriptors.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/descriptors.rs)（**主集增加 `@binding(14) STORAGE_BUFFER`，描述符池 `STORAGE_BUFFER` 计数同步 `max_frames * 2 → max_frames * 3` 覆盖主集 binding 2+14 与阴影集 binding 1**）、[drop.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/drop.rs) / [parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs) / [record.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/record.rs) / [anim.rs](file:///home/jerry/Work/steel-front/src/engine/anim.rs) / [app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)（`RV3D_NO_GPU_SKIN=1` 回退至 `self.pipeline` + CPU 顶点与法线姿势变换）。
+  - 7 个跟踪 `assets/*.spv` 全量 `sha256sum` 与改前基线 **100% 逐字节一致**。
+- **验证**：
+  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs) `soldier_skin_wgsl_matches_cpu_posed_positions_within_1e5` 与 `soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders` 全绿，且两条已录入 `injections.txt` + `judge_claims_verified.txt` 并实测 `inject_check.py` 均为 **RED**。
+  - 无头 iGPU 逐像素验证（`1280x720`, `RV3D_NO_HUD=1`）：
+    - 默认士兵（`assets/soldier/soldier.glb`，`RV3D_CAM='fly:-97,1.7,62:0,0'` 与 `RV3D_NPC_CAM=0`）：默认 vs `RV3D_NO_GPU_SKIN=1` 差异 **`0 / 921,600 (0.0000%)`**；
+    - 骨骼测试件 `RV3D_SOLDIER_GLB=tools/fixtures/skinned_bar.glb`（`fly:62.0,1.2,-138.0:180,8`）：GPU `t=0.0` vs `t=1.042` 弯曲位移区域改动 **`11,181 px`（`bbox=(614..730, 246..434)`）**；`t=1.042` 下 GPU `soldier_skin_pipeline` vs `RV3D_NO_GPU_SKIN=1` CPU 回退路径 **`0 / 921,600 (0.0000%)`**。
+  - 5 轮前后 iGPU 无头吞吐对照（`scripts/perf_run.sh -Secs 12 -Extra "RV3D_GPU=igpu,RV3D_HEADLESS=1"`，`t >= 3.0s` 稳态窗口，每轮 `n=8`）：
+    - **改前（`BEFORE`，5 轮中位 `11.50 fps`，区间 `[11.30, 11.50]`，本机噪声底 `1.74%`）**：`11.30 / 11.50 / 11.45 / 11.50 / 11.50`（`perf_20261206_094333..094444.log`）
+    - **改后（`AFTER`，5 轮中位 `11.30 fps`，区间 `[11.10, 11.45]`，本机噪声底 `3.10%`）**：`11.30 / 11.10 / 11.30 / 11.45 / 11.40`（`perf_20261206_095552..095703.log`）
+    - **差值**：`-0.20 fps (-1.74%)`，落在 `[11.10, 11.50]` 实测噪声底内（对未蒙皮静态士兵零回归）。
+  - `audit_vk_resources.py` 无新泄漏；**本机验证层不可用 ⇒ VUID 项不适用**；`AGENTS.md` 更新命令数 `42→44`（47 `add_command`）与 `claim_coverage 203 / 205`（`57,202 B < 65,536 B`）；全套复验 `cargo test --release` 实测 **1112 passed（lib 1111 + rdv 1）、0 failed、4 pre-existing ignored**。
+
+
+

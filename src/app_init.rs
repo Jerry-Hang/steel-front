@@ -32,8 +32,19 @@ impl GameApp {
         // `RV3D_PROJECT=<路径>`：启动时加载工程；缺省不设则保持默认场景逐字节不变，
         // 加载失败时明确报错且场景保持原状（fail-closed）。
         if let Some(proj) = crate::syscfg::cfg("RV3D_PROJECT") {
-            match crate::engine::scene_io::load_project_file(&mut game.scene, &proj) {
-                Ok(n) => log::info!("RV3D_PROJECT: 已加载 {proj}（{n} 个实体）"),
+            match crate::engine::scene_io::load_project_validated(&mut game.scene, &proj) {
+                Ok(rep) => {
+                    game.custom_project_active = true;
+                    if rep.rejected_assets > 0 {
+                        log::error!(
+                            "RV3D_PROJECT: 已加载 {proj}（有效 {} 个实体，拒绝 {} 个失效资产实体）",
+                            rep.loaded,
+                            rep.rejected_assets
+                        );
+                    } else {
+                        log::info!("RV3D_PROJECT: 已加载 {proj}（{} 个实体）", rep.loaded);
+                    }
+                }
                 Err(e) => log::error!("RV3D_PROJECT 加载失败（保持原场景）：{e}"),
             }
         }
@@ -239,6 +250,7 @@ impl GameApp {
             prop_set: None,
             // 哨兵：保证第一帧就上传一次道具几何
             prop_map_gen: u64::MAX,
+            prop_custom_project: false,
             switch_weapon_at: None,
         }
     }

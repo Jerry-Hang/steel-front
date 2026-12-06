@@ -106,6 +106,13 @@ impl Renderer {
             .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::FRAGMENT);
+        // 士兵骨骼变换矩阵存储缓冲（binding=14 STORAGE_BUFFER，仅骨骼顶点着色器读取；
+        // 下面池的 STORAGE_BUFFER 计数同步由 ×2 → ×3，覆盖主集 binding 2+14 与阴影集 binding 1）。
+        let soldier_joint_binding = vk::DescriptorSetLayoutBinding::default()
+            .binding(SOLDIER_JOINT_BINDING)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::VERTEX);
         let bindings = [
             ubo_layout_binding,
             sampled_image_binding,
@@ -121,6 +128,7 @@ impl Renderer {
             shadow_dyn_binding,
             prop_atlas_binding,
             wall_tex_binding,
+            soldier_joint_binding,
         ];
 
         let layout_info = vk::DescriptorSetLayoutCreateInfo::default()
@@ -212,6 +220,7 @@ impl Renderer {
         }
 
         // ---- 3. 创建 Descriptor Pool ----
+        let storage_desc_count = (max_frames * 3) as u32;
         let pool_sizes = [
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::UNIFORM_BUFFER)
@@ -225,7 +234,8 @@ impl Renderer {
                 .descriptor_count((max_frames * 8) as u32),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count((max_frames * 2) as u32),
+                // 主集 binding 2（实例）+ binding 14（士兵骨骼）+ 阴影集 binding 1 = max_frames * 3
+                .descriptor_count(storage_desc_count),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::SAMPLER)
                 // binding 3 贴图采样器 + binding 6 阴影普通采样器 + **binding 11 阴影比较采样器**
@@ -311,6 +321,23 @@ impl Renderer {
             let light_writes = [light_write];
             unsafe {
                 self.device.update_descriptor_sets(&light_writes, &[]);
+            }
+
+            // 士兵骨骼矩阵 SSBO（binding=14）
+            let joint_info = vk::DescriptorBufferInfo::default()
+                .buffer(self.soldier_joint_buffers[i])
+                .offset(0)
+                .range(SOLDIER_JOINT_BUF_BYTES);
+            let joint_infos = [joint_info];
+            let joint_write = vk::WriteDescriptorSet::default()
+                .dst_set(self.descriptor_sets[i])
+                .dst_binding(SOLDIER_JOINT_BINDING)
+                .dst_array_element(0)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .buffer_info(&joint_infos);
+            let joint_writes = [joint_write];
+            unsafe {
+                self.device.update_descriptor_sets(&joint_writes, &[]);
             }
         }
 

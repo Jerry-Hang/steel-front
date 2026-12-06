@@ -3312,3 +3312,119 @@ fn soldier_joint_buffer_leaves_no_stale_pose_across_consecutive_frames() {
         );
     }
 }
+
+/// 🔴 GPU 骨骼变换第 3 步：非单位姿势下，GPU 顶点属性 (`SoldierSkinAttr`) 与
+/// 存储缓冲展平格式计算出的顶点位置必须与 CPU `anim::posed_positions` 误差 < 1e-5。
+///
+/// 反向验证：在 `app_assets.rs` 的 `pose_matrices_at` 里把 `* ib` 改成只乘 `Mat4::IDENTITY` ⇒ 绑定偏移未生效，位置误差远大于 1e-5，断言红。
+#[test]
+fn soldier_skin_wgsl_matches_cpu_posed_positions_within_1e5() {
+    use glam::Vec3;
+
+    let bytes = std::fs::read("tools/fixtures/skinned_bar.glb")
+        .expect("读取测试骨骼模型 tools/fixtures/skinned_bar.glb 失败");
+    let asset = crate::app_assets::parse_soldier_glb_bytes(&bytes)
+        .expect("解析骨骼测试资产失败");
+    let sd = asset.skin_data.as_ref().expect("skinned_bar 必须带骨骼数据");
+    let t = 1.042f32;
+    let pose_mats = sd.pose_matrices_at(t);
+    assert!(
+        pose_mats.iter().any(|&m| m != glam::Mat4::IDENTITY),
+        "非零时刻必须产生非单位骨骼矩阵"
+    );
+
+    let (json, _) = crate::engine::skin::split_glb(&bytes).unwrap();
+    let worlds = crate::engine::anim::sample_pose_worlds(&json, 0, &sd.channels, t);
+    let cpu_posed =
+        crate::engine::anim::posed_positions(&sd.skin, &sd.joint_nodes, &sd.base_positions, &worlds);
+
+    let attrs = sd.skin_attrs();
+    assert_eq!(attrs.len(), sd.base_positions.len());
+
+    let mut gpu_buf = vec![0u8; SOLDIER_JOINT_BUF_BYTES as usize];
+    Renderer::init_joint_buffer_identity(&mut gpu_buf);
+    let wrote = Renderer::write_soldier_joints_frame(&mut gpu_buf, &[&pose_mats], 0);
+    assert_eq!(wrote, 1);
+
+    let slot_bytes = MAX_SOLDIER_JOINTS as usize * SOLDIER_JOINT_MAT_BYTES;
+    let read_joint_mat = |joint_idx: u16| -> glam::Mat4 {
+        let j = (joint_idx as usize).min(MAX_SOLDIER_JOINTS as usize - 1);
+        let off = j * SOLDIER_JOINT_MAT_BYTES;
+        let mut c = [0.0f32; 16];
+        for k in 0..16 {
+            let p = off + k * 4;
+            c[k] = f32::from_le_bytes([gpu_buf[p], gpu_buf[p + 1], gpu_buf[p + 2], gpu_buf[p + 3]]);
+        }
+        glam::Mat4::from_cols_array(&c)
+    };
+
+    let mut max_err = 0.0f32;
+    let mut max_disp = 0.0f32;
+    for (i, (&p, attr)) in sd.base_positions.iter().zip(&attrs).enumerate() {
+        let wsum = attr.weights[0] + attr.weights[1] + attr.weights[2] + attr.weights[3];
+        let gpu_p = if wsum > 1e-6 {
+            let p4 = p.extend(1.0);
+            let acc = (read_joint_mat(attr.joints[0]) * p4) * attr.weights[0]
+                + (read_joint_mat(attr.joints[1]) * p4) * attr.weights[1]
+                + (read_joint_mat(attr.joints[2]) * p4) * attr.weights[2]
+                + (read_joint_mat(attr.joints[3]) * p4) * attr.weights[3];
+            Vec3::new(acc.x, acc.y, acc.z)
+        } else {
+            p
+        };
+        let err = (gpu_p - cpu_posed[i]).length();
+        max_err = max_err.max(err);
+        max_disp = max_disp.max((gpu_p - p).length());
+    }
+    assert!(
+        max_err < 1e-5,
+        "GPU 骨骼顶点变换与 CPU posed_positions 最大误差={max_err} >= 1e-5（slot_bytes={slot_bytes}）"
+    );
+    assert!(
+        max_disp > 0.7,
+        "姿势 t={t} 应带动顶点发生明显位移，实际最大位移={max_disp}"
+    );
+}
+
+/// 🔴 GPU 骨骼变换第 3 步隔离守卫：
+/// 1) 仅 `SKIN_VERTEX_SHADER_WGSL` 读 `@binding(14)`，`VERTEX_SHADER_WGSL` / `MESH_SHADER_WGSL` 保持原样未改；
+/// 2) `descriptors.rs` 池 `STORAGE_BUFFER` 计数必须与主集 binding 2+14 + 阴影集 binding 1（`max_frames * 3`）一致。
+///
+/// 反向验证：把 `descriptors.rs` 里 `let storage_desc_count = (max_frames * 3) as u32;` 改回 `max_frames * 2` ⇒ 池计数断言红。
+#[test]
+fn soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders() {
+    let build = std::fs::read_to_string("build.rs").expect("读 build.rs 失败");
+    fn body<'a>(src: &'a str, marker: &str) -> &'a str {
+        let s = src.find(marker).expect("找不到着色器常量");
+        let r = &src[s + marker.len()..];
+        let e = r.find("\"#;").expect("着色器常量未闭合");
+        &r[..e]
+    }
+    let skin_wgsl = body(&build, "const SKIN_VERTEX_SHADER_WGSL: &str = r#\"");
+    let std_wgsl = body(&build, "const VERTEX_SHADER_WGSL: &str = r#\"");
+    let mesh_wgsl = body(&build, "const MESH_SHADER_WGSL: &str = r#\"");
+
+    assert!(
+        skin_wgsl.contains("@binding(14)")
+            && skin_wgsl.contains("SOLDIER_SKIN_BASE: u32 = 83011u")
+            && skin_wgsl.contains("MAX_SOLDIER_JOINTS: u32 = 64u"),
+        "SKIN_VERTEX_SHADER_WGSL 缺少 @binding(14) 或槽位常量同步"
+    );
+    assert_eq!(SOLDIER_INSTANCE_BASE, 83011);
+    assert_eq!(MAX_SOLDIER_JOINTS, 64);
+    assert!(
+        !std_wgsl.contains("joint_mats") && !std_wgsl.contains("@binding(14)"),
+        "VERTEX_SHADER_WGSL 不许被骨骼读取污染"
+    );
+    assert!(
+        !mesh_wgsl.contains("joint_mats") && !mesh_wgsl.contains("@binding(14)"),
+        "MESH_SHADER_WGSL 不许被骨骼读取污染"
+    );
+
+    let desc = include_str!("descriptors.rs");
+    assert!(
+        desc.contains(".binding(SOLDIER_JOINT_BINDING)")
+            && desc.contains("let storage_desc_count = (max_frames * 3) as u32;"),
+        "descriptors.rs 必须同步声明 binding 14 与 max_frames * 3 个 STORAGE_BUFFER"
+    );
+}

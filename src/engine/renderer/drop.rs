@@ -57,11 +57,15 @@ impl Drop for Renderer {
             }
 
             // 释放管线
+            if self.soldier_skin_pipeline != vk::Pipeline::null() {
+                self.device.destroy_pipeline(self.soldier_skin_pipeline, None);
+            }
             if self.pipeline != vk::Pipeline::null() {
                 self.device.destroy_pipeline(self.pipeline, None);
             }
             for (b, m) in [
                 (self.soldier_vertex_buffer, self.soldier_vertex_buffer_memory),
+                (self.soldier_skin_buffer, self.soldier_skin_buffer_memory),
                 (self.soldier_index_buffer, self.soldier_index_buffer_memory),
             ] {
                 if b != vk::Buffer::null() { self.device.destroy_buffer(b, None); }

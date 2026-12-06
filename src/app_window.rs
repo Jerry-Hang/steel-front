@@ -381,6 +381,33 @@ impl GameApp {
             return false;
         };
         match btn {
+            crate::engine::editor::InspectorButton::StepPosX => {
+                if let Ok(local) = self.game.scene().local(id) {
+                    let idx_s = self.game.scene().index_of(id).to_string();
+                    let t = local.translation;
+                    let (x, y, z) = ((t.x + 1.0).to_string(), t.y.to_string(), t.z.to_string());
+                    self.run_editor_command("scene.set_transform", &[&idx_s, &x, &y, &z]);
+                }
+            }
+            crate::engine::editor::InspectorButton::StepYaw => {
+                if let Ok(local) = self.game.scene().local(id) {
+                    let idx_s = self.game.scene().index_of(id).to_string();
+                    let t = local.translation;
+                    let (cur_yaw, _, _) = local.rotation.to_euler(glam::EulerRot::YXZ);
+                    let next_yaw = (cur_yaw + std::f32::consts::FRAC_PI_4).to_string();
+                    let (x, y, z) = (t.x.to_string(), t.y.to_string(), t.z.to_string());
+                    self.run_editor_command(
+                        "scene.set_transform",
+                        &[&idx_s, &x, &y, &z, &next_yaw],
+                    );
+                }
+            }
+            crate::engine::editor::InspectorButton::StepSunAzim => {
+                let (cur_a, cur_e) = self.game.scene().sun().unwrap_or((233.0, 35.0));
+                let next_a = ((cur_a + 30.0) % 360.0).to_string();
+                let elev = cur_e.to_string();
+                self.run_editor_command("scene.set_sun", &[&next_a, &elev]);
+            }
             crate::engine::editor::InspectorButton::CycleTint => {
                 let cur = self
                     .game

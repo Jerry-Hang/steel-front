@@ -141,8 +141,22 @@ impl GameApp {
                 local.translation.x,
                 local.translation.y,
                 local.translation.z,
+                local.rotation.x,
+                local.rotation.y,
+                local.rotation.z,
+                local.rotation.w,
                 local.scale.x,
             ] {
+                for b in v.to_bits().to_le_bytes() {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+            let tint = scene
+                .tint_of(id)
+                .unwrap_or(crate::engine::scene::DEFAULT_PROP_TINT);
+            let em = scene.emissive_of(id).unwrap_or(0.0);
+            for v in [tint[0], tint[1], tint[2], em] {
                 for b in v.to_bits().to_le_bytes() {
                     h ^= b as u64;
                     h = h.wrapping_mul(0x0100_0000_01b3);
@@ -184,6 +198,10 @@ impl GameApp {
                     // 道具摆放的 y 是"相对地面的抬升量"，场景实体的 y 是绝对高度；
                     // 编辑器里把 0 当基准面，所以直接取 max(0)。
                     p.y = local.translation.y.max(0.0);
+                    let tint = scene
+                        .tint_of(id)
+                        .unwrap_or(crate::engine::scene::DEFAULT_PROP_TINT);
+                    p = p.with_tint(tint);
                     out.push(p);
                 }
                 None => log::warn!("editor: 网格名 {stem} 不在道具套件里（{path}）"),
@@ -825,7 +843,8 @@ crate::engine::ray_tracer::PtParams {
         // 上传处一处）—— 现在收口成这一个变量。
         let show_gun = self.inspect_weapon.is_some()
             || (self.game.state() == GameState::Playing
-                && self.camera.mode == CameraMode::FirstPerson);
+                && self.camera.mode == CameraMode::FirstPerson
+                && !self.game.custom_project_active);
         let gun_key_changed =
             show_gun && self.gun_mesh_uploaded_key.as_deref() != Some(gun_key.as_str());
         let gun_mesh = if gun_key_changed {
@@ -1040,19 +1059,28 @@ crate::engine::ray_tracer::PtParams {
                     }
                 }
             }
-            // 🔴 **静态障碍 marker 走缓存**（按 `map_generation()` 失效）：
-            // 逐件 `.filter(shape != None)` + `for_obstacle()` 构造矩阵实测 ~600µs，
-            // 而城市场景障碍只在 `apply_level()` 时换一批。
-            // 下面那次 `clone()` 只是 memcpy —— 贵的是"构造"，不是"拷贝"。
-            let (markers, emissive_markers, decal_markers) = Self::build_world_markers(
-                &self.game,
-                &mut self.obstacle_markers_cache,
-                &mut self.obstacle_markers_gen,
-                &self.particles,
-                self.camera.position(),
-            );
-            renderer.set_world_markers(&markers);
-            renderer.append_markers(&decal_markers);
+            let custom_project = self.game.custom_project_active;
+            let markers = if custom_project {
+                renderer.set_world_markers(&[]);
+                renderer.set_emissive_markers(&[]);
+                Vec::new()
+            } else {
+                // 🔴 **静态障碍 marker 走缓存**（按 `map_generation()` 失效）：
+                // 逐件 `.filter(shape != None)` + `for_obstacle()` 构造矩阵实测 ~600µs，
+                // 而城市场景障碍只在 `apply_level()` 时换一批。
+                // 下面那次 `clone()` 只是 memcpy —— 贵的是"构造"，不是"拷贝"。
+                let (markers, emissive_markers, decal_markers) = Self::build_world_markers(
+                    &self.game,
+                    &mut self.obstacle_markers_cache,
+                    &mut self.obstacle_markers_gen,
+                    &self.particles,
+                    self.camera.position(),
+                );
+                renderer.set_world_markers(&markers);
+                renderer.append_markers(&decal_markers);
+                renderer.set_emissive_markers(&emissive_markers);
+                markers
+            };
             // 引擎化 P1b：**场景实体走 SceneView 快照进渲染**（渲染器不认识 Scene）。
             // `RV3D_NO_SCENE_DRAW=1` 关掉这条路径，用于 A/B：播放态下场景里没有可见实体，
             // 关与不开必须**逐像素一致**（png_diff = 0），否则说明这条路径污染了原画面。
@@ -1060,7 +1088,6 @@ crate::engine::ray_tracer::PtParams {
                 let view = engine::scene_view::SceneView::extract(self.game.scene());
                 renderer.append_scene_view(&view);
             }
-            renderer.set_emissive_markers(&emissive_markers);
             let t_mark = prep_start.elapsed().as_micros();
             // ---- GLB 道具几何上传 ----
             // 套件懒加载一次（重载地图不必重新解析 24 个 GLB）；几何只在**地图代号变化**
@@ -1095,22 +1122,28 @@ crate::engine::ray_tracer::PtParams {
             let editor_changed = editor_sig != self.editor_prop_sig;
             self.editor_prop_frames = self.editor_prop_frames.wrapping_add(1);
             let throttle_ok = self.editor_prop_frames % Self::EDITOR_PROP_REBUILD_EVERY == 0;
-            if map_gen != self.prop_map_gen || (editor_changed && throttle_ok) {
+            if map_gen != self.prop_map_gen
+                || custom_project != self.prop_custom_project
+                || (editor_changed && throttle_ok)
+            {
                 self.prop_map_gen = map_gen;
+                self.prop_custom_project = custom_project;
                 self.editor_prop_sig = editor_sig;
                 if let Some(set) = self.prop_set.as_ref() {
                     if !set.is_empty() {
-                        // 整城 chunk 走**独立集合**（2026-11-04）：不再并进道具套件。
-                        // 理由见 `props::ChunkSet`：8 块一起走同一条合并路径会产出错位三角形。
-                        // 与上方 marker 侧同一判据：chunk 是**显式 opt-in**（2026-11-21）。
-                        // 否则 marker 照画、chunk 也画 ⇒ 两套几何共面重复。
-                        if Self::city_chunks_enabled() {
+                        if custom_project {
+                            renderer.set_city_chunks(&engine::props::ChunkSet { meshes: Vec::new() });
+                        } else if Self::city_chunks_enabled() {
                             match engine::props::ChunkSet::load_dir("assets/city_chunks") {
                                 Some(cs) => renderer.set_city_chunks(&cs),
                                 None => log::info!("chunk: assets/city_chunks 为空或不可读"),
                             }
                         }
-                        let mut placements = self.game.prop_placements().to_vec();
+                        let mut placements = if custom_project {
+                            Vec::new()
+                        } else {
+                            self.game.prop_placements().to_vec()
+                        };
                         placements.extend(Self::editor_prop_placements(set, self.game.scene()));
                         renderer.set_props(set, &placements);
                         t_props = prep_start.elapsed().as_micros() as u64;
@@ -1176,24 +1209,33 @@ crate::engine::ray_tracer::PtParams {
                     }
                 }
             }
-            let npc_visuals = Self::build_npc_visuals(
-                &mut self.game,
-                &mut self.last_npc_snapshot,
-                &mut self.corpses,
-                self.anim_clock,
-            );
-            renderer.set_npc_visuals(&npc_visuals);
-            let poses = match Self::load_soldier_asset()
-                .as_ref()
-                .and_then(|a| a.skin_data.as_ref())
-            {
-                Some(skin) => {
-                    let base = skin.skin.matrices();
-                    vec![base; npc_visuals.len()]
-                }
-                None => Vec::new(),
-            };
-            renderer.set_soldier_joint_poses(poses);
+            if custom_project {
+                renderer.set_npc_visuals(&[]);
+                renderer.set_soldier_joint_poses(Vec::new());
+            } else {
+                let npc_visuals = Self::build_npc_visuals(
+                    &mut self.game,
+                    &mut self.last_npc_snapshot,
+                    &mut self.corpses,
+                    self.anim_clock,
+                );
+                renderer.set_npc_visuals(&npc_visuals);
+                let poses = match Self::load_soldier_asset()
+                    .as_ref()
+                    .and_then(|a| a.skin_data.as_ref())
+                {
+                    Some(skin) => {
+                        let t = crate::syscfg::parse::<f32>("RV3D_SKIN_POSE_T").unwrap_or_else(|| {
+                            let dur = skin.anim_duration();
+                            if dur > 1e-6 { self.anim_clock.rem_euclid(dur) } else { 0.0 }
+                        });
+                        let mats = skin.pose_matrices_at(t);
+                        vec![mats; npc_visuals.len()]
+                    }
+                    None => Vec::new(),
+                };
+                renderer.set_soldier_joint_poses(poses);
+            }
             let t_npc = prep_start.elapsed().as_micros();
             // RV3D_CULL_DIAG=1：每秒报一次「NPC 遮挡剔除」的实测成本 —— 先量再改的尺子。
             // 判据 = `cull-diag: <us>/s calls=<N> npcs=<M> bodies=<B>`（关着时零成本）。
@@ -1211,65 +1253,69 @@ crate::engine::ray_tracer::PtParams {
                 );
                 self.last_cull_diag = std::time::Instant::now();
             }
-            // NPC 枪口焰/弹壳：攻击态 NPC 限流生成（每帧最多 4 个，按 id 相位轮转避免全爆发）
-            //
-            // 🔴 判据顺序是有意的（2026-09-26）：**先筛状态、再查可见性**。旧顺序反过来 ——
-            // 于是为了挑出最多 4 个开火者，每帧对**全部 255 个** NPC 都做了一次遮挡测试
-            // （就算它根本没在开火）。现在开火态先出局，遮挡测试只落在少数开火者身上，
-            // 而且用的是上面那份**同一份**缓存（`vis`），不再有第二次全量扫描。
-            // `vis` 原本由上面那段（现已抽成 `build_npc_visuals`）计算；这里只是**再读一次**
-            // 同样的可见性标志（纯读，无副作用）—— 抽取不改变语义。
-            let vis = self.game.npc_visibility_flags();
-            let mut firing_npcs: Vec<[f32; 3]> = self
-                .game
-                .npcs
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| n.state_machine.state() == crate::engine::ai::NpcState::Attack)
-                .filter(|(i, _)| vis.get(*i).copied().unwrap_or(true))
-                .map(|(_, n)| n)
-                .filter(|n| (n.id as f32 + self.anim_clock * 6.0) % 4.0 < 1.0)
-                .take(4)
-                .map(|n| {
-                    // 枪口世界位置：facing 为绕 Y 旋转角（0 = +Z），枪口在身前 0.85m、高 1.3m
-                    let (s, c) = n.facing.sin_cos();
-                    [
-                        n.position[0] + s * 0.85,
-                        1.3,
-                        n.position[2] + c * 0.85,
-                    ]
-                })
-                .collect();
-            // 网络远端实体开火 → 同链路枪口焰（你看到对面玩家开枪的火光）
-            if let Some(client) = self.game.net_client.as_ref() {
-                for (id, e) in client.entities().iter() {
-                    if e.firing && e.hp > 0.0 {
-                        let st = client
-                            .entity_state_at(*id, client.now())
-                            .unwrap_or(e.state.curr);
-                        let (s, c) = st.rot.sin_cos();
-                        firing_npcs.push([
-                            st.pos[0] + s * 0.85,
-                            st.pos[1] + 0.15,
-                            st.pos[2] + c * 0.85,
-                        ]);
+            if custom_project {
+                renderer.set_dead_bodies(&[]);
+            } else {
+                // NPC 枪口焰/弹壳：攻击态 NPC 限流生成（每帧最多 4 个，按 id 相位轮转避免全爆发）
+                //
+                // 🔴 判据顺序是有意的（2026-09-26）：**先筛状态、再查可见性**。旧顺序反过来 ——
+                // 于是为了挑出最多 4 个开火者，每帧对**全部 255 个** NPC 都做了一次遮挡测试
+                // （就算它根本没在开火）。现在开火态先出局，遮挡测试只落在少数开火者身上，
+                // 而且用的是上面那份**同一份**缓存（`vis`），不再有第二次全量扫描。
+                // `vis` 原本由上面那段（现已抽成 `build_npc_visuals`）计算；这里只是**再读一次**
+                // 同样的可见性标志（纯读，无副作用）—— 抽取不改变语义。
+                let vis = self.game.npc_visibility_flags();
+                let mut firing_npcs: Vec<[f32; 3]> = self
+                    .game
+                    .npcs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| n.state_machine.state() == crate::engine::ai::NpcState::Attack)
+                    .filter(|(i, _)| vis.get(*i).copied().unwrap_or(true))
+                    .map(|(_, n)| n)
+                    .filter(|n| (n.id as f32 + self.anim_clock * 6.0) % 4.0 < 1.0)
+                    .take(4)
+                    .map(|n| {
+                        // 枪口世界位置：facing 为绕 Y 旋转角（0 = +Z），枪口在身前 0.85m、高 1.3m
+                        let (s, c) = n.facing.sin_cos();
+                        [
+                            n.position[0] + s * 0.85,
+                            1.3,
+                            n.position[2] + c * 0.85,
+                        ]
+                    })
+                    .collect();
+                // 网络远端实体开火 → 同链路枪口焰（你看到对面玩家开枪的火光）
+                if let Some(client) = self.game.net_client.as_ref() {
+                    for (id, e) in client.entities().iter() {
+                        if e.firing && e.hp > 0.0 {
+                            let st = client
+                                .entity_state_at(*id, client.now())
+                                .unwrap_or(e.state.curr);
+                            let (s, c) = st.rot.sin_cos();
+                            firing_npcs.push([
+                                st.pos[0] + s * 0.85,
+                                st.pos[1] + 0.15,
+                                st.pos[2] + c * 0.85,
+                            ]);
+                        }
                     }
                 }
+                for muzzle in firing_npcs {
+                    self.particles.push(Particle {
+                        pos: muzzle,
+                        vel: [0.0, 0.0, 0.0],
+                        age: 0.0,
+                        life: 0.07,
+                        size: 0.14,
+                        tint: [1.0, 0.7, 0.2, 1.0],
+                        kind: 0,
+                    });
+                }
+                // 尸体渲染（躺倒姿态，7 段/具；与活体共用 NPC 槽位区）
+                let dead_visuals = Self::build_dead_visuals(&self.corpses);
+                renderer.set_dead_bodies(&dead_visuals);
             }
-            for muzzle in firing_npcs {
-                self.particles.push(Particle {
-                    pos: muzzle,
-                    vel: [0.0, 0.0, 0.0],
-                    age: 0.0,
-                    life: 0.07,
-                    size: 0.14,
-                    tint: [1.0, 0.7, 0.2, 1.0],
-                    kind: 0,
-                });
-            }
-            // 尸体渲染（躺倒姿态，7 段/具；与活体共用 NPC 槽位区）
-            let dead_visuals = Self::build_dead_visuals(&self.corpses);
-            renderer.set_dead_bodies(&dead_visuals);
             let t_dead = prep_start.elapsed().as_micros();
 
             // 第一人称枪模高模网格（已在 render() 入口生成，此处上传）
@@ -1590,13 +1636,32 @@ mod editor_prop_tests {
             "同样的输入必须得到同样的签名"
         );
 
-        // 移动它 ⇒ 变
+            // 移动绑了网格的实体 ⇒ 变
         sc.set_local(plain, Transform::from_translation(Vec3::new(6.0, 0.0, 0.0)))
             .unwrap();
+        let moved = GameApp::editor_prop_signature(&sc);
         assert_ne!(
-            GameApp::editor_prop_signature(&sc),
+            moved,
             with_mesh,
             "移动绑了网格的实体必须改变签名"
         );
+        // 改朝向与 tint ⇒ 变
+        sc.set_local(
+            plain,
+            Transform {
+                translation: Vec3::new(6.0, 0.0, 0.0),
+                rotation: glam::Quat::from_rotation_y(0.75),
+                scale: Vec3::ONE,
+            },
+        )
+        .unwrap();
+        let rotated = GameApp::editor_prop_signature(&sc);
+        assert_ne!(rotated, moved, "改朝向必须改变签名");
+        sc.set_tint(plain, [0.9, 0.25, 0.1]).unwrap();
+        assert_ne!(GameApp::editor_prop_signature(&sc), rotated, "改 tint 必须改变签名");
+
+        let set = fake_set();
+        let pls = GameApp::editor_prop_placements(&set, &sc);
+        assert_eq!(pls[0].tint, Some([0.9, 0.25, 0.1]));
     }
 }

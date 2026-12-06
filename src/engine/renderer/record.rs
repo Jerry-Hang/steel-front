@@ -922,15 +922,30 @@ impl Renderer {
                     && self.soldier_index_count > 0
                     && self.soldier_vertex_buffer != vk::Buffer::null()
                 {
+                    let use_skin = self.gpu_skin_enabled
+                        && self.soldier_has_skin
+                        && self.soldier_skin_pipeline != vk::Pipeline::null()
+                        && self.soldier_skin_buffer != vk::Buffer::null();
                     self.device.cmd_bind_pipeline(
                         command_buffer,
                         vk::PipelineBindPoint::GRAPHICS,
-                        self.pipeline,
+                        if use_skin {
+                            self.soldier_skin_pipeline
+                        } else {
+                            self.pipeline
+                        },
                     );
-                    let svb = [self.soldier_vertex_buffer];
-                    let soff = [0u64];
-                    self.device
-                        .cmd_bind_vertex_buffers(command_buffer, 0, &svb, &soff);
+                    if use_skin {
+                        let svb = [self.soldier_vertex_buffer, self.soldier_skin_buffer];
+                        let soff = [0u64, 0u64];
+                        self.device
+                            .cmd_bind_vertex_buffers(command_buffer, 0, &svb, &soff);
+                    } else {
+                        let svb = [self.soldier_vertex_buffer];
+                        let soff = [0u64];
+                        self.device
+                            .cmd_bind_vertex_buffers(command_buffer, 0, &svb, &soff);
+                    }
                     self.device.cmd_bind_index_buffer(
                         command_buffer,
                         self.soldier_index_buffer,

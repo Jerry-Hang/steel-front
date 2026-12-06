@@ -224,6 +224,104 @@ fn vs_main(
 }
 "#;
 
+/// 士兵骨骼顶点着色器（只给士兵 GLB 专用管线用；不改 `VERTEX_SHADER_WGSL` / `assets/*.spv`）。
+const SKIN_VERTEX_SHADER_WGSL: &str = r#"
+struct ViewProj {
+    view: mat4x4<f32>,
+    proj: mat4x4<f32>,
+    lod_params: vec4<f32>,
+    _mesh_reserved_a: vec4<f32>,
+    _mesh_reserved_b: vec4<f32>,
+    _mesh_reserved_c: vec4<f32>,
+    _mesh_reserved_d: vec4<f32>,
+    _mesh_reserved_e: vec4<f32>,
+    _mesh_reserved_f: vec4<f32>,
+    _mesh_reserved_g: vec4<f32>,
+    prev_view_proj: mat4x4<f32>,
+    debug_params: vec4<f32>,
+}
+@group(0) @binding(0) var<uniform> camera: ViewProj;
+
+struct Instance {
+    model: mat4x4<f32>,
+    tint: vec4<f32>,
+}
+@group(0) @binding(2) var<storage, read> instances: array<Instance>;
+@group(0) @binding(14) var<storage, read> joint_mats: array<mat4x4<f32>>;
+
+const SOLDIER_SKIN_BASE: u32 = 83011u;
+const MAX_SOLDIER_JOINTS: u32 = 64u;
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) fade: f32,
+    @location(3) world_pos: vec3<f32>,
+    @location(4) view_dir: vec3<f32>,
+    @location(5) flat_flag: f32,
+    @location(6) mv: vec2<f32>,
+    @location(7) @interpolate(flat) mv_debug: f32,
+    @location(8) normal: vec3<f32>,
+}
+
+@vertex
+fn vs_main(
+    @location(0) position: vec3<f32>,
+    @location(1) color: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) normal: vec3<f32>,
+    @location(4) joints: vec4<u32>,
+    @location(5) weights: vec4<f32>,
+    @builtin(instance_index) instance_index: u32,
+) -> VertexOutput {
+    var output: VertexOutput;
+    let inst = instances[instance_index];
+    let slot = select(0u, instance_index - SOLDIER_SKIN_BASE, instance_index >= SOLDIER_SKIN_BASE);
+    let base = slot * MAX_SOLDIER_JOINTS;
+    let wsum = weights.x + weights.y + weights.z + weights.w;
+    var skinned_pos = position;
+    var skinned_nrm = normal;
+    if (wsum > 0.000001) {
+        let m0 = joint_mats[base + min(joints.x, MAX_SOLDIER_JOINTS - 1u)];
+        let m1 = joint_mats[base + min(joints.y, MAX_SOLDIER_JOINTS - 1u)];
+        let m2 = joint_mats[base + min(joints.z, MAX_SOLDIER_JOINTS - 1u)];
+        let m3 = joint_mats[base + min(joints.w, MAX_SOLDIER_JOINTS - 1u)];
+        let p4 = vec4<f32>(position, 1.0);
+        let n4 = vec4<f32>(normal, 0.0);
+        let sp = (m0 * p4) * weights.x
+               + (m1 * p4) * weights.y
+               + (m2 * p4) * weights.z
+               + (m3 * p4) * weights.w;
+        let sn = (m0 * n4).xyz * weights.x
+               + (m1 * n4).xyz * weights.y
+               + (m2 * n4).xyz * weights.z
+               + (m3 * n4).xyz * weights.w;
+        skinned_pos = sp.xyz;
+        skinned_nrm = select(vec3<f32>(0.0), normalize(sn), length(sn) > 1e-6);
+    }
+    let world_pos = inst.model * vec4<f32>(skinned_pos, 1.0);
+    output.position = camera.proj * camera.view * world_pos;
+    output.world_pos = world_pos.xyz;
+    let cur_clip = camera.proj * camera.view * world_pos;
+    let prev_clip = camera.prev_view_proj * world_pos;
+    let cur_ndc = cur_clip.xy / cur_clip.w;
+    let prev_ndc = prev_clip.xy / prev_clip.w;
+    output.mv = (cur_ndc - prev_ndc) * vec2<f32>(0.5, -0.5);
+    output.mv_debug = camera.debug_params.x;
+    let t = camera.view[3].xyz;
+    let cam_pos = -(camera.view[0].xyz * t.x + camera.view[1].xyz * t.y + camera.view[2].xyz * t.z);
+    output.view_dir = cam_pos - world_pos.xyz;
+    let nrm_w = (inst.model * vec4<f32>(skinned_nrm, 0.0)).xyz;
+    output.normal = select(vec3<f32>(0.0), normalize(nrm_w), length(nrm_w) > 1e-6);
+    output.color = color * inst.tint.rgb;
+    output.uv = uv;
+    output.flat_flag = 1.25;
+    output.fade = 1.0;
+    return output;
+}
+"#;
+
 /// 片元着色器 - 接收颜色并输出
 const FRAGMENT_SHADER_WGSL: &str = r#"
 // 🔴 这份 `VertexOutput` 是**顶点着色器那份的副本**（两个 WGSL 字符串是分别编译的模块，
@@ -2834,6 +2932,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
     let vs_spirv = compile_wgsl(VERTEX_SHADER_WGSL);
+    let skin_vs_spirv = compile_wgsl(SKIN_VERTEX_SHADER_WGSL);
     let aces_inject = |src: String| -> String {
         src.replace("{ACES_A}", &format!("{ACES_A:.6}"))
             .replace("{ACES_B}", &format!("{ACES_B:.6}"))
@@ -2880,6 +2979,9 @@ fn main() {
     output.push_str("/// 顶点着色器 SPIR-V 字节码\n");
     output.push_str("#[allow(dead_code)]\n");
     output.push_str(&format!("pub const VS_SPIRV: &[u32] = &{:?};\n\n", vs_spirv));
+    output.push_str("/// 士兵骨骼顶点着色器 SPIR-V 字节码\n");
+    output.push_str("#[allow(dead_code)]\n");
+    output.push_str(&format!("pub const SKIN_VS_SPIRV: &[u32] = &{:?};\n\n", skin_vs_spirv));
     output.push_str("/// 片元着色器 SPIR-V 字节码\n");
     output.push_str("#[allow(dead_code)]\n");
     output.push_str(&format!("pub const FS_SPIRV: &[u32] = &{:?};\n", fs_spirv));

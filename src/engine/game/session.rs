@@ -260,6 +260,7 @@ impl Game {
             // S9：net_look 已删。
             last_net_log: 0.0,
             game_state: GameState::StartMenu,
+            custom_project_active: false,
             wave: 1,
             wave_timer: 0.0,
             score: 0,
@@ -699,8 +700,8 @@ impl Game {
         ));
         // 句柄恒有效；真失效了说明有人误删了玩家实体 —— 这里重建而不是静默吞掉。
         if self.scene.set_local(self.player_entity, t).is_err() {
-            self.player_entity =
-                self.scene.spawn(None, t);
+            self.player_entity = self.scene.spawn(None, t);
+            self.scene.set_visible(self.player_entity, false).ok();
         }
     }
 
@@ -711,7 +712,7 @@ impl Game {
     ///
     /// 死掉的 NPC 要把实体一起收掉，否则场景会越跑越大。
     pub(crate) fn sync_npcs_to_scene(&mut self) {
-        let root = self.world_root;
+        let root = self.scene.is_alive(self.world_root).then_some(self.world_root);
         let mut live: Vec<(usize, [f32; 3])> = Vec::with_capacity(self.npcs.len());
         for n in &self.npcs {
             live.push((n.id, n.position));
@@ -723,7 +724,7 @@ impl Game {
             match self.npc_entities.get(id).copied() {
                 Some(e) if self.scene.set_local(e, t).is_ok() => {}
                 _ => {
-                    let e = self.scene.spawn(Some(root), t);
+                    let e = self.scene.spawn(root, t);
                     // 渲染仍走 NPC 自己的路径 ⇒ 场景层这条不许画（否则会多出一堆盒子）
                     self.scene.set_visible(e, false).ok();
                     self.scene.set_readonly(e, true).ok();
@@ -776,18 +777,13 @@ impl Game {
         self.frame_no = self.frame_no.wrapping_add(1);
         self.last_dt = dt;
         self.time += dt;
-        // 场景层镜像（引擎化 P0）：每帧把玩家位置写进 `Scene`。
-        self.sync_player_to_scene();
-        // 🔴 **NPC 只读镜像（P6b）**：让 `Scene` 里也有游戏世界。
-        //
-        // 之前 `Scene` 里只有世界根与玩家两条 —— 于是"编辑态场景不变"这条自证
-        // **在播放态也不变**，因为根本没有东西会动（前一轮的正对照照出来的）。
-        // 现在 NPC 每帧以只读方式镜像进来（`visible = false`：渲染仍走 NPC 自己的路径，
-        // 这里只是让场景层"知道"它们存在）。**这条路径不改一个像素** —— 有 A/B 判据。
-        // `RV3D_NO_NPC_MIRROR=1` 是**逐像素 A/B 的对照臂**：关掉镜像后画面必须一模一样
-        // （NPC 实体是不可见的，渲染仍走原路径）。
-        if !crate::syscfg::flag("RV3D_NO_NPC_MIRROR") {
-            self.sync_npcs_to_scene();
+        // 场景层镜像（引擎化 P0）：自定义工程接管时不往场景里硬塞玩家/NPC 镜像。
+        if !self.custom_project_active {
+            self.sync_player_to_scene();
+            // `RV3D_NO_NPC_MIRROR=1` 是逐像素 A/B 的对照臂：关掉镜像后画面必须一模一样
+            if !crate::syscfg::flag("RV3D_NO_NPC_MIRROR") {
+                self.sync_npcs_to_scene();
+            }
         }
         // 手电电量：夜间开灯才耗电（白天灯不亮也不耗），关灯缓慢回充。
         {

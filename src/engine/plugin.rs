@@ -76,6 +76,8 @@ pub struct PluginCtx<'a> {
     /// **当前选中实体**（编辑器选中的那个；AI 接口也能改它）。
     /// `None` = 没选中 —— 跟"对选中项操作"有关的命令必须报错而不是猜一个。
     pub selection: Option<crate::engine::scene::EntityId>,
+    /// `project.load` 成功加载工程后置位，通知 `App` 切换到自定义工程接管态。
+    pub project_loaded: bool,
 }
 
 impl<'a> PluginCtx<'a> {
@@ -101,6 +103,7 @@ impl<'a> PluginCtx<'a> {
             gizmo_mode: crate::engine::gizmo::Mode::Translate,
             view: None,
             selection: None,
+            project_loaded: false,
         }
     }
 
@@ -948,6 +951,9 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 )),
             );
             ctx.scene.set_mesh(id, Some(path.clone())).ok();
+            ctx.scene
+                .set_tint(id, crate::engine::scene::DEFAULT_PROP_TINT)
+                .ok();
             ctx.selection = Some(id);
             Ok(format!(
                 "instantiated #{} mesh={path} verts={} half=({:.3},{:.3},{:.3})",
@@ -1321,6 +1327,84 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         },
     );
     reg.add_command(
+        "scene.set_transform",
+        "设置指定实体位置与朝向：scene.set_transform <id> <x> <y> <z> [yaw]",
+        |ctx, args| {
+            if args.len() < 4 {
+                return Err("参数不足：需要 id x y z [yaw]".to_string());
+            }
+            let raw_id = args[0].trim().trim_start_matches('#');
+            let idx: usize = raw_id
+                .parse()
+                .map_err(|_| format!("实体 id 不是整数：{}", args[0]))?;
+            let id = ctx
+                .scene
+                .entity_at_index(idx)
+                .ok_or_else(|| format!("实体 #{idx} 不存在或已失效"))?;
+            reject_readonly(ctx.scene, id)?;
+            let mut xyz = [0.0f32; 3];
+            for i in 0..3 {
+                let v: f32 = args[i + 1]
+                    .parse()
+                    .map_err(|_| format!("第 {} 个参数不是数字：{}", i + 1, args[i + 1]))?;
+                if !v.is_finite() {
+                    return Err(format!("坐标分量必须有限：{}", args[i + 1]));
+                }
+                xyz[i] = v;
+            }
+            let local = ctx
+                .scene
+                .local(id)
+                .map_err(|_| "实体句柄失效".to_string())?;
+            let rotation = if let Some(yaw_s) = args.get(4) {
+                let yaw: f32 = yaw_s
+                    .parse()
+                    .map_err(|_| format!("yaw 不是数字：{yaw_s}"))?;
+                if !yaw.is_finite() {
+                    return Err(format!("yaw 必须有限：{yaw_s}"));
+                }
+                glam::Quat::from_rotation_y(yaw)
+            } else {
+                local.rotation
+            };
+            ctx.scene
+                .set_local(
+                    id,
+                    crate::engine::scene::Transform {
+                        translation: glam::Vec3::new(xyz[0], xyz[1], xyz[2]),
+                        rotation,
+                        scale: local.scale,
+                    },
+                )
+                .map_err(|_| "写回变换失败".to_string())?;
+            let (yaw_now, _, _) = rotation.to_euler(glam::EulerRot::YXZ);
+            Ok(format!(
+                "transform #{idx} pos=({:.3},{:.3},{:.3}) yaw={yaw_now:.3}",
+                xyz[0], xyz[1], xyz[2]
+            ))
+        },
+    );
+    reg.add_command(
+        "scene.set_sun",
+        "设置场景全局太阳角（度）：scene.set_sun <azim> <elev>",
+        |ctx, args| {
+            if args.len() < 2 {
+                return Err("参数不足：需要 azim elev".to_string());
+            }
+            let azim: f32 = args[0]
+                .parse()
+                .map_err(|_| format!("方位角不是数字：{}", args[0]))?;
+            let elev: f32 = args[1]
+                .parse()
+                .map_err(|_| format!("高度角不是数字：{}", args[1]))?;
+            if !azim.is_finite() || !elev.is_finite() {
+                return Err("太阳角度必须是有限数".to_string());
+            }
+            ctx.scene.set_sun(Some((azim, elev)));
+            Ok(format!("sun = azim:{azim:.2} elev:{elev:.2}"))
+        },
+    );
+    reg.add_command(
         "project.save",
         "保存工程文件（含版本与场景）：project.save <路径>",
         |ctx, args| {
@@ -1340,9 +1424,17 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         "加载工程文件并替换当前场景：project.load <路径>",
         |ctx, args| {
             let path = args.first().ok_or_else(|| "缺路径".to_string())?;
-            let n = crate::engine::scene_io::load_project_file(ctx.scene, path)?;
+            let rep = crate::engine::scene_io::load_project_validated(ctx.scene, path)?;
             ctx.selection = None;
-            Ok(format!("project_loaded entities={n} path={path}"))
+            ctx.project_loaded = true;
+            if rep.rejected_assets > 0 {
+                Ok(format!(
+                    "project_loaded entities={} rejected_assets={} path={path}",
+                    rep.loaded, rep.rejected_assets
+                ))
+            } else {
+                Ok(format!("project_loaded entities={} path={path}", rep.loaded))
+            }
         },
     );
     reg.add_command(
@@ -2032,5 +2124,72 @@ mod tests {
         assert_eq!(crate::engine::scene_io::dump_lines(&scene), saved_lines);
         assert_eq!(scene_dump_hash(&scene), saved_hash);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 🔴 任务 1 变换与太阳撤销：改 `scene.set_transform` 与 `scene.set_sun` 均进入撤销栈，
+    /// 撤销后回到初值，且实体重建使 `EntityId` generation 递增。
+    ///
+    /// 反向验证：在 `scene.undo` 里把 `crate::engine::scene_io::apply_to(ctx.scene, &prev)` 改成 `let n = ctx.scene.len();`（空操作） ⇒ 撤销后位置不变，断言红。
+    #[test]
+    fn transform_and_sun_edit_undo_restores_initial_values_and_increments_generation() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let orig_id = ctx.selection.unwrap();
+        let orig_idx = ctx.scene.index_of(orig_id);
+        let orig_gen = ctx.scene.generation_of(orig_id);
+        let orig_local = ctx.scene.local(orig_id).unwrap();
+
+        let idx_s = orig_idx.to_string();
+        reg.run_command(
+            "scene.set_transform",
+            &[&idx_s, "12.5", "2.0", "-7.25", "1.125"],
+            &mut ctx,
+        )
+        .unwrap();
+        let edited = ctx.scene.local(orig_id).unwrap();
+        assert!((edited.translation - glam::Vec3::new(12.5, 2.0, -7.25)).length() < 1e-6);
+        let (yaw_after, _, _) = edited.rotation.to_euler(glam::EulerRot::YXZ);
+        assert!((yaw_after - 1.125).abs() < 1e-5);
+
+        let before_sun_hash = scene_dump_hash(ctx.scene);
+        reg.run_command("scene.set_sun", &["45.0", "12.0"], &mut ctx)
+            .unwrap();
+        assert_eq!(ctx.scene.sun(), Some((45.0, 12.0)));
+        assert_ne!(
+            scene_dump_hash(ctx.scene),
+            before_sun_hash,
+            "设置太阳角必须让 dump_lines 哈希变化"
+        );
+
+        // 先撤一步：太阳角回到 None，变换仍在编辑后状态
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.sun(), None, "撤销后太阳角必须回到初值 None");
+
+        // 再撤一步：实体位置与朝向回到初值，且旧句柄失效 / 新 generation 递增
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert!(
+            ctx.scene.local(orig_id).is_err(),
+            "撤销重建后旧 EntityId 必须失效"
+        );
+        let (restored_id, restored_local) = ctx
+            .scene
+            .iter_alive()
+            .find(|(id, _)| ctx.scene.index_of(*id) == orig_idx)
+            .expect("原实体应已恢复");
+        let new_gen = ctx.scene.generation_of(restored_id);
+        assert!(new_gen > orig_gen, "generation 必须递增：{orig_gen} -> {new_gen}");
+        assert_eq!(
+            restored_local.translation, orig_local.translation,
+            "撤销后位置必须回到初值"
+        );
+        assert_eq!(
+            restored_local.rotation, orig_local.rotation,
+            "撤销后旋转必须回到初值"
+        );
     }
 }

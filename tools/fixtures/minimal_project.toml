@@ -1,0 +1,39 @@
+version = 1
+# steel-front 最小自定义工程固件（4 件真实 GLB 资产，验证非程序化城市接管渲染）
+sun = [55, 22]
+
+[[entity]]
+id = 0
+parent = -1
+t = [-8.5, 0, -6]
+r = [0, 0.38268343, 0, 0.9238795]
+s = [1, 1, 1]
+mesh = "assets/props/building_tall.glb"
+tint = [0.95, 0.88, 0.8]
+
+[[entity]]
+id = 1
+parent = -1
+t = [9.5, 0, -8]
+r = [0, -0.38268343, 0, 0.9238795]
+s = [1, 1, 1]
+mesh = "assets/props/building_block.glb"
+tint = [0.78, 0.86, 0.96]
+
+[[entity]]
+id = 2
+parent = -1
+t = [-2, 0, 2]
+r = [0, 0.25881904, 0, 0.9659258]
+s = [1, 1, 1]
+mesh = "assets/props/car_wreck.glb"
+tint = [0.85, 0.42, 0.3]
+
+[[entity]]
+id = 3
+parent = -1
+t = [2.5, 0, 3.5]
+r = [0, 0.70710677, 0, 0.70710677]
+s = [1.4, 1.4, 1.4]
+mesh = "assets/props/barrel_metal.glb"
+tint = [0.95, 0.32, 0.16]

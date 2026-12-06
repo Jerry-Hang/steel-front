@@ -34,6 +34,11 @@ impl Renderer {
     }
     /// 更新光照 uniform（每帧渲染前调用；默认全零 = 光照关闭）
     pub(crate) fn set_lights(&mut self, lights: &LightUniform) {
+        let prev_dir = self.light_data.directional.direction.truncate();
+        let new_dir = lights.directional.direction.truncate();
+        if prev_dir.length_squared() > 1e-6 && (prev_dir - new_dir).length_squared() > 1e-6 {
+            self.shadow_static_dirty = true;
+        }
         self.light_data = *lights;
         // 动态阴影图是否参与采样（两张图取 max）。放在这里统一置位，免得依赖
         // game.rs 构造 LightUniform 时是否知道"阴影拆了两张"这件事。
@@ -852,8 +857,10 @@ impl Renderer {
             )
         };
         // 静态图单独一条节奏（默认 30 帧一次）：它装的是不动的东西，没必要每帧重画。
-        self.shadow_static_frame =
-            shadow_static_due(self.frame_seq, self.shadow_static_every, self.void_mode, self.shadow_split);
+        // 若太阳角或静态道具刚发生变化（`shadow_static_dirty`），本帧立即重绘。
+        let forced = std::mem::take(&mut self.shadow_static_dirty);
+        self.shadow_static_frame = (forced && self.shadow_split && !self.void_mode)
+            || shadow_static_due(self.frame_seq, self.shadow_static_every, self.void_mode, self.shadow_split);
         // 性能测量（2026-10-09）：RV3D_SHADOW_PASS_OFF=1 跳过阴影图重画，
         // 用来单独量「阴影 map pass」在帧时间里的占比。画面会变成旧影子，仅用于测量。
         if crate::syscfg::flag("RV3D_SHADOW_PASS_OFF") {

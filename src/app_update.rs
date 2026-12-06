@@ -61,10 +61,15 @@ impl GameApp {
             let bakes = std::mem::take(&mut ctx.bake_requests);
             let focus = std::mem::take(&mut ctx.focus_to);
             let wave = std::mem::take(&mut ctx.wave_spawn);
+            let proj_loaded = ctx.project_loaded;
             for line in &ctx.out {
                 log::info!("{line}");
             }
             drop(ctx);
+            if proj_loaded {
+                self.game.custom_project_active = true;
+                self.prop_map_gen = u64::MAX;
+            }
             self.apply_bake_requests(bakes);
             self.apply_focus(focus);
             if let Some(n) = wave {
@@ -113,7 +118,12 @@ impl GameApp {
             let bakes = std::mem::take(&mut ctx.bake_requests);
             pending_focus = std::mem::take(&mut ctx.focus_to);
             pending_wave = std::mem::take(&mut ctx.wave_spawn);
+            let proj_loaded = ctx.project_loaded;
             drop(ctx);
+            if proj_loaded {
+                self.game.custom_project_active = true;
+                self.prop_map_gen = u64::MAX;
+            }
             pending_bakes = bakes;
             // 上报：机读 key=value，字段与 `RV3D_SCENE_DIAG` 的日志**同源同义**。
             let e = self.game.player_entity();
@@ -172,11 +182,15 @@ impl GameApp {
                 }
                 self.selection = ctx.selection;
                 self.gizmo_mode = ctx.gizmo_mode;
-              self.tree_filter = ctx.tree_filter;
-            self.tree_filter = ctx.tree_filter;
+                self.tree_filter = ctx.tree_filter;
                 let bakes = std::mem::take(&mut ctx.bake_requests);
                 let focus = std::mem::take(&mut ctx.focus_to);
+                let proj_loaded = ctx.project_loaded;
                 drop(ctx);
+                if proj_loaded {
+                    self.game.custom_project_active = true;
+                    self.prop_map_gen = u64::MAX;
+                }
                 self.apply_bake_requests(bakes);
                 self.apply_focus(focus);
             }

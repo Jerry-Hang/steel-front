@@ -34,7 +34,7 @@ impl SceneView {
     pub fn extract(scene: &Scene) -> Self {
         let mut items = Vec::new();
         for (id, local) in scene.iter_alive() {
-            if !scene.is_visible(id) {
+            if !scene.is_visible(id) || scene.mesh_of(id).is_some() {
                 continue;
             }
             // 🔴 半尺寸**必须烘进模型矩阵**：marker 模板是单位立方体（半幅 1），
@@ -114,5 +114,18 @@ mod tests {
         });
         assert!(child_item.is_some(), "子实体必须是世界坐标 (11,0,0)：{:?}", v.items);
         let _ = child;
+    }
+
+    /// 绑了外部网格的实体由 GLB 道具管线画真模，不进方块代理列表（避免真模上套一个青色盒子）。
+    #[test]
+    fn scene_view_skips_mesh_bound_entities_for_prop_pipeline() {
+        let mut s = Scene::new();
+        let e = s.spawn(None, Transform::IDENTITY);
+        s.set_mesh(e, Some("assets/props/barrel_metal.glb".to_string()))
+            .unwrap();
+        assert!(
+            SceneView::extract(&s).is_empty(),
+            "带 mesh 的实体走 GLB 管线，不该重复产出方块"
+        );
     }
 }

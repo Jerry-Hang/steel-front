@@ -316,16 +316,16 @@ pub fn parse_glb_animations(bytes: &[u8]) -> Result<Vec<Channel>, String> {
 ///
 /// 为什么按"节点"而不是"关节"组织：动画通道的目标是 node，关节只是 node 的一个子集；
 /// 先算全部节点再挑关节，避免"某个关节的上一层节点没被算"这类静默错误。
-pub fn sample_pose_worlds(
-    json: &crate::llm_cmd::Json,
-    joint_count_hint: usize,
+/// 用预先提取好的上层节点索引与初始局部矩阵表采样动画姿势世界矩阵（热循环零 JSON 解析）。
+pub fn sample_pose_worlds_cached(
+    parents: &[Option<usize>],
+    base_locals: &[glam::Mat4],
     channels: &[Channel],
     t: f32,
 ) -> Vec<glam::Mat4> {
-    let parents = crate::engine::skin::node_parents(json);
-    let n = parents.len().max(joint_count_hint);
+    let n = parents.len().max(base_locals.len());
     let mut locals: Vec<glam::Mat4> = (0..n)
-        .map(|i| crate::engine::skin::node_local(json, i))
+        .map(|i| base_locals.get(i).copied().unwrap_or(glam::Mat4::IDENTITY))
         .collect();
     // 通道覆盖：直接改该节点的局部矩阵（一个节点最多三条通道，各改一个分量）
     for ch in channels {
@@ -345,7 +345,21 @@ pub fn sample_pose_worlds(
         }
         *cur = glam::Mat4::from_scale_rotation_translation(scale, rot, trans);
     }
-    crate::engine::skin::worlds_from_locals(&parents, &locals)
+    crate::engine::skin::worlds_from_locals(parents, &locals)
+}
+
+pub fn sample_pose_worlds(
+    json: &crate::llm_cmd::Json,
+    joint_count_hint: usize,
+    channels: &[Channel],
+    t: f32,
+) -> Vec<glam::Mat4> {
+    let parents = crate::engine::skin::node_parents(json);
+    let n = parents.len().max(joint_count_hint);
+    let locals: Vec<glam::Mat4> = (0..n)
+        .map(|i| crate::engine::skin::node_local(json, i))
+        .collect();
+    sample_pose_worlds_cached(&parents, &locals, channels, t)
 }
 
 /// 用一组世界矩阵算出一件骨骼变换网格的**变形后顶点**（CPU 侧骨骼变换）。

@@ -48,7 +48,12 @@ impl GameApp {
         self.gizmo_mode = ctx.gizmo_mode;
         self.tree_filter = ctx.tree_filter;
         let bakes = std::mem::take(&mut ctx.bake_requests);
+        let proj_loaded = ctx.project_loaded;
         drop(ctx);
+        if proj_loaded {
+            self.game.custom_project_active = true;
+            self.prop_map_gen = u64::MAX;
+        }
         self.apply_bake_requests(bakes);
     }
 
@@ -216,7 +221,19 @@ impl GameApp {
                 // （1 单位 = 1 米、原点在底面中心、`export_yup=True`），本来就是引擎要的尺度与朝向；
                 // 枪模那套"缩放到 0.94m + 居中 + 长轴对齐 +Z"是针对 Sketchfab 抠件的，**不要照抄**。
                 if let Some(soldier) = Self::load_soldier_asset() {
-                    renderer.set_soldier_mesh(&soldier.verts, &soldier.indices);
+                    let skin_attrs = soldier.skin_data.as_ref().map(|sd| sd.skin_attrs());
+                    let fallback_t = crate::syscfg::parse::<f32>("RV3D_SKIN_POSE_T").unwrap_or(0.0);
+                    let verts_to_upload = match (&soldier.skin_data, crate::syscfg::flag("RV3D_NO_GPU_SKIN")) {
+                        (Some(sd), true) if !sd.channels.is_empty() => {
+                            sd.posed_vertices_at(&soldier.verts, &soldier.indices, fallback_t)
+                        }
+                        _ => soldier.verts.clone(),
+                    };
+                    renderer.set_soldier_mesh(
+                        &verts_to_upload,
+                        &soldier.indices,
+                        skin_attrs.as_deref(),
+                    );
                     let tex_desc = soldier
                         .albedo_tex
                         .as_ref()

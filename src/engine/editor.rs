@@ -131,11 +131,15 @@ pub fn panel_quads(
             &mut q,
         );
     }
-    // 底部：检视块（选中实体的坐标 / 层级 / 可见性 / 材质）+ 可点击材质按钮行
+    // 底部：检视块（选中实体的坐标 / 层级 / 可见性 / 材质 / 变换与光照按钮）
     let lines = inspector_lines(scene, selection);
     let can_edit_mat = selection
         .is_some_and(|id| scene.is_alive(id) && !scene.is_readonly(id));
-    let btn_reserve = if can_edit_mat { ROW_H * 1.3 * s } else { 0.0 };
+    let btn_reserve = if can_edit_mat {
+        (ROW_H * 2.0 + 10.0) * s
+    } else {
+        0.0
+    };
     let base_y = h - ROW_H * 1.5 * s - btn_reserve - (lines.len() as f32 - 1.0) * ROW_H * s;
     for (i, line) in lines.iter().enumerate() {
         crate::ui::render_text(
@@ -520,6 +524,7 @@ pub fn inspector_lines(scene: &Scene, selection: Option<EntityId>) -> Vec<String
         return vec!["选中已失效".to_string()];
     };
     let t = local.translation;
+    let (yaw, _, _) = local.rotation.to_euler(glam::EulerRot::YXZ);
     let parent = match scene.parent(id) {
         Ok(Some(p)) => format!("#{}", scene.index_of(p)),
         Ok(None) => "-".to_string(),
@@ -527,6 +532,10 @@ pub fn inspector_lines(scene: &Scene, selection: Option<EntityId>) -> Vec<String
     };
     let tint = scene.tint_of(id).unwrap_or(crate::engine::scene::DEFAULT_TINT);
     let em = scene.emissive_of(id).unwrap_or(0.0);
+    let sun_line = match scene.sun() {
+        Some((azim, elev)) => format!("sun {:.1} {:.1}", azim, elev),
+        None => "sun default".to_string(),
+    };
     vec![
         format!("#{}", scene.index_of(id)),
         format!("pos {:.3} {:.3} {:.3}", t.x, t.y, t.z),
@@ -540,12 +549,17 @@ pub fn inspector_lines(scene: &Scene, selection: Option<EntityId>) -> Vec<String
         // 🔴 只读要**写在面板上**：这类实体拖不动、删不掉，
         // 不标出来用户只会以为编辑器坏了。
         if scene.is_readonly(id) { "只读镜像" } else { "可编辑" }.to_string(),
+        format!("yaw {:.3}", yaw),
+        sun_line,
     ]
 }
 
-/// 检视面板底部的材质交互按钮（绘制与命中判定**共用这一份布局**）。
+/// 检视面板底部的属性交互按钮（绘制与命中判定**共用这一份布局**）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorButton {
+    StepPosX,
+    StepYaw,
+    StepSunAzim,
     CycleTint,
     EmissiveUp,
     EmissiveDown,
@@ -577,7 +591,7 @@ pub fn inspector_buttons_layout(
     screen_w: f32,
     screen_h: f32,
     ui_scale: f32,
-) -> [(InspectorButton, Rect, &'static str); 3] {
+) -> [(InspectorButton, Rect, &'static str); 6] {
     let s = ui_scale;
     let w = PANEL_W * s;
     let x = (screen_w - w).max(0.0);
@@ -586,7 +600,19 @@ pub fn inspector_buttons_layout(
     let bw = ((inner_w - gap * 2.0) / 3.0).max(12.0 * s);
     let bh = ROW_H * s;
     let by = screen_h - bh - PAD * s;
+    let ty = by - bh - gap;
     [
+        (InspectorButton::StepPosX, Rect::new(x + PAD * s, ty, bw, bh), "X+"),
+        (
+            InspectorButton::StepYaw,
+            Rect::new(x + PAD * s + (bw + gap), ty, bw, bh),
+            "YAW+",
+        ),
+        (
+            InspectorButton::StepSunAzim,
+            Rect::new(x + PAD * s + (bw + gap) * 2.0, ty, bw, bh),
+            "SUN+",
+        ),
         (InspectorButton::CycleTint, Rect::new(x + PAD * s, by, bw, bh), "TINT"),
         (
             InspectorButton::EmissiveUp,
@@ -1003,7 +1029,7 @@ mod tests {
             Transform::from_translation(Vec3::new(1.5, -2.0, 3.25)),
         );
         let lines = inspector_lines(&s, Some(e));
-        assert_eq!(lines.len(), 7, "行数固定为 7，面板高度才稳定：{lines:?}");
+        assert_eq!(lines.len(), 9, "行数固定为 9，面板高度才稳定：{lines:?}");
         assert_eq!(lines[0], format!("#{}", s.index_of(e)));
         assert_eq!(lines[1], "pos 1.500 -2.000 3.250");
         assert_eq!(lines[2], format!("parent #{}", s.index_of(root)));
@@ -1011,6 +1037,20 @@ mod tests {
         assert_eq!(lines[4], "tint 0.35 0.85 1.00");
         assert_eq!(lines[5], "emissive 0.00");
         assert_eq!(lines[6], "可编辑", "默认实体应标为可编辑");
+        assert_eq!(lines[7], "yaw 0.000");
+        assert_eq!(lines[8], "sun default");
+        // 改旋转与太阳 ⇒ 文字跟着变
+        s.set_local(
+            e,
+            Transform {
+                rotation: glam::Quat::from_rotation_y(1.0),
+                ..Transform::IDENTITY
+            },
+        )
+        .unwrap();
+        s.set_sun(Some((45.0, 12.5)));
+        assert_eq!(inspector_lines(&s, Some(e))[7], "yaw 1.000");
+        assert_eq!(inspector_lines(&s, Some(e))[8], "sun 45.0 12.5");
         // 改坐标 ⇒ 文字必须跟着变
         s.set_local(e, Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)))
             .unwrap();

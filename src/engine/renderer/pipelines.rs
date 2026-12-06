@@ -814,10 +814,73 @@ impl Renderer {
                 .remove(0)
         };
 
+        // 士兵骨骼专用管线：在 Binding 0 (Vertex 44B) 上追加 Binding 1 (SoldierSkinAttr 24B)，
+        // 着色器使用独立的 SKIN_VS_SPIRV，不改变任何既有管线与 assets/*.spv。
+        let skin_vs_module = match self.create_shader_module(crate::shaders::SKIN_VS_SPIRV) {
+            Ok(m) => m,
+            Err(e) => {
+                unsafe {
+                    self.device.destroy_shader_module(vs_module, None);
+                    self.device.destroy_shader_module(fs_module, None);
+                }
+                return Err(e);
+            }
+        };
+        let skin_vs_stage = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(skin_vs_module)
+            .name(vs_entry);
+        let skin_shader_stages = [skin_vs_stage, fs_stage];
+        let skin_binding = vk::VertexInputBindingDescription::default()
+            .binding(1)
+            .stride(std::mem::size_of::<SoldierSkinAttr>() as u32)
+            .input_rate(vk::VertexInputRate::VERTEX);
+        let skin_bindings = [vertex_binding, skin_binding];
+        let mut skin_attributes = Vec::with_capacity(6);
+        skin_attributes.extend_from_slice(&vertex_attributes);
+        skin_attributes.push(
+            vk::VertexInputAttributeDescription::default()
+                .binding(1)
+                .location(4)
+                .format(vk::Format::R16G16B16A16_UINT)
+                .offset(std::mem::offset_of!(SoldierSkinAttr, joints) as u32),
+        );
+        skin_attributes.push(
+            vk::VertexInputAttributeDescription::default()
+                .binding(1)
+                .location(5)
+                .format(vk::Format::R32G32B32A32_SFLOAT)
+                .offset(std::mem::offset_of!(SoldierSkinAttr, weights) as u32),
+        );
+        let skin_vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
+            .vertex_binding_descriptions(&skin_bindings)
+            .vertex_attribute_descriptions(&skin_attributes);
+        let skin_pipeline_ci = vk::GraphicsPipelineCreateInfo::default()
+            .stages(&skin_shader_stages)
+            .vertex_input_state(&skin_vertex_input)
+            .input_assembly_state(&input_assembly)
+            .viewport_state(&viewport_state)
+            .rasterization_state(&rasterizer)
+            .multisample_state(&multisampling)
+            .depth_stencil_state(&depth_stencil)
+            .dynamic_state(&dynamic_state)
+            .color_blend_state(&color_blend_state)
+            .layout(self.pipeline_layout)
+            .render_pass(self.render_pass)
+            .subpass(0);
+        let skin_res = unsafe {
+            self.device
+                .create_graphics_pipelines(vk::PipelineCache::null(), &[skin_pipeline_ci], None)
+        };
+
         unsafe {
+            self.device.destroy_shader_module(skin_vs_module, None);
             self.device.destroy_shader_module(vs_module, None);
             self.device.destroy_shader_module(fs_module, None);
         }
+        self.soldier_skin_pipeline = skin_res
+            .map_err(|(_, e)| format!("创建士兵骨骼管线失败: {}", e))?
+            .remove(0);
 
         self.create_vertex_buffer()?;
         self.create_index_buffer()?;

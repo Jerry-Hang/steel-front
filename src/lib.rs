@@ -541,6 +541,8 @@ struct GameApp {
     prop_set: Option<engine::props::PropSet>,
     /// 上次上传道具几何时的地图代号；哨兵值保证首帧一定上传一次。
     prop_map_gen: u64,
+    /// 上次上传道具时是否处于自定义工程接管态（变化时立即重建道具几何）。
+    prop_custom_project: bool,
     /// 延迟自动切枪（测试用）：(目标武器号, 触发时刻)
     switch_weapon_at: Option<(usize, f32)>,
 }

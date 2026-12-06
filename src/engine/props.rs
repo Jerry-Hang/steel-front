@@ -473,16 +473,24 @@ pub struct PropPlacement {
     /// `Shape::None` 的隐形盒核（见 `city.rs::building`）。2026-09-08 删掉了与此配套
     /// 却从未接上的 `is_solid_prop()` 及其测试；真要按件分刚体时，接缝在这里。
     pub solid: bool,
+    /// 可选显式颜色调制；`None` 时走程序化变化 `placement_tint`。
+    pub tint: Option<[f32; 3]>,
 }
 
 impl PropPlacement {
     pub fn new(mesh: usize, x: f32, z: f32, yaw: f32, scale: f32, solid: bool) -> Self {
-        PropPlacement { mesh, x, y: 0.0, z, yaw, scale, solid }
+        PropPlacement { mesh, x, y: 0.0, z, yaw, scale, solid, tint: None }
     }
 
     /// 带抬升量的摆放（堆叠、坡地）。
     pub fn at(mesh: usize, x: f32, y: f32, z: f32, yaw: f32, scale: f32, solid: bool) -> Self {
-        PropPlacement { mesh, x, y, z, yaw, scale, solid }
+        PropPlacement { mesh, x, y, z, yaw, scale, solid, tint: None }
+    }
+
+    /// 为该摆放指定材质颜色调制（编辑器实例用）。
+    pub fn with_tint(mut self, rgb: [f32; 3]) -> Self {
+        self.tint = Some(rgb);
+        self
     }
 
     /// 旋转后的精确轴对齐足迹半尺寸。闭式解，非保守放大。
@@ -872,7 +880,7 @@ fn merge_binned_impl(
             let tint = if mesh.name.starts_with("chunk_") {
                 [1.0, 1.0, 1.0]
             } else {
-                placement_tint(&p)
+                p.tint.unwrap_or_else(|| placement_tint(&p))
             };
             for v in vsrc {
                 // 绕 +Y 旋转：(x, z) → (x·cosθ + z·sinθ, -x·sinθ + z·cosθ)
@@ -1064,6 +1072,7 @@ mod tests {
             yaw: 0.0,
             scale: 1.0,
             solid: false,
+            tint: None,
         };
         assert_eq!(placement_tint(&base), placement_tint(&base), "同一摆放必须得到同一色调");
 
@@ -1829,6 +1838,7 @@ mod lod_tests {
                     yaw: 0.3,
                     scale: 1.0,
                     solid: false,
+                    tint: None,
                 }
             })
             .collect();
@@ -1890,5 +1900,25 @@ mod uv_sanitize_tests {
         assert_eq!(set.sanitize_degenerate_uv(), 0);
         assert_eq!(set.meshes[0].verts[0][6], 0.25);
         assert_eq!(set.meshes[0].verts[2][7], 0.60);
+    }
+
+    #[test]
+    fn explicit_prop_tint_overrides_procedural_hash() {
+        let mut mesh = prop("custom", &[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]);
+        for v in &mut mesh.verts {
+            v[8] = 1.0;
+            v[9] = 1.0;
+            v[10] = 1.0;
+        }
+        let set = PropSet {
+            meshes: vec![mesh],
+            lod1: Vec::new(),
+            lod2: Vec::new(),
+        };
+        let p = PropPlacement::new(0, 12.0, -40.0, 0.0, 1.0, false).with_tint([0.5, 0.25, 0.125]);
+        let merged = merge_binned(&set, &[p], 40.0, |_, _| 0.0);
+        assert!((merged.verts[0][8] - 0.5).abs() < 1e-6);
+        assert!((merged.verts[0][9] - 0.25).abs() < 1e-6);
+        assert!((merged.verts[0][10] - 0.125).abs() < 1e-6);
     }
 }

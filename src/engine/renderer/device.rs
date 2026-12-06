@@ -524,6 +524,7 @@ impl Renderer {
             render_pass: vk::RenderPass::null(),
             pipeline_layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
+            soldier_skin_pipeline: vk::Pipeline::null(),
             gun_pipeline: vk::Pipeline::null(),
             rain_pipeline: vk::Pipeline::null(),
             rain_pipeline_layout: vk::PipelineLayout::null(),
@@ -606,6 +607,7 @@ impl Renderer {
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .filter(|v| (1..=1_000_000).contains(v))
                 .unwrap_or(30),
+            shadow_static_dirty: false,
             shadow_static_frame: true, // 首帧必须画（此时静态图里还没有任何内容）
             shadow_frame: true, // 首帧（以及启动时那批 dummy 录制）必须画
             frame_seq: 0,
@@ -779,6 +781,9 @@ impl Renderer {
             gun_buffer_capacity_idx: 0,
             soldier_vertex_buffer: vk::Buffer::null(),
             soldier_vertex_buffer_memory: vk::DeviceMemory::null(),
+            soldier_skin_buffer: vk::Buffer::null(),
+            soldier_skin_buffer_memory: vk::DeviceMemory::null(),
+            soldier_has_skin: false,
             soldier_index_buffer: vk::Buffer::null(),
             soldier_index_buffer_memory: vk::DeviceMemory::null(),
             soldier_vertex_count: 0,

@@ -177,3 +177,13 @@ inspector_material_edit_and_undo_restores_value_and_bumps_generation | src/engin
 project_load_is_fail_closed_and_preserves_scene_on_error | src/engine/scene_io.rs |     let (fresh, _map) = project_from_toml(text)?; |     scene.clear(); let (fresh, _map) = project_from_toml(text)?;
 
 soldier_joint_buffer_leaves_no_stale_pose_across_consecutive_frames | src/engine/renderer/instances.rs |         for j in active..joints_cap { |         for j in active..active {
+
+transform_and_sun_edit_undo_restores_initial_values_and_increments_generation | src/engine/plugin.rs |             let n = crate::engine::scene_io::apply_to(ctx.scene, &prev) |             let n = Ok::<usize, crate::engine::scene_io::SaveError>(ctx.scene.len())
+
+sun_and_transform_roundtrip_bitwise_exact_and_change_dump_hash | src/engine/scene_io.rs |     scene.set_sun(fresh.sun()); |     let _ = fresh.sun();
+
+bad_asset_in_project_reports_explicit_error_and_skips_only_broken_entity | src/engine/scene_io.rs |             report.rejected_assets += 1; |             let _ = reason;
+
+soldier_skin_wgsl_matches_cpu_posed_positions_within_1e5 | src/app_assets.rs |                 w * ib |                 w * glam::Mat4::IDENTITY
+
+soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders | src/engine/renderer/descriptors.rs |         let storage_desc_count = (max_frames * 3) as u32; |         let storage_desc_count = (max_frames * 2) as u32;

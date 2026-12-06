@@ -9,6 +9,8 @@ use crate::GameApp;
 pub(crate) struct SoldierSkinData {
     pub(crate) skin: crate::engine::skin::Skin,
     pub(crate) joint_nodes: Vec<usize>,
+    pub(crate) node_parents: Vec<Option<usize>>,
+    pub(crate) base_locals: Vec<glam::Mat4>,
     pub(crate) channels: Vec<crate::engine::anim::Channel>,
     pub(crate) base_positions: Vec<glam::Vec3>,
     pub(crate) normalized_weights: Vec<[f32; 4]>,
@@ -24,6 +26,84 @@ impl SoldierSkinData {
 
     pub(crate) fn bind_pose_error(&self) -> f32 {
         crate::engine::skin::bind_pose_error(&self.skin, &self.base_positions)
+    }
+
+    pub(crate) fn skin_attrs(&self) -> Vec<crate::engine::renderer::SoldierSkinAttr> {
+        self.skin
+            .joints
+            .iter()
+            .zip(&self.normalized_weights)
+            .map(|(&joints, &weights)| crate::engine::renderer::SoldierSkinAttr { joints, weights })
+            .collect()
+    }
+
+    pub(crate) fn pose_matrices_at(&self, t: f32) -> Vec<glam::Mat4> {
+        if self.channels.is_empty() {
+            return self.skin.matrices();
+        }
+        let worlds = crate::engine::anim::sample_pose_worlds_cached(
+            &self.node_parents,
+            &self.base_locals,
+            &self.channels,
+            t,
+        );
+        self.joint_nodes
+            .iter()
+            .enumerate()
+            .map(|(k, node)| {
+                let w = worlds.get(*node).copied().unwrap_or(glam::Mat4::IDENTITY);
+                let ib = self
+                    .skin
+                    .inverse_bind
+                    .get(k)
+                    .copied()
+                    .unwrap_or(glam::Mat4::IDENTITY);
+                w * ib
+            })
+            .collect()
+    }
+
+    pub(crate) fn posed_vertices_at(
+        &self,
+        base_verts: &[[f32; 11]],
+        _indices: &[u32],
+        t: f32,
+    ) -> Vec<[f32; 11]> {
+        let mut out = base_verts.to_vec();
+        let mats = self.pose_matrices_at(t);
+        for (i, v) in out.iter_mut().enumerate() {
+            let p = self.base_positions[i];
+            let nw = self.normalized_weights[i];
+            let j = self.skin.joints[i];
+            let wsum = nw[0] + nw[1] + nw[2] + nw[3];
+            if wsum > 1e-6 {
+                let q = crate::engine::skin::shader_reference_skin(p, j, nw, &mats);
+                v[0] = q.x;
+                v[1] = q.y;
+                v[2] = q.z;
+                let n = glam::Vec3::new(v[3], v[4], v[5]);
+                let mut sn = glam::Vec3::ZERO;
+                for k in 0..4 {
+                    if nw[k] > 0.0 {
+                        let m = mats.get(j[k] as usize).copied().unwrap_or(glam::Mat4::IDENTITY);
+                        sn += m.transform_vector3(n) * nw[k];
+                    }
+                }
+                let n_out = if sn.length() > 1e-6 {
+                    sn.normalize()
+                } else {
+                    glam::Vec3::ZERO
+                };
+                v[3] = n_out.x;
+                v[4] = n_out.y;
+                v[5] = n_out.z;
+            } else {
+                v[0] = p.x;
+                v[1] = p.y;
+                v[2] = p.z;
+            }
+        }
+        out
     }
 }
 
@@ -67,10 +147,16 @@ pub(crate) fn parse_soldier_glb_bytes(bytes: &[u8]) -> Result<LoadedSoldierAsset
             return Err(format!("绑定姿势误差过大: {bind_err:.6}"));
         }
         let normalized_weights = crate::engine::skin::normalized_weights(&skin);
+        let node_parents = crate::engine::skin::node_parents(&json);
+        let base_locals = (0..node_parents.len())
+            .map(|i| crate::engine::skin::node_local(&json, i))
+            .collect();
         let channels = crate::engine::anim::parse_glb_animations(bytes)?;
         Some(SoldierSkinData {
             skin,
             joint_nodes,
+            node_parents,
+            base_locals,
             channels,
             base_positions,
             normalized_weights,
@@ -108,25 +194,26 @@ impl GameApp {
     }
 
     pub(crate) fn load_soldier_asset_uncached() -> Option<LoadedSoldierAsset> {
-        const PATH: &str = "assets/soldier/soldier.glb";
-        let bytes = match crate::engine::asset_source::global().read(PATH) {
+        let custom = crate::syscfg::cfg("RV3D_SOLDIER_GLB");
+        let path = custom.as_deref().unwrap_or("assets/soldier/soldier.glb");
+        let bytes = match crate::engine::asset_source::global().read(path) {
             Ok(b) => b,
             Err(e) => {
-                log::info!("soldier: 未发现 {PATH}（{e}），NPC 继续用 18 段箱体");
+                log::info!("soldier: 未发现 {path}（{e}），NPC 继续用 18 段箱体");
                 return None;
             }
         };
         match parse_soldier_glb_bytes(&bytes) {
             Ok(asset) => {
                 log::info!(
-                    "soldier: 载入 {PATH}（{} 顶点 / {} 索引，原始尺度与朝向，未归一化）",
+                    "soldier: 载入 {path}（{} 顶点 / {} 索引，原始尺度与朝向，未归一化）",
                     asset.verts.len(),
                     asset.indices.len()
                 );
                 Some(asset)
             }
             Err(e) => {
-                log::warn!("soldier: {PATH} 解析失败（{e}），NPC 继续用 18 段箱体");
+                log::warn!("soldier: {path} 解析失败（{e}），NPC 继续用 18 段箱体");
                 None
             }
         }

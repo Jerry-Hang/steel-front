@@ -588,6 +588,8 @@ pub struct Renderer {
     render_pass: vk::RenderPass,
     pipeline_layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
+    /// 士兵骨骼专用图形管线（绑定 `SKIN_VS_SPIRV` + Binding 1 `SoldierSkinAttr`，其余状态同主管线）。
+    soldier_skin_pipeline: vk::Pipeline,
     /// 第一人称枪模专用管线：与 `pipeline` 完全同源（同 shader 模块、同 layout、同
     /// render pass），**只有 depth 状态不同**——本管线 `depth_test=OFF` 且不写深度。
     ///
@@ -685,6 +687,8 @@ pub struct Renderer {
     /// 世界不动时静态图内容就不变，所以它只需要偶尔重画（安全网：万一静态内容变了 —— 换关、
     /// 道具重传、太阳转动 —— 最多 30 帧后自动修正）。
     shadow_static_every: u64,
+    /// 太阳角或静态道具变动后置位，下一帧强制重绘静态阴影图。
+    shadow_static_dirty: bool,
     /// 本帧要不要重画静态阴影图（由 `render()` 用 `shadow_static_due` 算好，录制里只读）
     shadow_static_frame: bool,
     /// 本帧要不要画阴影（由 `render()` 用 `shadow_due` 算好，`record_command_buffer` 只读）
@@ -965,6 +969,9 @@ pub struct Renderer {
     /// 不存在切枪那种"容量忽大忽小"的场景，而重建会 destroy 在飞 buffer → device lost。
     soldier_vertex_buffer: vk::Buffer,
     soldier_vertex_buffer_memory: vk::DeviceMemory,
+    soldier_skin_buffer: vk::Buffer,
+    soldier_skin_buffer_memory: vk::DeviceMemory,
+    soldier_has_skin: bool,
     soldier_index_buffer: vk::Buffer,
     soldier_index_buffer_memory: vk::DeviceMemory,
     soldier_vertex_count: u32,

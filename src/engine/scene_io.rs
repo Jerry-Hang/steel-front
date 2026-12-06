@@ -63,6 +63,9 @@ impl std::fmt::Display for SaveError {
 pub fn to_toml(scene: &Scene) -> Result<String, SaveError> {
     let mut out = String::from("# steel-front 场景导出（引擎化 P3）\n");
     out.push_str("# [[entity]] id/parent/t/r/s；parent = -1 表示世界根\n");
+    if let Some((azim, elev)) = scene.sun() {
+        out.push_str(&format!("sun = [{azim}, {elev}]\n"));
+    }
     for (id, local) in scene.iter_alive() {
         // 🔴 **镜像实体不写**：它们是每帧由玩法层重写的只读数据，
         // 写进关卡等于"存一次档就凭空多出 255 个 NPC"。
@@ -93,8 +96,13 @@ pub fn to_toml(scene: &Scene) -> Result<String, SaveError> {
             out.push_str(&format!("mesh = \"{mesh}\"\n"));
         }
         // 材质属性（颜色调制与自发光强度）：用默认 `{}` 格式确保最短可逆表示（逐位往返）。
-        let tint = scene.tint_of(id).unwrap_or(crate::engine::scene::DEFAULT_TINT);
-        if tint != crate::engine::scene::DEFAULT_TINT {
+        let default_tint = if scene.mesh_of(id).is_some() {
+            crate::engine::scene::DEFAULT_PROP_TINT
+        } else {
+            crate::engine::scene::DEFAULT_TINT
+        };
+        let tint = scene.tint_of(id).unwrap_or(default_tint);
+        if tint != default_tint {
             out.push_str(&format!("tint = [{}, {}, {}]\n", tint[0], tint[1], tint[2]));
         }
         let emissive = scene.emissive_of(id).unwrap_or(0.0);
@@ -108,8 +116,22 @@ pub fn to_toml(scene: &Scene) -> Result<String, SaveError> {
 /// 从 TOML 文本重建场景。**先建实体、再连上下级**（上一级可能写在下一级后面）。
 pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene::EntityId)>), SaveError> {
     // 逐行解析：只认 `[[entity]]` 段与 5 个键，够用且零依赖。
+    fn parse_vec2(s: &str, key: &str) -> Result<(f32, f32), SaveError> {
+        let inner = s
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(|x| x.trim().parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| SaveError::BadField(format!("{key} = {s}")))?;
+        if inner.len() != 2 || !inner[0].is_finite() || !inner[1].is_finite() {
+            return Err(SaveError::BadField(format!("{key} = {s}")));
+        }
+        Ok((inner[0], inner[1]))
+    }
     let mut blocks: Vec<Vec<(String, String)>> = Vec::new();
     let mut cur: Option<Vec<(String, String)>> = None;
+    let mut sun: Option<(f32, f32)> = None;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -125,6 +147,8 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         if let Some((k, v)) = line.split_once('=') {
             if let Some(b) = cur.as_mut() {
                 b.push((k.trim().to_string(), v.trim().to_string()));
+            } else if k.trim() == "sun" {
+                sun = Some(parse_vec2(v.trim(), "sun")?);
             }
         }
     }
@@ -160,7 +184,12 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         if q.length_squared() < 1e-12 {
             return Err(SaveError::BadRotation(s.to_string()));
         }
-        Ok(q.normalize())
+        // 已是单位四元数时不重复 normalize，保证逐位 `.to_bits()` 往返一致。
+        if (q.length_squared() - 1.0).abs() <= 1e-5 {
+            Ok(q)
+        } else {
+            Ok(q.normalize())
+        }
     }
 
     struct Rec {
@@ -215,6 +244,8 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
                 return Err(SaveError::BadField(format!("tint 超界或非有限数：{raw}")));
             }
             [v.x, v.y, v.z]
+        } else if mesh.is_some() {
+            crate::engine::scene::DEFAULT_PROP_TINT
         } else {
             crate::engine::scene::DEFAULT_TINT
         };
@@ -248,6 +279,7 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
     // 建实体：`Scene::spawn` 会按空槽复用，所以这里按**文件里出现的顺序**建，
     // 再记录"文件 id → 场景句柄"的映射；上下级必须靠这张映射连，不能靠位置。
     let mut scene = Scene::new();
+    scene.set_sun(sun);
     let mut map: Vec<(usize, crate::engine::scene::EntityId)> = Vec::new();
     for rec in &recs {
         let handle = scene.spawn(None, rec.t);
@@ -290,6 +322,7 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
 
 fn replace_scene_from(scene: &mut Scene, fresh: &Scene) -> Result<usize, SaveError> {
     scene.clear();
+    scene.set_sun(fresh.sun());
     // 按文件顺序重建：`from_toml` 已经解好了上一层子关系，这里把结构与变换一起搬过来。
     let mut map: Vec<(crate::engine::scene::EntityId, crate::engine::scene::EntityId)> = Vec::new();
     for (id, local) in fresh.iter_alive() {
@@ -345,6 +378,7 @@ pub fn project_from_toml(
     text: &str,
 ) -> Result<(Scene, Vec<(usize, crate::engine::scene::EntityId)>), SaveError> {
     let mut seen_version: Option<u32> = None;
+    let mut seen_sun = false;
     let mut in_entity = false;
     for raw in text.lines() {
         let line = raw.trim();
@@ -359,17 +393,27 @@ pub fn project_from_toml(
             let Some((k, v)) = line.split_once('=') else {
                 return Err(SaveError::BadField(format!("工程头非法行：{line}")));
             };
-            if k.trim() != "version" {
-                return Err(SaveError::BadField(format!("工程头未知字段：{}", k.trim())));
+            match k.trim() {
+                "version" => {
+                    if seen_version.is_some() {
+                        return Err(SaveError::BadField("工程头重复 version".to_string()));
+                    }
+                    let ver: u32 = v
+                        .trim()
+                        .parse()
+                        .map_err(|_| SaveError::BadField(format!("version 不是整数：{}", v.trim())))?;
+                    seen_version = Some(ver);
+                }
+                "sun" => {
+                    if seen_sun {
+                        return Err(SaveError::BadField("工程头重复 sun".to_string()));
+                    }
+                    seen_sun = true;
+                }
+                other => {
+                    return Err(SaveError::BadField(format!("工程头未知字段：{other}")));
+                }
             }
-            if seen_version.is_some() {
-                return Err(SaveError::BadField("工程头重复 version".to_string()));
-            }
-            let ver: u32 = v
-                .trim()
-                .parse()
-                .map_err(|_| SaveError::BadField(format!("version 不是整数：{}", v.trim())))?;
-            seen_version = Some(ver);
         } else if !line.contains('=') {
             return Err(SaveError::BadField(format!("实体段非法行：{line}")));
         }
@@ -382,16 +426,87 @@ pub fn project_from_toml(
     from_toml(text)
 }
 
-/// 从工程 TOML 文本替换当前场景：**必须先校验并解析完再动 `scene`**（fail-closed）。
+/// 从工程 TOML 文本替换当前场景（纯 TOML 版，供测试与失败注入 `injections.txt#177` 校验）：
+/// **必须先校验并解析完再动 `scene`**（fail-closed）。
+#[cfg(test)]
 pub fn apply_project_to(scene: &mut Scene, text: &str) -> Result<usize, SaveError> {
     let (fresh, _map) = project_from_toml(text)?;
     replace_scene_from(scene, &fresh)
 }
 
-/// 从磁盘文件加载工程并替换当前场景：**读盘或解析任一失败都不触碰 `scene`**。
+/// 从磁盘文件加载工程并替换当前场景（纯 TOML 版，测试用）。
+#[cfg(test)]
 pub fn load_project_file(scene: &mut Scene, path: &str) -> Result<usize, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("读工程文件失败（{path}）：{e}"))?;
     apply_project_to(scene, &text).map_err(|e| format!("加载工程失败（{path}）：{e}"))
+}
+
+/// 工程资产校验报告：记录成功实体数、被拒绝的坏资产实体数与逐条原因。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectLoadReport {
+    pub loaded: usize,
+    pub rejected_assets: usize,
+    pub errors: Vec<String>,
+}
+
+/// 逐实体校验工程资产：TOML/版本坏掉 ⇒ 整体报错且不改原场景；
+/// 某实体引用的 GLB 缺失或不可解析 ⇒ 记错+计数，只跳过坏实体，好实体照常加载。
+pub fn apply_project_validated<F>(
+    scene: &mut Scene,
+    text: &str,
+    mut validate_asset: F,
+) -> Result<ProjectLoadReport, SaveError>
+where
+    F: FnMut(&str) -> Result<(), String>,
+{
+    let (mut fresh, _map) = project_from_toml(text)?;
+    let ids: Vec<_> = fresh.iter_alive().map(|(id, _)| id).collect();
+    let mut report = ProjectLoadReport::default();
+    for id in ids {
+        if !fresh.is_alive(id) {
+            continue;
+        }
+        let Some(mesh) = fresh.mesh_of(id) else {
+            continue;
+        };
+        if let Err(reason) = validate_asset(&mesh) {
+            let msg = format!("工程资产拒绝 #{}: {mesh}（{reason}）", fresh.index_of(id));
+            log::error!("{msg}");
+            report.rejected_assets += 1;
+            report.errors.push(msg);
+            fresh.despawn(id).ok();
+        }
+    }
+    report.loaded = replace_scene_from(scene, &fresh)?;
+    if report.rejected_assets > 0 {
+        log::error!(
+            "工程加载汇总：拒绝 {} 个坏资产实体（已保留 {} 个有效实体）",
+            report.rejected_assets,
+            report.loaded
+        );
+    }
+    Ok(report)
+}
+
+/// 校验磁盘/资源包内的真实 GLB 资产是否存在且可解析出顶点。
+pub fn validate_glb_asset(path: &str) -> Result<(), String> {
+    let bytes = crate::engine::asset_source::global().read(path)?;
+    let mesh = crate::engine::assets::parse_glb(&bytes)?;
+    if mesh.verts.is_empty() {
+        return Err(format!("{path}: 网格没有顶点"));
+    }
+    Ok(())
+}
+
+/// 从工程文件加载并逐实体校验 GLB 资产。
+pub fn load_project_validated(
+    scene: &mut Scene,
+    path: &str,
+) -> Result<ProjectLoadReport, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("读工程文件失败（{path}）：{e}"))?;
+    apply_project_validated(scene, &text, validate_glb_asset)
+        .map_err(|e| format!("加载工程失败（{path}）：{e}"))
 }
 
 
@@ -407,7 +522,10 @@ pub fn load_project_file(scene: &mut Scene, path: &str) -> Result<usize, String>
 /// 为什么要有它：AI 侧现在只能拿到 `entities=N` 这种计数，看不到"谁在哪"。
 /// 结构化转储让外部程序能**定位具体实体**，而不是只能凭猜发命令。
 pub fn dump_lines(scene: &Scene) -> Vec<String> {
-    let mut out = Vec::with_capacity(scene.len());
+    let mut out = Vec::with_capacity(scene.len() + 1);
+    if let Some((azim, elev)) = scene.sun() {
+        out.push(format!("#global sun={azim},{elev}"));
+    }
     for (id, local) in scene.iter_alive() {
         let parent = scene
             .parent(id)
@@ -789,5 +907,141 @@ mod tests {
             "缺 version 的 TOML 必须报错"
         );
         assert_eq!(dump_hash(&scene), before_hash, "缺 version 不能破坏原场景");
+    }
+
+    /// 🔴 任务 1 太阳与变换往返：`sun` 与实体的位置/四元数经工程存盘读回**逐位相等**，
+    /// 且改太阳角必须改变 `dump_lines` 哈希（即使场景内无实体）。
+    ///
+    /// 反向验证：在 `replace_scene_from` 里删掉 `scene.set_sun(fresh.sun());` ⇒ 读回后太阳角丢失，断言红。
+    #[test]
+    fn sun_and_transform_roundtrip_bitwise_exact_and_change_dump_hash() {
+        let mut s = Scene::new();
+        let h_empty_default = dump_hash(&s);
+        let az_in = 45.67891f32;
+        let el_in = 12.345679f32;
+        s.set_sun(Some((az_in, el_in)));
+        assert_ne!(
+            dump_hash(&s),
+            h_empty_default,
+            "空场景改太阳角也必须改变 dump_lines 哈希（防编辑态自证失效）"
+        );
+
+        let yaw_in = 1.2345679f32;
+        let tr_in = Transform {
+            translation: Vec3::new(-12.375, 0.625, 34.125),
+            rotation: glam::Quat::from_rotation_y(yaw_in),
+            scale: Vec3::splat(1.5),
+        };
+        s.spawn(None, tr_in);
+        let h_with_entity = dump_hash(&s);
+
+        let toml = project_to_toml(&s).expect("导出含太阳角的工程");
+        let mut loaded = Scene::new();
+        apply_project_to(&mut loaded, &toml).expect("读回含太阳角的工程");
+
+        let (az_out, el_out) = loaded.sun().expect("读回后应恢复场景级太阳角");
+        assert_eq!(az_out.to_bits(), az_in.to_bits(), "方位角必须逐位相等");
+        assert_eq!(el_out.to_bits(), el_in.to_bits(), "高度角必须逐位相等");
+        assert_eq!(dump_hash(&loaded), h_with_entity, "读回后 dump_lines 哈希必须一致");
+
+        let (_, tr_out) = loaded.iter_alive().next().expect("应读回 1 个实体");
+        for i in 0..3 {
+            assert_eq!(
+                tr_out.translation[i].to_bits(),
+                tr_in.translation[i].to_bits(),
+                "平移分量 {i} 必须逐位相等"
+            );
+        }
+        for i in 0..4 {
+            assert_eq!(
+                tr_out.rotation.to_array()[i].to_bits(),
+                tr_in.rotation.to_array()[i].to_bits(),
+                "旋转四元数分量 {i} 必须逐位相等"
+            );
+        }
+    }
+
+    /// 🔴 任务 2 多资产工程往返：同时摆 3 个不同 GLB 资产、各带位置/yaw/tint → 清场 → 读回，
+    /// 实体数、资产路径、位置、yaw、tint 必须逐位恢复。
+    #[test]
+    fn custom_project_preserves_multi_asset_path_pos_yaw_and_tint_exact() {
+        let mut s = Scene::new();
+        let specs = [
+            ("assets/props/building_tall.glb", Vec3::new(-8.0, 0.0, 12.0), 0.7853982f32, [0.9, 0.8, 0.7]),
+            ("assets/props/building_block.glb", Vec3::new(10.0, 0.0, -6.0), 1.5707964f32, [0.6, 0.75, 0.9]),
+            ("assets/props/barrel_metal.glb", Vec3::new(0.0, 0.0, 2.5), 0.35f32, [0.95, 0.25, 0.15]),
+        ];
+        for (mesh, pos, yaw, tint) in specs {
+            let id = s.spawn(
+                None,
+                Transform {
+                    translation: pos,
+                    rotation: glam::Quat::from_rotation_y(yaw),
+                    scale: Vec3::ONE,
+                },
+            );
+            s.set_mesh(id, Some(mesh.to_string())).unwrap();
+            s.set_tint(id, tint).unwrap();
+        }
+        let saved = project_to_toml(&s).unwrap();
+        s.clear();
+        assert_eq!(s.len(), 0);
+
+        let report = apply_project_validated(&mut s, &saved, validate_glb_asset).unwrap();
+        assert_eq!(report.loaded, 3);
+        assert_eq!(report.rejected_assets, 0);
+
+        let got: Vec<_> = s.iter_alive().collect();
+        assert_eq!(got.len(), 3);
+        for (idx, (want_mesh, want_pos, want_yaw, want_tint)) in specs.iter().enumerate() {
+            let (id, tr) = got[idx];
+            assert_eq!(s.mesh_of(id).as_deref(), Some(*want_mesh));
+            assert_eq!(tr.translation, *want_pos);
+            assert_eq!(
+                tr.rotation.to_array().map(f32::to_bits),
+                glam::Quat::from_rotation_y(*want_yaw).to_array().map(f32::to_bits)
+            );
+            assert_eq!(
+                s.tint_of(id).unwrap().map(f32::to_bits),
+                want_tint.map(f32::to_bits)
+            );
+        }
+    }
+
+    /// 🔴 任务 2 坏资产 fail-closed：缺失/不可读 GLB 只跳过该实体并明确报错+计数，好实体照常加载。
+    ///
+    /// 反向验证：在 `apply_project_validated` 里把 `report.rejected_assets += 1;` 与 `report.errors.push(...)` 删掉（变成静默丢弃） ⇒ rejected_assets==1 与 errors 非空断言红。
+    #[test]
+    fn bad_asset_in_project_reports_explicit_error_and_skips_only_broken_entity() {
+        let mut s = Scene::new();
+        let good = s.spawn(None, Transform::from_translation(Vec3::new(1.0, 0.0, 2.0)));
+        s.set_mesh(good, Some("assets/props/barrel_metal.glb".to_string()))
+            .unwrap();
+        let bad = s.spawn(None, Transform::from_translation(Vec3::new(5.0, 0.0, 6.0)));
+        s.set_mesh(bad, Some("assets/props/not_exist_999.glb".to_string()))
+            .unwrap();
+        let toml = project_to_toml(&s).unwrap();
+
+        let mut target = Scene::new();
+        let report = apply_project_validated(&mut target, &toml, validate_glb_asset).unwrap();
+        assert_eq!(report.loaded, 1, "有效资产实体应正常加载");
+        assert_eq!(report.rejected_assets, 1, "必须显式计数拒绝的坏资产");
+        assert!(
+            !report.errors.is_empty() && report.errors[0].contains("not_exist_999"),
+            "必须保留包含坏资产路径的明确错误：{:?}",
+            report.errors
+        );
+        let remaining: Vec<_> = target.iter_alive().map(|(id, _)| target.mesh_of(id)).collect();
+        assert_eq!(remaining, vec![Some("assets/props/barrel_metal.glb".to_string())]);
+    }
+
+    #[test]
+    fn minimal_project_fixture_loads_all_four_real_assets_cleanly() {
+        let mut s = Scene::new();
+        let rep = load_project_validated(&mut s, "tools/fixtures/minimal_project.toml")
+            .expect("最小工程固件必须能加载并校验通过");
+        assert_eq!(rep.loaded, 4);
+        assert_eq!(rep.rejected_assets, 0, "错误：{:?}", rep.errors);
+        assert_eq!(s.sun(), Some((55.0, 22.0)));
     }
 }

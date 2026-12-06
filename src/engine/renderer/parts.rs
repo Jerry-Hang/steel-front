@@ -936,6 +936,7 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
         self.prop_vertex_count = 0;
         self.prop_index_count = 0;
         self.prop_bins.clear();
+        self.shadow_static_dirty = true;
         // 任何提前返回都先把阴影几何清零：shadow loop 会退回全量，绝不会引用
         // 上一张地图的分桶。
         self.prop_sh_index_count = 0;
@@ -1212,7 +1213,12 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
     ///    这里按 `pos=[0..3] / uv=[6,7] / color=[8..11]` 取 —— **与 `upload_props` 完全同一套
     ///    映射**（本引擎顶点格式 `stride=32, pos/color/uv`，没有法线槽位，法线由屏幕空间
     ///    导数重建，所以 GLB 的法线直接丢弃）。
-    pub(crate) fn set_soldier_mesh(&mut self, verts: &[[f32; 11]], indices: &[u32]) {
+    pub(crate) fn set_soldier_mesh(
+        &mut self,
+        verts: &[[f32; 11]],
+        indices: &[u32],
+        skin_attrs: Option<&[SoldierSkinAttr]>,
+    ) {
         // 🔴🔴 2026-09-13：**幂等守卫**。调用方在每帧的渲染准备段里调用本函数，
         // 而它每次都会 `create_host_buffer` 出一套新的 GPU 缓冲 ⇒ **每帧泄漏一份显存**，
         // 几分钟就 OOM / device lost。实测日志里同一个 "士兵 GLB 已上传" 一段内出现 3+ 次。
@@ -1286,6 +1292,53 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
                 };
             }
         }
+        let want_skin = skin_attrs.filter(|a| a.len() == verts.len());
+        let (sb, sm, has_skin) = if let Some(attrs) = want_skin {
+            let s_size = SOLDIER_MESH_VERTS as u64 * std::mem::size_of::<SoldierSkinAttr>() as u64;
+            let (sb, sm) = match self.create_host_buffer(vk::BufferUsageFlags::VERTEX_BUFFER, s_size) {
+                Ok(x) => x,
+                Err(e) => {
+                    log::error!("soldier: 骨骼顶点属性缓冲创建失败，退回 18 段箱体: {e}");
+                    free_pair(&self.device, vb, vm);
+                    free_pair(&self.device, ib, im);
+                    return;
+                }
+            };
+            let sp = match unsafe {
+                self.device
+                    .map_memory(sm, 0, s_size, vk::MemoryMapFlags::empty())
+            } {
+                Ok(p) => p,
+                Err(e) => {
+                    log::error!("soldier: 骨骼顶点属性缓冲映射失败，退回 18 段箱体: {e}");
+                    free_pair(&self.device, sb, sm);
+                    free_pair(&self.device, vb, vm);
+                    free_pair(&self.device, ib, im);
+                    return;
+                }
+            };
+            let sptr = sp as *mut SoldierSkinAttr;
+            for (i, a) in attrs.iter().enumerate() {
+                unsafe { *sptr.add(i) = *a };
+            }
+            unsafe {
+                self.device.unmap_memory(sm);
+                if let Err(e) = self
+                    .device
+                    .map_memory(sm, 0, s_size, vk::MemoryMapFlags::empty())
+                {
+                    log::error!("soldier: 骨骼属性缓冲重映射失败，退回 18 段箱体: {e}");
+                    free_pair(&self.device, sb, sm);
+                    free_pair(&self.device, vb, vm);
+                    free_pair(&self.device, ib, im);
+                    return;
+                }
+                self.device.unmap_memory(sm);
+            }
+            (sb, sm, true)
+        } else {
+            (vk::Buffer::null(), vk::DeviceMemory::null(), false)
+        };
         // 索引也要 host-visible：单独 map 索引缓冲
         //
         // 🔴 2026-09-22 复查补：这里原来是把 `map_memory` 的结果用 `if let Ok` 吞掉 ——
@@ -1301,6 +1354,7 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
             Err(e) => {
                 log::error!("soldier: 索引缓冲映射失败，退回 18 段箱体: {e}");
                 unsafe { self.device.unmap_memory(vm) };
+                free_pair(&self.device, sb, sm);
                 free_pair(&self.device, vb, vm);
                 free_pair(&self.device, ib, im);
                 return;
@@ -1321,6 +1375,7 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
             {
                 log::error!("soldier: 顶点缓冲重映射失败，退回 18 段箱体: {e}");
                 // vm 刚刚已 unmap（不能重复 unmap），直接释放两对句柄即可。
+                free_pair(&self.device, sb, sm);
                 free_pair(&self.device, vb, vm);
                 free_pair(&self.device, ib, im);
                 return;
@@ -1329,16 +1384,20 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
         }
         self.soldier_vertex_buffer = vb;
         self.soldier_vertex_buffer_memory = vm;
+        self.soldier_skin_buffer = sb;
+        self.soldier_skin_buffer_memory = sm;
+        self.soldier_has_skin = has_skin;
         self.soldier_index_buffer = ib;
         self.soldier_index_buffer_memory = im;
         self.soldier_vertex_count = verts.len() as u32;
         self.soldier_index_count = indices.len() as u32;
         log::info!(
-            "soldier: 士兵 GLB 已上传（{} 顶点 / {} 索引，实例区起点 {}，容量 {}）",
+            "soldier: 士兵 GLB 已上传（{} 顶点 / {} 索引，实例区起点 {}，容量 {}，gpu_skin={}）",
             self.soldier_vertex_count,
             self.soldier_index_count,
             SOLDIER_INSTANCE_BASE,
-            MAX_SOLDIER_INSTANCES
+            MAX_SOLDIER_INSTANCES,
+            has_skin
         );
     }
 }

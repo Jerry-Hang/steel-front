@@ -202,15 +202,19 @@ impl Game {
             })
     }
 
-    /// 夜间视距系数：与 `light_uniform` 共用同一太阳高度来源（env > 关卡 TOML > 默认）。
+    fn resolve_sun(&self) -> Option<(glam::Vec3, glam::Vec3, f32)> {
+        let from_angles = |elev: f32, azim: f32| {
+            let (color, scale) = super::lighting::sun_tint(elev);
+            (super::lighting::sun_direction(elev, azim), color, scale)
+        };
+        super::lighting::sun_from_env()
+            .or_else(|| self.scene.sun().map(|(azim, elev)| from_angles(elev, azim)))
+            .or_else(|| self.map_sun.map(|(elev, azim)| from_angles(elev, azim)))
+    }
+
+    /// 夜间视距系数：与 `light_uniform` 共用同一太阳高度来源（env > 场景 sun > 关卡 TOML > 默认）。
     pub(crate) fn night_vision_factor(&self) -> f32 {
-        let sun_env = super::lighting::sun_from_env().or_else(|| {
-            self.map_sun.map(|(e, a)| {
-                let (color, scale) = super::lighting::sun_tint(e);
-                (super::lighting::sun_direction(e, a), color, scale)
-            })
-        });
-        match sun_env {
+        match self.resolve_sun() {
             Some((dir, _, _)) => super::lighting::vision_factor_for_sun(dir.y),
             None => 1.0,
         }
@@ -218,15 +222,8 @@ impl Game {
 
     pub(crate) fn light_uniform(&self, cam: [f32; 3], yaw: f32) -> super::lighting::LightUniform {
         use super::lighting::{DirectionalLight, LightUniform, PointLight, ShadowConfig};
-        // 太阳：默认沿用历史向量 (-0.4,0.9,-0.3)/1.35；设 RV3D_SUN_ELEV（必要时加
-        // RV3D_SUN_AZIM）则按角度重算，低角度自动变暖变弱（`lighting::sun_tint`）。
-        // 优先级：RV3D_SUN_*（A/B）> 关卡 TOML 的 sun_* > 引擎默认向量。
-        let sun_env = super::lighting::sun_from_env().or_else(|| {
-            self.map_sun.map(|(e, a)| {
-                let (color, scale) = super::lighting::sun_tint(e);
-                (super::lighting::sun_direction(e, a), color, scale)
-            })
-        });
+        // 太阳：优先级：RV3D_SUN_*（A/B）> 场景级太阳 > 关卡 TOML 的 sun_* > 引擎默认向量。
+        let sun_env = self.resolve_sun();
         let sun = match sun_env {
             Some((dir, color, scale)) => DirectionalLight::new(dir, color, 1.35 * scale),
             None => DirectionalLight::new(
