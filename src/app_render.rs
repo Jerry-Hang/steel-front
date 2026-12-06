@@ -137,16 +137,8 @@ impl GameApp {
                 h ^= *b as u64;
                 h = h.wrapping_mul(0x0100_0000_01b3);
             }
-            for v in [
-                local.translation.x,
-                local.translation.y,
-                local.translation.z,
-                local.rotation.x,
-                local.rotation.y,
-                local.rotation.z,
-                local.rotation.w,
-                local.scale.x,
-            ] {
+            let world = scene.world_matrix(id).unwrap_or_else(|_| local.matrix());
+            for v in world.to_cols_array() {
                 for b in v.to_bits().to_le_bytes() {
                     h ^= b as u64;
                     h = h.wrapping_mul(0x0100_0000_01b3);
@@ -166,7 +158,7 @@ impl GameApp {
         h
     }
 
-    /// 把场景里带网格的实体转成 `PropPlacement`（与城市道具走同一条渲染路径）。
+    /// 把场景里带网格的实体转成 `PropPlacement`（与城市道具走同一条渲染路径，继承上层世界变换）。
     ///
     /// 网格名对不上 ⇒ **跳过并告警**：静默跳过会让人以为"模型没画出来是渲染问题"，
     /// 而实际是名字对不上（`asset_stem` 的活儿）。
@@ -176,28 +168,31 @@ impl GameApp {
     ) -> Vec<engine::props::PropPlacement> {
         let mut out = Vec::new();
         for (id, local) in scene.iter_alive() {
+            if !scene.is_visible(id) || scene.anim_of(id).ok().flatten().is_some() {
+                continue;
+            }
             let Some(path) = scene.mesh_of(id) else {
                 continue;
             };
+            let world = scene.world_transform(id).unwrap_or(local);
             let stem = engine::props::PropSet::asset_stem(&path);
             match set.index_of(stem) {
                 Some(mesh) => {
-                    let yaw = local.rotation.to_euler(glam::EulerRot::YXZ).0;
+                    let yaw = world.rotation.to_euler(glam::EulerRot::YXZ).0;
                     // 🔴 缩放必须搬进摆放：`PropPlacement.scale` 是**等比**的，
-                    // 取三轴平均（非等比缩放在这条管线里表达不了 —— 道具合并是按均匀缩放烘的）。
-                    // 不加这一句的表现是"拖动/命令改了 Transform，画面纹丝不动"。
-                    let uniform = (local.scale.x + local.scale.y + local.scale.z) / 3.0;
+                    // 经 `world_transform` 乘法继承上层世界缩放后再取三轴平均。
+                    let uniform = (world.scale.x + world.scale.y + world.scale.z) / 3.0;
                     let mut p = engine::props::PropPlacement::new(
                         mesh,
-                        local.translation.x,
-                        local.translation.z,
+                        world.translation.x,
+                        world.translation.z,
                         yaw,
                         uniform.max(0.01),
                         false,
                     );
-                    // 道具摆放的 y 是"相对地面的抬升量"，场景实体的 y 是绝对高度；
+                    // 道具摆放的 y 是"相对地面的抬升量"，场景实体的 y 是世界高度；
                     // 编辑器里把 0 当基准面，所以直接取 max(0)。
-                    p.y = local.translation.y.max(0.0);
+                    p.y = world.translation.y.max(0.0);
                     let tint = scene
                         .tint_of(id)
                         .unwrap_or(crate::engine::scene::DEFAULT_PROP_TINT);
@@ -891,6 +886,92 @@ crate::engine::ray_tracer::PtParams {
 
         // 套件就绪之后，把排队中的烘焙请求处理掉（放在借用 renderer 之前：要 &mut self）
         self.apply_bake_requests(Vec::new());
+        // 自定义工程/编辑器中的骨骼动画实体采集（在借用 renderer 前解析并算好骨骼姿势矩阵）
+        let scene_skinned_batch: Option<(
+            String,
+            crate::app_assets::LoadedSoldierAsset,
+            Vec<engine::renderer::NpcVisual>,
+            Vec<Vec<glam::Mat4>>,
+            String,
+            f32,
+        )> = if self.game.custom_project_active {
+            let candidates: Vec<(
+                crate::engine::scene::EntityId,
+                String,
+                crate::engine::scene::Transform,
+                [f32; 3],
+                Option<crate::engine::scene::AnimState>,
+            )> = self
+                .game
+                .scene
+                .iter_alive()
+                .filter_map(|(id, local)| {
+                    if !self.game.scene.is_visible(id) || self.game.scene.is_readonly(id) {
+                        return None;
+                    }
+                    let path = self.game.scene.mesh_of(id)?;
+                    let world = self.game.scene.world_transform(id).unwrap_or(local);
+                    let tint = self
+                        .game
+                        .scene
+                        .tint_of(id)
+                        .unwrap_or(crate::engine::scene::DEFAULT_PROP_TINT);
+                    let anim = self.game.scene.anim_of(id).ok().flatten();
+                    Some((id, path, world, tint, anim))
+                })
+                .collect();
+            let mut primary_path: Option<String> = None;
+            let mut primary_asset: Option<crate::app_assets::LoadedSoldierAsset> = None;
+            for (_, path, _, _, _) in &candidates {
+                if let Some(asset) = self.cached_skinned_asset(path).cloned() {
+                    primary_path = Some(path.clone());
+                    primary_asset = Some(asset);
+                    break;
+                }
+            }
+            if let (Some(path), Some(asset)) = (primary_path, primary_asset) {
+                let mut visuals = Vec::new();
+                let mut poses = Vec::new();
+                let mut first_clip = String::new();
+                let mut first_eval_t = 0.0f32;
+                if let Some(sd) = asset.skin_data.as_ref() {
+                    for (_, p, world, tint, anim) in &candidates {
+                        if p != &path {
+                            continue;
+                        }
+                        let (clip, time, speed) = match anim {
+                            Some(a) => (a.clip.as_str(), a.time, a.speed),
+                            None => (sd.default_clip_name(), 0.0, 0.0),
+                        };
+                        let (_, dur) = sd.clip_channels(clip);
+                        let eval_t = crate::app_assets::SoldierSkinData::eval_time(time, speed, dur);
+                        if visuals.is_empty() {
+                            first_clip = clip.to_string();
+                            first_eval_t = eval_t;
+                        }
+                        let (yaw, _, _) = world.rotation.to_euler(glam::EulerRot::YXZ);
+                        visuals.push(engine::renderer::NpcVisual {
+                            pos: [world.translation.x, world.translation.y, world.translation.z],
+                            yaw,
+                            tint: [tint[0], tint[1], tint[2], 1.0],
+                            phase: 0.0,
+                            moving: false,
+                            firing: false,
+                        });
+                        poses.push(sd.pose_matrices_for(clip, eval_t));
+                    }
+                }
+                if visuals.is_empty() {
+                    None
+                } else {
+                    Some((path, asset, visuals, poses, first_clip, first_eval_t))
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if let Some(renderer) = &mut self.renderer {
             // 投影宽高比取实际窗口尺寸（16:10 等非 16:9 分辨率下不拉伸）
             let aspect = self
@@ -948,9 +1029,9 @@ crate::engine::ray_tracer::PtParams {
                     }
                 }
                 let scale = self.game.hud.ui_scale();
-                let mut quads = crate::engine::editor::panel_quads(
+                let mut quads = crate::engine::editor::panel_quads_multi(
                     self.game.scene(),
-                    self.selection,
+                    &self.selections,
                     self.tree_filter,
                     self.tree_scroll,
                     self.game.hud.screen_w,
@@ -1210,8 +1291,36 @@ crate::engine::ray_tracer::PtParams {
                 }
             }
             if custom_project {
-                renderer.set_npc_visuals(&[]);
-                renderer.set_soldier_joint_poses(Vec::new());
+                if let Some((path, asset, visuals, poses, first_clip, eval_t)) =
+                    scene_skinned_batch.as_ref()
+                {
+                    let skin_attrs = asset.skin_data.as_ref().map(|sd| sd.skin_attrs());
+                    let cpu_fallback = crate::syscfg::flag("RV3D_NO_GPU_SKIN");
+                    let upload_key = if cpu_fallback {
+                        format!("{path}#cpu@{first_clip}@{eval_t:.4}")
+                    } else {
+                        path.clone()
+                    };
+                    if self.soldier_mesh_uploaded.as_deref() != Some(upload_key.as_str()) {
+                        let verts = match (&asset.skin_data, cpu_fallback) {
+                            (Some(sd), true) if !sd.channels.is_empty() => sd
+                                .posed_vertices_at_clip(
+                                    &asset.verts,
+                                    &asset.indices,
+                                    first_clip,
+                                    *eval_t,
+                                ),
+                            _ => asset.verts.clone(),
+                        };
+                        renderer.replace_soldier_mesh(&verts, &asset.indices, skin_attrs.as_deref());
+                        self.soldier_mesh_uploaded = Some(upload_key);
+                    }
+                    renderer.set_npc_visuals(visuals);
+                    renderer.set_soldier_joint_poses(poses.clone());
+                } else {
+                    renderer.set_npc_visuals(&[]);
+                    renderer.set_soldier_joint_poses(Vec::new());
+                }
             } else {
                 let npc_visuals = Self::build_npc_visuals(
                     &mut self.game,
@@ -1226,10 +1335,13 @@ crate::engine::ray_tracer::PtParams {
                 {
                     Some(skin) => {
                         let t = crate::syscfg::parse::<f32>("RV3D_SKIN_POSE_T").unwrap_or_else(|| {
+                            if !self.mode.is_play() {
+                                return 0.0;
+                            }
                             let dur = skin.anim_duration();
                             if dur > 1e-6 { self.anim_clock.rem_euclid(dur) } else { 0.0 }
                         });
-                        let mats = skin.pose_matrices_at(t);
+                        let mats = skin.pose_matrices_for(skin.default_clip_name(), t);
                         vec![mats; npc_visuals.len()]
                     }
                     None => Vec::new(),
@@ -1663,5 +1775,74 @@ mod editor_prop_tests {
         let set = fake_set();
         let pls = GameApp::editor_prop_placements(&set, &sc);
         assert_eq!(pls[0].tint, Some([0.9, 0.25, 0.1]));
+    }
+
+    /// 🔴 任务 1 层级继承：世界变换 = 上层世界 × 子局部（位置/朝向/缩放均继承并反映到道具摆放与签名）。
+    ///
+    /// 期望公式：上层 T=(10,2,-4), R=绕Y +90°, S=(2,2,2)；子局部 T=(1,0.5,3), R=绕Y +45°, S=(1.5,1.5,1.5)。
+    /// `M_parent * T_local = (10,2,-4) + 2*(3,0.5,-1) = (16,3,-6)`，世界 yaw=135° (`3*PI/4`)，世界缩放=`(3,3,3)`。
+    /// 移动上层 +10 X ⇒ 子道具世界位置同步移动到 `(26,3,-6)` 且 `editor_prop_signature` 变化。
+    ///
+    /// 反向验证：把 `app_render.rs` 里的 `let world = scene.world_transform(id).unwrap_or(local);` 改成 `let world = local;` ⇒ 子道具不继承上层变换，断言红。
+    #[test]
+    fn parent_world_transform_propagates_translation_rotation_and_scale_to_props() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        let set = fake_set();
+        let mut sc = Scene::new();
+        let parent = sc.spawn(
+            None,
+            Transform {
+                translation: Vec3::new(10.0, 2.0, -4.0),
+                rotation: glam::Quat::from_rotation_y(FRAC_PI_2),
+                scale: Vec3::splat(2.0),
+            },
+        );
+        let child = sc.spawn(
+            Some(parent),
+            Transform {
+                translation: Vec3::new(1.0, 0.5, 3.0),
+                rotation: glam::Quat::from_rotation_y(FRAC_PI_4),
+                scale: Vec3::splat(1.5),
+            },
+        );
+        sc.set_mesh(child, Some("assets/props/barrel_metal.glb".to_string()))
+            .unwrap();
+
+        let wt = sc.world_transform(child).expect("子实体世界变换必须有效");
+        assert!(
+            (wt.translation - Vec3::new(16.0, 3.0, -6.0)).length() < 1e-4,
+            "子世界坐标期望 (16,3,-6)，实际 {:?}",
+            wt.translation
+        );
+        assert!(
+            (wt.scale - Vec3::splat(3.0)).length() < 1e-4,
+            "子世界缩放期望 (3,3,3)，实际 {:?}",
+            wt.scale
+        );
+
+        let pls = GameApp::editor_prop_placements(&set, &sc);
+        assert_eq!(pls.len(), 1);
+        assert!((pls[0].x - 16.0).abs() < 1e-4 && (pls[0].y - 3.0).abs() < 1e-4 && (pls[0].z + 6.0).abs() < 1e-4);
+        assert!((pls[0].yaw - 3.0 * FRAC_PI_4).abs() < 1e-4, "世界 yaw={}", pls[0].yaw);
+        assert!((pls[0].scale - 3.0).abs() < 1e-4, "世界 scale={}", pls[0].scale);
+
+        let sig0 = GameApp::editor_prop_signature(&sc);
+        sc.set_local(
+            parent,
+            Transform {
+                translation: Vec3::new(20.0, 2.0, -4.0),
+                rotation: glam::Quat::from_rotation_y(FRAC_PI_2),
+                scale: Vec3::splat(2.0),
+            },
+        )
+        .unwrap();
+        let sig1 = GameApp::editor_prop_signature(&sc);
+        assert_ne!(sig1, sig0, "移动上层必须改变子实体道具签名");
+        let pls2 = GameApp::editor_prop_placements(&set, &sc);
+        assert!(
+            (pls2[0].x - 26.0).abs() < 1e-4 && (pls2[0].y - 3.0).abs() < 1e-4 && (pls2[0].z + 6.0).abs() < 1e-4,
+            "移动上层后子道具应随动到 (26,3,-6)，实际 ({},{},{})",
+            pls2[0].x, pls2[0].y, pls2[0].z
+        );
     }
 }

@@ -109,6 +109,11 @@ pub fn to_toml(scene: &Scene) -> Result<String, SaveError> {
         if emissive != 0.0 {
             out.push_str(&format!("emissive = {emissive}\n"));
         }
+        if let Ok(Some(anim)) = scene.anim_of(id) {
+            out.push_str(&format!("anim_clip = \"{}\"\n", anim.clip));
+            out.push_str(&format!("anim_time = {}\n", anim.time));
+            out.push_str(&format!("anim_speed = {}\n", anim.speed));
+        }
     }
     Ok(out)
 }
@@ -200,6 +205,7 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         mesh: Option<String>,
         tint: [f32; 3],
         emissive: f32,
+        anim: Option<crate::engine::scene::AnimState>,
     }
     let mut recs: Vec<Rec> = Vec::new();
     for b in &blocks {
@@ -261,6 +267,62 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         } else {
             0.0
         };
+        let anim = if let Some(raw_inline) = get("anim") {
+            let inner = raw_inline.trim().trim_start_matches('{').trim_end_matches('}');
+            let mut clip: Option<String> = None;
+            let mut time: f32 = 0.0;
+            let mut speed: f32 = 1.0;
+            for part in inner.split(',') {
+                let Some((k, v)) = part.split_once('=') else {
+                    continue;
+                };
+                match k.trim() {
+                    "clip" => clip = Some(v.trim().trim_matches('"').to_string()),
+                    "time" => {
+                        time = v
+                            .trim()
+                            .parse()
+                            .map_err(|_| SaveError::BadField(format!("anim.time = {v}")))?;
+                    }
+                    "speed" => {
+                        speed = v
+                            .trim()
+                            .parse()
+                            .map_err(|_| SaveError::BadField(format!("anim.speed = {v}")))?;
+                    }
+                    _ => {}
+                }
+            }
+            let clip = clip.ok_or_else(|| SaveError::BadField(format!("anim 缺 clip：{raw_inline}")))?;
+            if !time.is_finite() || !speed.is_finite() {
+                return Err(SaveError::BadField(format!("anim 时间/速度非法：{raw_inline}")));
+            }
+            Some(crate::engine::scene::AnimState { clip, time, speed })
+        } else if let Some(raw_clip) = get("anim_clip") {
+            let clip = raw_clip.trim().trim_matches('"').to_string();
+            let time: f32 = get("anim_time")
+                .map(|v| {
+                    v.trim()
+                        .parse()
+                        .map_err(|_| SaveError::BadField(format!("anim_time = {v}")))
+                })
+                .transpose()?
+                .unwrap_or(0.0);
+            let speed: f32 = get("anim_speed")
+                .map(|v| {
+                    v.trim()
+                        .parse()
+                        .map_err(|_| SaveError::BadField(format!("anim_speed = {v}")))
+                })
+                .transpose()?
+                .unwrap_or(1.0);
+            if !time.is_finite() || !speed.is_finite() {
+                return Err(SaveError::BadField("anim_time / anim_speed 必须有限".to_string()));
+            }
+            Some(crate::engine::scene::AnimState { clip, time, speed })
+        } else {
+            None
+        };
         recs.push(Rec {
             file_id: id,
             parent,
@@ -273,6 +335,7 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
             mesh,
             tint,
             emissive,
+            anim,
         });
     }
 
@@ -290,6 +353,7 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         }
         scene.set_tint(handle, rec.tint).ok();
         scene.set_emissive(handle, rec.emissive).ok();
+        scene.set_anim(handle, rec.anim.clone()).ok();
         map.push((rec.file_id as usize, handle));
     }
     // 连上下级（二次遍历：上一级可能写在下一级后面）
@@ -329,29 +393,32 @@ fn replace_scene_from(scene: &mut Scene, fresh: &Scene) -> Result<usize, SaveErr
         let new_id = scene.spawn(None, local);
         map.push((id, new_id));
     }
-    for (old, new) in &map {
-        if let Ok(Some(old_parent)) = fresh.parent(*old) {
+    for &(old, new) in map.iter() {
+        if let Ok(Some(old_parent)) = fresh.parent(old) {
             if let Some((_, new_parent)) = map.iter().find(|(o, _)| *o == old_parent) {
                 scene
-                    .set_parent(*new, Some(*new_parent))
+                    .set_parent(new, Some(*new_parent))
                     .map_err(|e| SaveError::BadParent(format!("重建层级失败：{e:?}")))?;
             }
         }
         // 可见性也要搬：否则读回的实体全部可见（世界根与玩家会多画两个盒子）
-        let vis = fresh.is_visible(*old);
-        scene.set_visible(*new, vis).ok();
+        let vis = fresh.is_visible(old);
+        scene.set_visible(new, vis).ok();
         // 🔴 网格引用**也要搬**。判据 `scene_toml_roundtrips_the_mesh_reference` 抓的就是这条：
         // 只搬变换/层级/可见性的话，"实例化 → 存盘 → 读回"会悄悄退回方块。
         // 这是同一个形态的第三次（可见性一次、网格一次）：**每加一个逐实体字段，
         // 就要同时改 `to_toml` / `from_toml` / `apply_to` 三处**。
-        if let Some(m) = fresh.mesh_of(*old) {
-            scene.set_mesh(*new, Some(m)).ok();
+        if let Some(m) = fresh.mesh_of(old) {
+            scene.set_mesh(new, Some(m)).ok();
         }
-        if let Ok(tint) = fresh.tint_of(*old) {
-            scene.set_tint(*new, tint).ok();
+        if let Ok(tint) = fresh.tint_of(old) {
+            scene.set_tint(new, tint).ok();
         }
-        if let Ok(em) = fresh.emissive_of(*old) {
-            scene.set_emissive(*new, em).ok();
+        if let Ok(em) = fresh.emissive_of(old) {
+            scene.set_emissive(new, em).ok();
+        }
+        if let Ok(anim) = fresh.anim_of(old) {
+            scene.set_anim(new, anim).ok();
         }
     }
     Ok(scene.len())
@@ -538,8 +605,16 @@ pub fn dump_lines(scene: &Scene) -> Vec<String> {
         let s = local.scale;
         let tint = scene.tint_of(id).unwrap_or(crate::engine::scene::DEFAULT_TINT);
         let em = scene.emissive_of(id).unwrap_or(0.0);
+        let w = scene
+            .world_matrix(id)
+            .map(|m| m.w_axis.truncate())
+            .unwrap_or(t);
+        let anim_suffix = match scene.anim_of(id) {
+            Ok(Some(a)) => format!(" anim={}@{:.6}x{:.6}", a.clip, a.time, a.speed),
+            _ => String::new(),
+        };
         out.push(format!(
-            "#{} p={parent} t={:.6},{:.6},{:.6} r={:.6},{:.6},{:.6},{:.6} s={:.6},{:.6},{:.6} v={} ro={} m={} tint={},{},{} em={}",
+            "#{} p={parent} t={:.6},{:.6},{:.6} r={:.6},{:.6},{:.6},{:.6} s={:.6},{:.6},{:.6} v={} ro={} m={} tint={},{},{} em={} w={:.6},{:.6},{:.6}{anim_suffix}",
             scene.index_of(id),
             t.x,
             t.y,
@@ -558,6 +633,9 @@ pub fn dump_lines(scene: &Scene) -> Vec<String> {
             tint[1],
             tint[2],
             em,
+            w.x,
+            w.y,
+            w.z,
         ));
     }
     out

@@ -71,6 +71,14 @@ pub const DEFAULT_TINT: [f32; 3] = [0.35, 0.85, 1.0];
 /// 资产实例化默认材质颜色（白，保留 GLB 原材质/顶点色，避免被蓝青染色）。
 pub const DEFAULT_PROP_TINT: [f32; 3] = [1.0, 1.0, 1.0];
 
+/// 实体的骨骼动画播放状态（仅在有值时参与存盘、转储与运行期时间步进）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimState {
+    pub clip: String,
+    pub time: f32,
+    pub speed: f32,
+}
+
 struct Slot {
     generation: u32,
     alive: bool,
@@ -91,6 +99,7 @@ struct Slot {
     visible: bool,
     tint: [f32; 3],
     emissive: f32,
+    anim: Option<AnimState>,
     parent: Option<EntityId>,
     children: Vec<EntityId>,
     local: Transform,
@@ -143,6 +152,7 @@ impl Scene {
         for slot in self.slots.iter_mut() {
             if slot.alive {
                 slot.alive = false;
+                slot.anim = None;
                 slot.parent = None;
                 slot.children.clear();
                 slot.generation = slot.generation.wrapping_add(1);
@@ -260,6 +270,7 @@ impl Scene {
                     visible: true,
                     tint: DEFAULT_TINT,
                     emissive: 0.0,
+                    anim: None,
                     parent: None,
                     children: Vec::new(),
                     local: Transform::IDENTITY,
@@ -274,6 +285,7 @@ impl Scene {
         slot.readonly = false;
         slot.tint = DEFAULT_TINT;
         slot.emissive = 0.0;
+        slot.anim = None;
         slot.parent = parent;
         slot.children.clear();
         slot.local = local;
@@ -316,6 +328,7 @@ impl Scene {
         for e in doomed {
             if let Some(s) = self.slots.get_mut(e.index as usize) {
                 s.alive = false;
+                s.anim = None;
                 s.parent = None;
                 s.children.clear();
                 // 代号自增 ⇒ 旧句柄永久失效（除非它恰好绕满 2^32 代）
@@ -359,6 +372,41 @@ impl Scene {
             s.emissive = intensity.max(0.0);
         }
         Ok(())
+    }
+
+    pub fn anim_of(&self, id: EntityId) -> Result<Option<AnimState>, SceneError> {
+        Ok(self.slot(id)?.anim.clone())
+    }
+
+    pub fn set_anim(&mut self, id: EntityId, anim: Option<AnimState>) -> Result<(), SceneError> {
+        let s = self.slot_mut(id)?;
+        s.anim = anim.map(|mut a| {
+            if !a.time.is_finite() {
+                a.time = 0.0;
+            }
+            if !a.speed.is_finite() {
+                a.speed = 1.0;
+            }
+            a
+        });
+        Ok(())
+    }
+
+    /// 播放态按 `dt` 推进场景内全部实体的动画时间；编辑态保持静止（只读转储哈希逐帧相同）。
+    pub fn step_animations(&mut self, play: bool, dt: f32) {
+        if !play || !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        for slot in &mut self.slots {
+            if !slot.alive {
+                continue;
+            }
+            if let Some(anim) = slot.anim.as_mut() {
+                if anim.speed.is_finite() {
+                    anim.time += dt * anim.speed;
+                }
+            }
+        }
     }
 
     #[cfg(test)]
@@ -434,6 +482,50 @@ impl Scene {
             m *= self.slot(*e)?.local.matrix();
         }
         Ok(m)
+    }
+
+    /// 世界变换（从 `world_matrix` 拆解 T / R / S）。
+    ///
+    /// 层级缩放策略：子局部矩阵左乘上层世界矩阵（`M_world = M_parent * M_local`），
+    /// 局部平移按上层世界缩放/旋转后加到上层位置上，世界朝向沿链右乘（`R_parent * R_local`），
+    /// 世界缩放按上层缩放与子局部缩放相乘（单轴为零时退化为逐轴相乘，不产生 NaN）。
+    pub fn world_transform(&self, id: EntityId) -> Result<Transform, SceneError> {
+        let m = self.world_matrix(id)?;
+        let translation = m.w_axis.truncate();
+        let sx = m.x_axis.truncate().length();
+        let sy = m.y_axis.truncate().length();
+        let sz = m.z_axis.truncate().length();
+        if sx > 1e-6 && sy > 1e-6 && sz > 1e-6 {
+            let (scale, rotation, pos) = m.to_scale_rotation_translation();
+            return Ok(Transform {
+                translation: pos,
+                rotation: rotation.normalize(),
+                scale,
+            });
+        }
+        let mut chain: Vec<EntityId> = vec![id];
+        let mut cur = self.slot(id)?.parent;
+        let mut guard = 0usize;
+        while let Some(p) = cur {
+            chain.push(p);
+            cur = self.slot(p)?.parent;
+            guard += 1;
+            if guard > self.slots.len() + 1 {
+                return Err(SceneError::WouldCycle);
+            }
+        }
+        let mut rotation = Quat::IDENTITY;
+        let mut scale = Vec3::ONE;
+        for e in chain.iter().rev() {
+            let l = self.slot(*e)?.local;
+            rotation = (rotation * l.rotation).normalize();
+            scale *= l.scale;
+        }
+        Ok(Transform {
+            translation,
+            rotation,
+            scale,
+        })
     }
 }
 

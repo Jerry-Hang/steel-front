@@ -114,6 +114,8 @@ impl GameApp {
                 crate::engine::mode::Mode::Play
             },
             selection: None,
+            selections: Vec::new(),
+            ctrl_held: false,
             aipc,
             plugins,
             plugin_cmd_done: false,
@@ -251,6 +253,8 @@ impl GameApp {
             // 哨兵：保证第一帧就上传一次道具几何
             prop_map_gen: u64::MAX,
             prop_custom_project: false,
+            skinned_assets: std::collections::HashMap::new(),
+            soldier_mesh_uploaded: None,
             switch_weapon_at: None,
         }
     }

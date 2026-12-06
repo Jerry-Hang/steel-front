@@ -47,15 +47,18 @@ impl GameApp {
             let view = self.view_info();
             // 先取标量（Copy），再借 scene —— 否则 `wave_info()` 与 `&mut game.scene` 撞车
             let wave_now = self.game.wave_info();
+            let selections = self.selections.clone();
             let mut ctx =
                 crate::engine::plugin::PluginCtx::new(&mut self.game.scene, &mut self.undo, time, dt);
             ctx.selection = self.selection;
+            ctx.selections = selections;
             ctx.gizmo_mode = self.gizmo_mode;
             ctx.tree_filter = self.tree_filter;
             ctx.wave_info = Some(wave_now);
             ctx.view = Some(view);
             self.plugins.run_frame(&mut ctx);
-            self.selection = ctx.selection;
+            self.selections = ctx.selected_ids();
+            self.selection = ctx.selection.or_else(|| self.selections.first().copied());
             self.gizmo_mode = ctx.gizmo_mode;
             self.tree_filter = ctx.tree_filter;
             let bakes = std::mem::take(&mut ctx.bake_requests);
@@ -101,8 +104,10 @@ impl GameApp {
                 },
             };
             let wave_now = self.game.wave_info();
+            let selections = self.selections.clone();
             let mut ctx = crate::engine::plugin::PluginCtx::new(&mut self.game.scene, &mut self.undo, time, dt);
             ctx.selection = self.selection;
+            ctx.selections = selections;
             ctx.gizmo_mode = self.gizmo_mode;
             ctx.tree_filter = self.tree_filter;
             ctx.wave_info = Some(wave_now);
@@ -112,7 +117,8 @@ impl GameApp {
                 plugins.run_command(name, &argv, &mut ctx)
             });
             // 命令可能改了选中项（`scene.spawn` 会接管）与 gizmo 模式 —— 写回持久状态。
-            self.selection = ctx.selection;
+            self.selections = ctx.selected_ids();
+            self.selection = ctx.selection.or_else(|| self.selections.first().copied());
             self.gizmo_mode = ctx.gizmo_mode;
             self.tree_filter = ctx.tree_filter;
             let bakes = std::mem::take(&mut ctx.bake_requests);
@@ -159,13 +165,14 @@ impl GameApp {
                 let time = self.game.time;
                 let dt = self.game.last_dt.max(1e-4);
                 let wave_now = self.game.wave_info();
+                let selections = self.selections.clone();
                 let mut ctx =
                     crate::engine::plugin::PluginCtx::new(&mut self.game.scene, &mut self.undo, time, dt);
                 ctx.selection = self.selection;
+                ctx.selections = selections;
                 ctx.gizmo_mode = self.gizmo_mode;
                 ctx.wave_info = Some(wave_now);
-              ctx.tree_filter = self.tree_filter;
-            ctx.tree_filter = self.tree_filter;
+                ctx.tree_filter = self.tree_filter;
                 ctx.view = Some(view);
                 for one in cmd.split(';') {
                     let mut it = one.split_whitespace();
@@ -180,7 +187,8 @@ impl GameApp {
                         Err(e) => log::warn!("plugin-cmd: {name} 失败：{e}"),
                     }
                 }
-                self.selection = ctx.selection;
+                self.selections = ctx.selected_ids();
+                self.selection = ctx.selection.or_else(|| self.selections.first().copied());
                 self.gizmo_mode = ctx.gizmo_mode;
                 self.tree_filter = ctx.tree_filter;
                 let bakes = std::mem::take(&mut ctx.bake_requests);
@@ -215,7 +223,11 @@ impl GameApp {
             if dt > 1e-6 {
                 self.last_fps = 1.0 / dt.min(0.1) as f64;
             }
-            self.anim_clock += dt.min(0.1);
+            let anim_dt = dt.min(0.1);
+            if self.mode.is_play() {
+                self.anim_clock += anim_dt;
+            }
+            self.game.scene.step_animations(self.mode.is_play(), anim_dt);
             self.camera.mode = CameraMode::Flight;
             // RV3D_NPC_CAM=<i>：把调试机位**吸附到第 i 个 NPC 的斜前方**，坐标由程序算。
             // 存在的理由：我按 `RV3D_NPC_POS` 打出的坐标手算过 13 次机位，全部失败
@@ -666,8 +678,10 @@ impl GameApp {
         if delta_time > 1e-6 {
             self.last_fps = 1.0 / delta_time as f64;
         }
-        // NPC 动画时钟（步态/后坐相位）与尸体老化
-        self.anim_clock += delta_time;
+        // NPC 动画时钟（步态/后坐相位）与尸体老化（编辑态冻结，播放态步进）
+        if self.mode.is_play() {
+            self.anim_clock += delta_time;
+        }
         for c in self.corpses.iter_mut() {
             c.3 += delta_time;
         }
@@ -747,6 +761,7 @@ impl GameApp {
         // 仍按正常节奏走，只是游戏时间不前进。把判断散在调用点会出现"物理跑了但 AI 没跑"
         // 这种半推进状态，是编辑器里最难查的一类 bug。
         let (advance, sim_dt) = crate::engine::mode::step_decision(self.mode, false, delta_time);
+        self.game.scene.step_animations(advance, sim_dt);
         if advance {
             self.game.update(sim_dt, &self.camera);
         }

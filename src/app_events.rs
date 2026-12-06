@@ -29,6 +29,7 @@ impl GameApp {
         let time = self.game.time;
         let view = self.view_info();
         let selection = self.selection;
+        let selections = self.selections.clone();
         let gizmo_mode = self.gizmo_mode;
         let mut ctx = crate::engine::plugin::PluginCtx::new(
             &mut self.game.scene,
@@ -37,6 +38,7 @@ impl GameApp {
             dt,
         );
         ctx.selection = selection;
+        ctx.selections = selections;
         ctx.gizmo_mode = gizmo_mode;
         ctx.tree_filter = self.tree_filter;
         ctx.view = Some(view);
@@ -44,7 +46,8 @@ impl GameApp {
             Ok(msg) => log::info!("key→{name}: {msg}"),
             Err(e) => log::warn!("key→{name} 失败：{e}"),
         }
-        self.selection = ctx.selection;
+        self.selections = ctx.selected_ids();
+        self.selection = ctx.selection.or_else(|| self.selections.first().copied());
         self.gizmo_mode = ctx.gizmo_mode;
         self.tree_filter = ctx.tree_filter;
         let bakes = std::mem::take(&mut ctx.bake_requests);
@@ -234,6 +237,7 @@ impl GameApp {
                         &soldier.indices,
                         skin_attrs.as_deref(),
                     );
+                    self.soldier_mesh_uploaded = Some(Self::default_soldier_path());
                     let tex_desc = soldier
                         .albedo_tex
                         .as_ref()
@@ -423,6 +427,10 @@ impl GameApp {
                 self.toggle_escape_menu();
             }
 
+            WindowEvent::ModifiersChanged(mods) => {
+                self.ctrl_held = mods.state().control_key();
+            }
+
             // 键盘事件：处理 WASD 按键和 ESC 退出
             WindowEvent::KeyboardInput {
                 event:
@@ -434,6 +442,9 @@ impl GameApp {
                 ..
             } => {
                 let pressed = state == ElementState::Pressed;
+                if matches!(key_code, KeyCode::ControlLeft | KeyCode::ControlRight) {
+                    self.ctrl_held = pressed;
+                }
 
                 // 退出确认中：任意非 ESC 按键取消待确认退出
                 if pressed && key_code != KeyCode::Escape && self.game.hud.confirm_quit {
@@ -872,6 +883,7 @@ impl GameApp {
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 if !focused {
+                    self.ctrl_held = false;
                     self.key_state.reset();
                     self.game.set_movement(false, false, false, false);
                     self.dragging = false;

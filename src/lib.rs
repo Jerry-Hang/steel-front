@@ -309,6 +309,10 @@ struct GameApp {
     /// 下一条命令（可能隔好几帧）要还认这个选中项。曾经写成"每帧都设成玩家"，
     /// 结果 `spawn → drag` 把玩家拖走了、新实体留在原点 —— 日志里两个都对，文件里是错的。
     selection: Option<crate::engine::scene::EntityId>,
+    /// 编辑器/AI 多选集合（`Ctrl` 加选与 `scene.select_many` 共用）。
+    selections: Vec<crate::engine::scene::EntityId>,
+    /// `Ctrl` 修饰键是否按下（编辑态左键加选使用）。
+    ctrl_held: bool,
     /// AI 控制面（引擎化 P5）：`RV3D_AIPC=<端口>` 时开，默认关。
     ///
     /// 网络线程只做字符串进出，命令经通道交给主线程执行 —— 与编辑器按钮**同一张表、
@@ -543,6 +547,10 @@ struct GameApp {
     prop_map_gen: u64,
     /// 上次上传道具时是否处于自定义工程接管态（变化时立即重建道具几何）。
     prop_custom_project: bool,
+    /// 按需载入的带骨骼网格缓存（`Scene` 实体按路径复用，`custom_project` 与编辑器路径共用）。
+    skinned_assets: std::collections::HashMap<String, Option<crate::app_assets::LoadedSoldierAsset>>,
+    /// 当前已上传到 `Renderer` 士兵槽位的资产路径。
+    soldier_mesh_uploaded: Option<String>,
     /// 延迟自动切枪（测试用）：(目标武器号, 触发时刻)
     switch_weapon_at: Option<(usize, f32)>,
 }

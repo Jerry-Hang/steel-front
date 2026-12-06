@@ -34,6 +34,7 @@ const DIM: Color = Color::new(0.55, 0.57, 0.62, 1.0);
 /// 生成场景树面板的 quad。返回的列表直接 append 到 HUD quad 里。
 ///
 /// `ui_scale` 与 HUD 同源（`HudState::ui_scale()`），保证 720p/1600p 下比例一致。
+#[cfg(test)]
 pub fn panel_quads(
     scene: &Scene,
     selection: Option<EntityId>,
@@ -43,6 +44,51 @@ pub fn panel_quads(
     screen_h: f32,
     ui_scale: f32,
 ) -> Vec<Quad> {
+    let single: [EntityId; 1];
+    let slice: &[EntityId] = match selection {
+        Some(id) => {
+            single = [id];
+            &single
+        }
+        None => &[],
+    };
+    panel_quads_multi(scene, slice, filter, scroll, screen_w, screen_h, ui_scale)
+}
+
+/// 切换或替换编辑器的多选集合（纯函数：`Ctrl` 加选点击场景树或视口实体共用）。
+pub fn toggle_or_set_selection(
+    current: &mut Vec<EntityId>,
+    hit: Option<EntityId>,
+    additive: bool,
+) -> Option<EntityId> {
+    if !additive {
+        current.clear();
+        if let Some(id) = hit {
+            current.push(id);
+        }
+        return hit;
+    }
+    if let Some(id) = hit {
+        if let Some(pos) = current.iter().position(|x| *x == id) {
+            current.remove(pos);
+        } else {
+            current.push(id);
+        }
+    }
+    current.last().copied()
+}
+
+/// 支持多选高亮的场景树与检视面板 quad 生成（与单选共用同一份排版）。
+pub fn panel_quads_multi(
+    scene: &Scene,
+    selections: &[EntityId],
+    filter: TreeFilter,
+    scroll: usize,
+    screen_w: f32,
+    screen_h: f32,
+    ui_scale: f32,
+) -> Vec<Quad> {
+    let primary = selections.first().copied();
     let mut q = Vec::new();
     let s = ui_scale;
     let w = PANEL_W * s;
@@ -54,8 +100,13 @@ pub fn panel_quads(
     let text_scale = 2.0 * s;
     crate::ui::render_text("场景树", x + PAD * s, y, HEAD, text_scale, &mut q);
     y += ROW_H * s + 2.0 * s;
+    let header = if selections.len() > 1 {
+        format!("实体 {} ({}) 选{}", scene.len(), filter.name(), selections.len())
+    } else {
+        format!("实体 {} ({})", scene.len(), filter.name())
+    };
     crate::ui::render_text(
-        &format!("实体 {} ({})", scene.len(), filter.name()),
+        &header,
         x + PAD * s,
         y,
         DIM,
@@ -73,10 +124,6 @@ pub fn panel_quads(
     // 🔴 行序来自 `tree_rows`（与命中判定同一份）
     let rows = tree_rows(scene, filter);
     let total = rows.len();
-    // 🔴 只画窗口内的行；窗口由 `tree_window` 夹紧（过滤变化后自动回到合法范围）。
-    // 上界**完全来自窗口切片**：原来这里还有一个 `shown >= MAX_ROWS` 的 break，
-    // 我以为删掉切片能测出"面板无界"，结果 break 兜住了 ⇒ 那条注入没有区分度。
-    // 现在 break 删掉了，切片是唯一上界。
     let win = tree_window(scroll, total);
     let first = win.start;
     let (wstart, wend) = (win.start, win.end);
@@ -84,22 +131,22 @@ pub fn panel_quads(
         let Ok(local) = scene.local(id) else {
             continue;
         };
-        let is_sel = selection == Some(id);
+        let is_sel = selections.contains(&id);
         if is_sel {
             q.push(Quad::new(
                 Rect::new(x + 2.0 * s, y - 3.0 * s, w - 4.0 * s, ROW_H * s),
                 ROW_SEL,
             ));
         }
-        let t = local.translation;
-        // 行首 id，接着世界坐标（世界坐标由调用方保证是"能读"的两位小数）
-        let line = format!(
-            "#{} {:.1} {:.1} {:.1}",
-            scene.index_of(id),
-            t.x,
-            t.y,
-            t.z
-        );
+        let t = scene
+            .world_matrix(id)
+            .map(|m| m.w_axis.truncate())
+            .unwrap_or(local.translation);
+        let pfx = match scene.parent(id) {
+            Ok(Some(p)) => format!("#{}->#{}", scene.index_of(id), scene.index_of(p)),
+            _ => format!("#{}", scene.index_of(id)),
+        };
+        let line = format!("{pfx} {:.1} {:.1} {:.1}", t.x, t.y, t.z);
         crate::ui::render_text(
             &line,
             x + PAD * s,
@@ -131,12 +178,12 @@ pub fn panel_quads(
             &mut q,
         );
     }
-    // 底部：检视块（选中实体的坐标 / 层级 / 可见性 / 材质 / 变换与光照按钮）
-    let lines = inspector_lines(scene, selection);
-    let can_edit_mat = selection
+    // 底部：检视块（选中实体的坐标 / 层级 / 可见性 / 材质 / 变换与光照与层级按钮）
+    let lines = inspector_lines(scene, primary);
+    let can_edit_mat = primary
         .is_some_and(|id| scene.is_alive(id) && !scene.is_readonly(id));
     let btn_reserve = if can_edit_mat {
-        (ROW_H * 2.0 + 10.0) * s
+        (ROW_H * 3.0 + 18.0) * s
     } else {
         0.0
     };
@@ -152,7 +199,7 @@ pub fn panel_quads(
         );
     }
     if can_edit_mat {
-        let tint = selection
+        let tint = primary
             .and_then(|id| scene.tint_of(id).ok())
             .unwrap_or(crate::engine::scene::DEFAULT_TINT);
         for (kind, r, label) in inspector_buttons_layout(screen_w, screen_h, s) {
@@ -563,6 +610,9 @@ pub enum InspectorButton {
     CycleTint,
     EmissiveUp,
     EmissiveDown,
+    CycleParent,
+    ClearParent,
+    StepAnim,
 }
 
 /// 材质预设轮换表（面板点击直接通过同一命令表 `scene.set_tint` 写入）。
@@ -591,7 +641,7 @@ pub fn inspector_buttons_layout(
     screen_w: f32,
     screen_h: f32,
     ui_scale: f32,
-) -> [(InspectorButton, Rect, &'static str); 6] {
+) -> [(InspectorButton, Rect, &'static str); 9] {
     let s = ui_scale;
     let w = PANEL_W * s;
     let x = (screen_w - w).max(0.0);
@@ -599,30 +649,46 @@ pub fn inspector_buttons_layout(
     let gap = 6.0 * s;
     let bw = ((inner_w - gap * 2.0) / 3.0).max(12.0 * s);
     let bh = ROW_H * s;
-    let by = screen_h - bh - PAD * s;
-    let ty = by - bh - gap;
+    let y2 = screen_h - bh - PAD * s;
+    let y1 = y2 - bh - gap;
+    let y0 = y1 - bh - gap;
     [
-        (InspectorButton::StepPosX, Rect::new(x + PAD * s, ty, bw, bh), "X+"),
+        (InspectorButton::StepPosX, Rect::new(x + PAD * s, y0, bw, bh), "X+"),
         (
             InspectorButton::StepYaw,
-            Rect::new(x + PAD * s + (bw + gap), ty, bw, bh),
+            Rect::new(x + PAD * s + (bw + gap), y0, bw, bh),
             "YAW+",
         ),
         (
             InspectorButton::StepSunAzim,
-            Rect::new(x + PAD * s + (bw + gap) * 2.0, ty, bw, bh),
+            Rect::new(x + PAD * s + (bw + gap) * 2.0, y0, bw, bh),
             "SUN+",
         ),
-        (InspectorButton::CycleTint, Rect::new(x + PAD * s, by, bw, bh), "TINT"),
+        (InspectorButton::CycleTint, Rect::new(x + PAD * s, y1, bw, bh), "TINT"),
         (
             InspectorButton::EmissiveUp,
-            Rect::new(x + PAD * s + (bw + gap), by, bw, bh),
+            Rect::new(x + PAD * s + (bw + gap), y1, bw, bh),
             "EM+",
         ),
         (
             InspectorButton::EmissiveDown,
-            Rect::new(x + PAD * s + (bw + gap) * 2.0, by, bw, bh),
+            Rect::new(x + PAD * s + (bw + gap) * 2.0, y1, bw, bh),
             "EM-",
+        ),
+        (
+            InspectorButton::CycleParent,
+            Rect::new(x + PAD * s, y2, bw, bh),
+            "PAR+",
+        ),
+        (
+            InspectorButton::ClearParent,
+            Rect::new(x + PAD * s + (bw + gap), y2, bw, bh),
+            "UNPAR",
+        ),
+        (
+            InspectorButton::StepAnim,
+            Rect::new(x + PAD * s + (bw + gap) * 2.0, y2, bw, bh),
+            "ANIM+",
         ),
     ]
 }
@@ -673,8 +739,11 @@ pub fn begin_drag(
     let Ok(local) = scene.local(id) else {
         return (Some(id), None);
     };
-    // 旋转模式：只要点在物体上就开始转（不需要"抓住某根轴"——
-    // 绕 Y 的旋转把手在屏幕上是绕中心的一个圆环，点环上任何位置都等价于记录起始角度）。
+    let world_pos = scene
+        .world_matrix(id)
+        .map(|m| m.w_axis.truncate())
+        .unwrap_or(local.translation);
+    // 旋转模式：只要点在物体上就开始转
     if mode == crate::engine::gizmo::Mode::Rotate {
         return (
             Some(id),
@@ -687,7 +756,7 @@ pub fn begin_drag(
             }),
         );
     }
-    let Some(axis) = crate::engine::gizmo::pick_axis_at_screen(local.translation, view, ndc.0, ndc.1)
+    let Some(axis) = crate::engine::gizmo::pick_axis_at_screen(world_pos, view, ndc.0, ndc.1)
     else {
         return (Some(id), None);
     };
@@ -703,7 +772,7 @@ pub fn begin_drag(
             ndc.0,
             ndc.1,
         );
-        let Some(drag) = crate::engine::gizmo::TranslateDrag::begin(axis, local.translation, o, d)
+        let Some(drag) = crate::engine::gizmo::TranslateDrag::begin(axis, world_pos, o, d)
         else {
             return (Some(id), None);
         };
@@ -728,7 +797,7 @@ pub fn begin_drag(
         ndc.0,
         ndc.1,
     );
-    match crate::engine::gizmo::TranslateDrag::begin(axis, local.translation, o, d) {
+    match crate::engine::gizmo::TranslateDrag::begin(axis, world_pos, o, d) {
         Some(drag) => (
             Some(id),
             Some(EditorDrag {
@@ -740,10 +809,7 @@ pub fn begin_drag(
     }
 }
 
-/// 拖动中的一步：算出新平移并写回场景。返回是否真的写了。
-///
-/// 写回时保留旋转与缩放（只改平移）—— gizmo 现在只有平移轴，若把 rot/scale 一起覆盖，
-/// 用户在这个阶段做的旋转会在下一次拖动时静默丢失。
+/// 拖动中的一步：在世界空间求新位置/朝向再换算回局部写回场景。
 pub fn update_drag(
     scene: &mut Scene,
     view: &crate::engine::gizmo::ViewInfo,
@@ -752,6 +818,10 @@ pub fn update_drag(
 ) -> bool {
     let Ok(local) = scene.local(ed.entity) else {
         return false;
+    };
+    let parent_world = match scene.parent(ed.entity) {
+        Ok(Some(p)) => scene.world_matrix(p).unwrap_or(glam::Mat4::IDENTITY),
+        _ => glam::Mat4::IDENTITY,
     };
     match ed.kind {
         DragKind::Translate(drag) => {
@@ -765,14 +835,15 @@ pub fn update_drag(
                 ndc.0,
                 ndc.1,
             );
-            let Some(moved) = drag.drag(o, d) else {
+            let Some(moved_world) = drag.drag(o, d) else {
                 return false;
             };
+            let local_pos = parent_world.inverse().transform_point3(moved_world);
             scene
                 .set_local(
                     ed.entity,
                     crate::engine::scene::Transform {
-                        translation: moved,
+                        translation: local_pos,
                         ..local
                     },
                 )
@@ -792,9 +863,6 @@ pub fn update_drag(
             let Some(moved) = drag.drag(o, dd) else {
                 return false;
             };
-            // 沿轴的位移（米）→ 倍率。用 `|moved - start|` 在轴上的投影，
-            // 而不是 `|moved|`：物体不在原点时后者会把离原点的距离也算进去。
-            // `TranslateDrag::drag` 返回的是**新平移**，沿轴位移 = 新平移在轴上减起点。
             let delta = (moved - drag.start_translation()).dot(drag.axis().dir());
             let f = crate::engine::gizmo::scale_factor_from_drag(delta);
             scene
@@ -811,16 +879,32 @@ pub fn update_drag(
             start_ndc,
             start_rotation,
         } => {
+            let world_pos = scene
+                .world_matrix(ed.entity)
+                .map(|m| m.w_axis.truncate())
+                .unwrap_or(local.translation);
             let Some(d) =
-                crate::engine::gizmo::rotate_delta_y(local.translation, view, start_ndc, ndc)
+                crate::engine::gizmo::rotate_delta_y(world_pos, view, start_ndc, ndc)
             else {
                 return false;
             };
+            let parent_rot = match scene.parent(ed.entity) {
+                Ok(Some(p)) => scene
+                    .world_transform(p)
+                    .map(|wt| wt.rotation)
+                    .unwrap_or(glam::Quat::IDENTITY),
+                _ => glam::Quat::IDENTITY,
+            };
+            let rot = (parent_rot.inverse()
+                * glam::Quat::from_rotation_y(d)
+                * parent_rot
+                * start_rotation)
+                .normalize();
             scene
                 .set_local(
                     ed.entity,
                     crate::engine::scene::Transform {
-                        rotation: glam::Quat::from_rotation_y(d) * start_rotation,
+                        rotation: rot,
                         ..local
                     },
                 )
@@ -1362,5 +1446,31 @@ mod tests {
             lots <= base + 200,
             "面板应只比满屏多一行提示，实际 base={base} lots={lots}"
         );
+    }
+
+    #[test]
+    fn ctrl_multi_select_toggles_and_highlights_multiple_rows() {
+        let s = scene_with(4);
+        let ids: Vec<_> = s.iter_alive().map(|(id, _)| id).collect();
+        let mut sel = Vec::new();
+        assert_eq!(toggle_or_set_selection(&mut sel, Some(ids[0]), false), Some(ids[0]));
+        assert_eq!(toggle_or_set_selection(&mut sel, Some(ids[2]), true), Some(ids[2]));
+        assert_eq!(toggle_or_set_selection(&mut sel, Some(ids[3]), true), Some(ids[3]));
+        assert_eq!(sel, vec![ids[0], ids[2], ids[3]]);
+        // Ctrl 点击空白处不能把已有选择集清掉
+        assert_eq!(toggle_or_set_selection(&mut sel, None, true), Some(ids[3]));
+        assert_eq!(sel.len(), 3);
+        let q = panel_quads_multi(&s, &sel, TreeFilter::All, 0, 1280.0, 720.0, 1.0);
+        let sel_rows = q
+            .iter()
+            .filter(|x| x.color.r == ROW_SEL.r && x.color.g == ROW_SEL.g && x.color.b == ROW_SEL.b)
+            .count();
+        assert_eq!(sel_rows, 3, "多选 3 项应在场景树画出 3 行高亮");
+        // 再 Ctrl 点击 #2 应取消其选中
+        toggle_or_set_selection(&mut sel, Some(ids[2]), true);
+        assert_eq!(sel, vec![ids[0], ids[3]]);
+        // 非加选点空白应清空
+        assert_eq!(toggle_or_set_selection(&mut sel, None, false), None);
+        assert!(sel.is_empty());
     }
 }

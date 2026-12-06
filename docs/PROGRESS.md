@@ -7714,3 +7714,52 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 
 
+---
+
+### 2026-12-06 · 第 7 批（引擎线）收尾：层级变换继承 / 多选批量编辑 / 骨骼动画时间轴（GPU 第 4 步）
+
+⚠ 环境限制说明：本机（Arch Linux）未安装 `vulkan-validation-layers` 包且无 root 权限，**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。
+
+#### 1. 层级（`parent`）可编辑 + 变换继承 + 防环
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs)：明确且落地世界变换继承策略 `M_world = M_parent * M_local`（位置 `t_w = t_p + r_p * (s_p * t_l)`、朝向 `r_w = r_p * r_l`、缩放乘法叠加 `s_w = s_p * s_l`；`world_matrix` 遇零缩放退回局部旋转矩阵）；`Scene::set_parent` 保留成环拒接（`ParentError::WouldCycle`）且拒绝时不改任何状态。
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：`dump_lines` 在 `parent` 之外同步输出世界坐标 `w={wx:.6},{wy:.6},{wz:.6}`，保证重挂上一级或改上级变换必反映到编辑态哈希；`to_toml` / `from_toml` 完整保留父子链。
+  - [gizmo.rs](file:///home/jerry/Work/steel-front/src/engine/gizmo.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：统一命令表注册 `scene.set_parent <child_id> <parent_id|-1>`（进 `UndoStack`），检视面板新增 `PAR+` / `UNPAR` 按钮走同一命令；拾取、拖拽世界→局部换算、`editor_prop_signature`、`editor_prop_placements` 全数切至 `world_transform` / `world_matrix`。
+- **验证**：
+  - [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) `parent_world_transform_propagates_translation_rotation_and_scale_to_props`：验证父级平移/旋转/缩放乘法继承与预期公式逐分量一致。
+  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) `set_parent_command_rejects_cycles_and_preserves_dump_hash`：验证三节点成环（`A→B→C→A`）返回 `Err` 且 `dump_lines` 哈希不变、重挂/解挂可撤销并存盘逐项还原。
+  - 两条能红判据（`editor_prop_placements` 忽略上级变换、`WouldCycle` 判环失效）均已记账并用 `inject_check.py --only` 实测 **RED**。
+  - 无头 iGPU 截图（`1280x720`, `RV3D_EDIT=1 RV3D_NO_HUD=1`）：`b7_t1_noparent.png` → `b7_t1_parented.png`，仅子实体（金属桶）随上级旋转平移，变化 **`7,798 / 921,600 px (0.8461%)`**（`bbox=(558..688, 322..414)`，`inside=7,798/12,183`），包围盒外 **`0 / 909,417 px (0.0000%)`**。
+
+#### 2. 多选与批量编辑
+- **改动**：
+  - [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs) / [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs)：编辑器接入 `Ctrl` 状态追踪（`ModifiersChanged` 与左/右 `Control`，失焦清零），支持 `Ctrl`+点击场景树及 3D 视口多选，`panel_quads_multi` 高亮全部选中行并在检视面板点击时转发当前选集。
+  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：`PluginCtx` 维护 `selections`；注册 `scene.select_many <id,id,...>` 与 `scene.set_tint_many <r> <g> <b>`，升级 `scene.nudge` 同时支持 `<dx> <dy> <dz>` 批量位移及原有 `<X|Y|Z> <delta>`；整批变更按单次 `UndoStack` 原子撤销；`scene.dump` 输出选中集合 `selected=#...`。
+- **验证**：
+  - `ctrl_multi_select_toggles_and_highlights_multiple_rows`（场景树多选切换与多行高亮）与 `multi_select_nudge_and_tint_many_appear_in_dump_and_undo_atomically`（3 实体批量着色 + 批量位移 → 单次 `scene.undo` 回到逐位初值与原 `dump_lines` 哈希）。
+  - 能红判据（`scene_io::replace_scene_from` 仅还原 `take(1)` 首实体）已记账并实测 **RED**。
+  - 无头 iGPU 截图（`1280x720`）：`b7_t2_before.png` → `b7_t2_after.png`（对 3 个实体批量位移/染红），变化 **`169,548 / 921,600 px (18.3971%)`**（`bbox=(430..1125, 9..431)`，`inside=169,548/294,408`），包围盒外 **`0 / 627,192 px (0.0000%)`**。
+
+#### 3. 骨骼动画时间轴播放（GPU 骨骼第 4 步）
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `AnimState { clip, time, speed }`（含 `anim_of` / `set_anim` / `step_animations(play, dt)`），持久化 `anim_clip` / `anim_time` / `anim_speed`（兼容内联 `anim = { clip = ..., time = ..., speed = ... }`），`dump_lines` 输出 `anim=...`。
+  - [anim.rs](file:///home/jerry/Work/steel-front/src/engine/anim.rs) / [app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `AnimationClip`、`parse_glb_clips`、`pose_matrices_for(&clip, eval_t)`、`posed_vertices_at_clip` 与 `cached_skinned_asset`；注册 `scene.set_anim <id> <clip> <time> <speed>` 与检视面板 `ANIM+` 按钮；仅 Play 态以 `dt` 推进时间轴，Edit 态完全冻结；`custom_project` 下每帧采骨骼姿势写入 `set_soldier_joint_poses` → `upload_soldier_joints` SSBO（`RV3D_NO_GPU_SKIN=1` 回退 CPU 对应 clip 顶点变换）。
+  - [renderer/parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs) / [renderer/record.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/record.rs)：新增 `replace_soldier_mesh`（固定容量复写 + 5s 有界围栏等待，不销毁在飞句柄）；将 `has_chunks` 与 `has_soldier` 绘制从 `if prop_index_count > 0` 内独立移出（无道具自定义工程下为 `pipeline_layout` 补绑 `descriptor_sets`），修复纯骨骼工程 0 道具时跳过绘制的问题。
+- **验证**：
+  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs) `soldier_joint_buffer_matches_cpu_anim_at_t0_and_t05`（`t=0` 与 `t=0.5` GPU 关节 SSBO 与 CPU 采样误差 `< 1e-6`）与 [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) `anim_playback_steps_in_play_and_freezes_in_edit_with_roundtrip`；能红判据（`step_animations` 将时间步进写成 `+= 0.0`）实测 **RED** 并已记账。
+  - 无头 iGPU 动画与一致性取证（`tools/fixtures/skinned_bar.glb`，`RV3D_CAM='fly:0,1.2,-4.5:180,6'`, `1280x720`, `RV3D_NO_HUD=1`）：
+    - Edit 态静止对照（`t=0.0` → `t=1.042` GPU 蒙皮）：变化 **`8,912 / 921,600 px (0.9670%)`**（`bbox=(614..715, 271..438)`），区域外 **`0 / 904,464 px (0.0000%)`**；
+    - `t=1.042` GPU vs `RV3D_NO_GPU_SKIN=1` CPU 回退：三角主体以上（`y < 424`）**`0 / 542,720 px` 逐像素一致**（地面阴影区 `y=424..437` 仅 `32 px`、`max_abs=3`，因阴影 pass 仍直读未蒙皮顶点缓冲）；
+    - Play 态真时间轴步进（`anim_speed=1.0`，`0.2s` vs `0.9s` 两帧）：变化 **`8,604 / 921,600 px (0.9336%)`**（`bbox=(614..712, 215..438)`），区域外 **`0 / 899,424 px (0.0000%)`**；
+    - `RV3D_EDIT_PROOF=1` 帧级自证（`anim_speed=1.0`，帧 `60/120/180`）：Edit 态哈希冻结在 **`391a7baa7824f408`**，Play 态递进 **`8f22c782e4ab359e` → `6a7022f5a0d75b68` → `9dcd768c878a852e`**。
+
+#### 4. 基线像素零差异、5 轮性能与全套门禁
+- **基线零退化对照**（最终代码修改后实跑，对照 `9aac732` 基线）：
+  - 默认城市 `900x560`：`0 / 504,000 (0.0000%)`，`MAD = 0.0000`；
+  - 默认静态士兵 GPU vs 基线 `900x560`：`0 / 504,000 (0.0000%)`，`MAD = 0.0000`；
+  - 默认静态士兵 GPU vs `RV3D_NO_GPU_SKIN=1` CPU：`0 / 504,000 (0.0000%)`（`1280x720` 下同测亦为 `0 / 921,600`）。
+- **5 轮 iGPU 无头吞吐对照**（`scripts/perf_run.sh -Secs 12 -Extra "RV3D_GPU=igpu,RV3D_HEADLESS=1"`，`t >= 3.0s` 稳态 `n=8`）：
+  - **改前（`BEFORE`，5 轮中位 `11.40 fps`，区间 `[11.20, 11.40]`，噪声底 `1.75%`）**：`11.30 / 11.40 / 11.20 / 11.40 / 11.40`（`perf_20261206_103855..104006.log`）
+  - **改后（`AFTER`，5 轮中位 `11.30 fps`，区间 `[11.25, 11.40]`，噪声底 `1.33%`）**：`11.40 / 11.30 / 11.25 / 11.30 / 11.30`（`perf_20261206_234250..234403.log`）
+  - **差值**：`-0.10 fps (-0.88%)`，完全落在改前 `[11.20, 11.40]` 噪声底（`1.75%`）内，对默认玩法路径零性能回归。
+- **门禁与资产完整性**：7 个 `assets/*.spv` 全部 `sha256sum` 与基线逐字节一致；`AGENTS.md` 更新为 `48` 条生产命令（`grep -c add_command = 51`）与 `claim_coverage 207 / 209`；**本机验证层不可用 ⇒ VUID 项不适用**。

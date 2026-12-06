@@ -3428,3 +3428,63 @@ fn soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders() {
         "descriptors.rs 必须同步声明 binding 14 与 max_frames * 3 个 STORAGE_BUFFER"
     );
 }
+
+/// 🔴 任务 3：在 `time=0.0` 与 `time=0.5` 两个采样下，GPU 关节矩阵缓冲写入结果与 CPU 期望值误差 `< 1e-6`。
+#[test]
+fn soldier_joint_buffer_matches_cpu_anim_at_t0_and_t05() {
+    let bytes = std::fs::read("tools/fixtures/skinned_bar.glb")
+        .expect("读取 tools/fixtures/skinned_bar.glb 失败");
+    let asset = crate::app_assets::parse_soldier_glb_bytes(&bytes)
+        .expect("解析骨骼测试资产失败");
+    let sd = asset.skin_data.as_ref().expect("skinned_bar 必须带骨骼");
+    let clip_name = sd.default_clip_name();
+    assert_eq!(clip_name, "rigAction");
+
+    let mut worst_err = 0.0f32;
+    let mut gpu_samples = Vec::new();
+    for t in [0.0f32, 0.5f32] {
+        let gpu_mats = sd.pose_matrices_for(clip_name, t);
+        let (chs, _) = sd.clip_channels(clip_name);
+        let cpu_worlds = crate::engine::anim::sample_pose_worlds_cached(
+            &sd.node_parents,
+            &sd.base_locals,
+            chs,
+            t,
+        );
+        let mut gpu_buf = vec![0u8; SOLDIER_JOINT_BUF_BYTES as usize];
+        Renderer::init_joint_buffer_identity(&mut gpu_buf);
+        let wrote = Renderer::write_soldier_joints_frame(&mut gpu_buf, &[&gpu_mats], 0);
+        assert_eq!(wrote, 1);
+
+        let mut uploaded_j1 = [0.0f32; 16];
+        for (k, &node) in sd.joint_nodes.iter().enumerate() {
+            let expected = cpu_worlds[node] * sd.skin.inverse_bind[k];
+            let expected_arr = expected.to_cols_array();
+            let off = k * SOLDIER_JOINT_MAT_BYTES;
+            for c in 0..16 {
+                let p = off + c * 4;
+                let got = f32::from_le_bytes([
+                    gpu_buf[p],
+                    gpu_buf[p + 1],
+                    gpu_buf[p + 2],
+                    gpu_buf[p + 3],
+                ]);
+                worst_err = worst_err.max((got - expected_arr[c]).abs());
+                if k == 1 {
+                    uploaded_j1[c] = got;
+                }
+            }
+        }
+        gpu_samples.push(uploaded_j1);
+    }
+    assert!(
+        worst_err < 1e-6,
+        "t=0 与 t=0.5 关节缓冲与 CPU 期望最大误差={worst_err} >= 1e-6"
+    );
+    let diff_0_05: f32 = gpu_samples[0]
+        .iter()
+        .zip(&gpu_samples[1])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(diff_0_05 > 0.1, "t=0 与 t=0.5 关节矩阵应明显不同，实际 {diff_0_05}");
+}

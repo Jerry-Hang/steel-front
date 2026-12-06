@@ -658,7 +658,9 @@ impl Renderer {
         //      identity 实例取 PROP_INSTANCE_INDEX：位姿已在 CPU 烘进顶点，GPU 侧不需要
         //      逐实例矩阵；该槽 tint.w=Shape::Authored.tag() 让片元跳过程序化立面加工。
         //      分桶动机与实测收益见 `engine::props::merge_binned`（道具曾占整帧约 40%）。
-        if self.prop_index_count > 0 && self.prop_vertex_count > 0 && !self.prop_bins.is_empty() {
+        let stats_on = crate::syscfg::is_set("RV3D_PROP_STATS");
+        let has_props = self.prop_index_count > 0 && self.prop_vertex_count > 0 && !self.prop_bins.is_empty();
+        if has_props {
             unsafe {
                 self.device.cmd_bind_pipeline(
                     command_buffer,
@@ -694,7 +696,6 @@ impl Renderer {
                 // 距离直方图只在 RV3D_PROP_STATS=1 时统计（默认零成本）：
                 // 回答"按距离剔除还有多少可剔"——`noprops` 实测 +37%（2026-09-26 新尺子），
                 // 道具仍是最大单项，但**剔除半径**该定在哪要靠这个分布说话。
-                let stats_on = crate::syscfg::is_set("RV3D_PROP_STATS");
                 let mut dist_bins = [0u32; 3]; // <200m / 200..400m / >=400m（XZ 平面距离）
                 let mut drawn_bins = 0u32;
                 let mut far_bins: Vec<usize> = Vec::new();
@@ -853,9 +854,61 @@ impl Renderer {
                     }
                     }
                 }
+                // 第②条判据（RV3D_PROP_STATS=1）：每帧实际提交了多少桶/三角形。
+                // 存在的理由：道具是已知最大单项（关掉道具 fps 68.8→184.7），
+                // 但机制一直靠猜。先回答"到底提交了多少"，再看是**剔除粒度**问题
+                // （提交量远超屏幕能分辨的量）还是**逐 draw call 开销**（量不大但时间高）。
+                {
+                    use std::sync::atomic::{AtomicU32, Ordering};
+                    static TICK: AtomicU32 = AtomicU32::new(0);
+                    if stats_on && TICK.fetch_add(1, Ordering::Relaxed) % 120 == 0 {
+                        let max_bin = self
+                            .prop_bins
+                            .iter()
+                            .map(|b| b.index_count / 3)
+                            .max()
+                            .unwrap_or(0);
+                        log::info!(
+                            "propdraw: 桶 {drawn_bins}/{} 可见；提交三角形 {drawn_tris}；单桶最大 {max_bin}；顶点区间合计 {drawn_vert_span}（顶点总数 {}）；距离 <200m {} / 200-400m {} / >=400m {}",
+                            self.prop_bins.len(),
+                            self.prop_vertex_count,
+                            dist_bins[0],
+                            dist_bins[1],
+                            dist_bins[2]
+                        );
+                    }
+                }
+            }
+        }
+        // 🏙 **整城 chunk** 与 🪖 **士兵 GLB** 独立于道具是否存在：自定义工程仅有角色无道具时，
+        // 若挂在 `has_props` 内会整段跳过绘制；无道具路径上且前面若走过 `mesh_pipeline`，
+        // 必须为 `pipeline_layout` 重新绑定 `descriptor_sets`（有道具时已绑定过，不重复）。
+        let has_chunks = self.chunk_index_count > 0 && !self.chunk_bins.is_empty();
+        let has_soldier = self.soldier_drawn > 0
+            && self.soldier_index_count > 0
+            && self.soldier_vertex_buffer != vk::Buffer::null();
+        if has_chunks || has_soldier {
+            unsafe {
+                if !has_props {
+                    self.device.cmd_bind_descriptor_sets(
+                        command_buffer,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.pipeline_layout,
+                        0,
+                        &descriptor_sets,
+                        &[],
+                    );
+                }
                 // 🏙 **整城 chunk**（2026-11-04）：独立缓冲、独立分块剔除。
                 // 与道具分开是为了让"多块合并"不再和道具共用顶点区间记录（那是悬空大板的来源）。
-                if self.chunk_index_count > 0 && !self.chunk_bins.is_empty() {
+                if has_chunks {
+                    if !has_props {
+                        self.device.cmd_bind_pipeline(
+                            command_buffer,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.pipeline,
+                        );
+                    }
                     let cvb = [self.chunk_vertex_buffer];
                     let coff = [0u64];
                     self.device.cmd_bind_vertex_buffers(command_buffer, 0, &cvb, &coff);
@@ -895,15 +948,17 @@ impl Renderer {
                     // VB/IB，若不复原，后面的士兵/粒子等绘制会拿 chunk 的缓冲去解自己的索引
                     // ⇒ 屏幕上出现**与 chunk 数量无关、也与具体哪一块无关**的大块畸形几何
                     // （现场就是"天空里两块米色大板"，且留一法/单块加载都测不出来）。
-                    let pvb2 = [self.prop_vertex_buffer];
-                    let poff2 = [0u64];
-                    self.device.cmd_bind_vertex_buffers(command_buffer, 0, &pvb2, &poff2);
-                    self.device.cmd_bind_index_buffer(
-                        command_buffer,
-                        self.prop_index_buffer,
-                        0,
-                        vk::IndexType::UINT32,
-                    );
+                    if has_props {
+                        let pvb2 = [self.prop_vertex_buffer];
+                        let poff2 = [0u64];
+                        self.device.cmd_bind_vertex_buffers(command_buffer, 0, &pvb2, &poff2);
+                        self.device.cmd_bind_index_buffer(
+                            command_buffer,
+                            self.prop_index_buffer,
+                            0,
+                            vk::IndexType::UINT32,
+                        );
+                    }
                 }
                 // 🪖 士兵 GLB（2026-09-13）：**一次 draw 画完所有实例**。
                 //
@@ -911,17 +966,9 @@ impl Renderer {
                 // 每个 NPC 只占一个实例矩阵。`cmd_draw_indexed` 的实例数（第 2 个参数）
                 // 就是为这个准备的，枪模已经在用同一条路（只是它固定传 1）。
                 //
-                // 管线用 `self.pipeline`：它就是传统 VERTEX 管线（`vs_main`/`fs_main`），
-                // `depth_test` 是开的 —— 世界里的士兵必须被墙挡住（枪那条是 OFF，
-                // 因为它要恒在 HUD 之上）。这个管线在 mesh 可用时同样被无条件创建，
-                // 道具/地面也一直在用它。
-                //
                 // ⚠️ `soldier_drawn` 由 `upload_soldiers` 写；为 0 时整段跳过，
                 // 于是"没上传网格"时行为与改动前**逐字节一致**（NPC 仍只有 18 段箱体）。
-                if self.soldier_drawn > 0
-                    && self.soldier_index_count > 0
-                    && self.soldier_vertex_buffer != vk::Buffer::null()
-                {
+                if has_soldier {
                     let use_skin = self.gpu_skin_enabled
                         && self.soldier_has_skin
                         && self.soldier_skin_pipeline != vk::Pipeline::null()
@@ -960,30 +1007,6 @@ impl Renderer {
                         0,
                         SOLDIER_INSTANCE_BASE,
                     );
-                }
-                // 第②条判据（RV3D_PROP_STATS=1）：每帧实际提交了多少桶/三角形。
-                // 存在的理由：道具是已知最大单项（关掉道具 fps 68.8→184.7），
-                // 但机制一直靠猜。先回答"到底提交了多少"，再看是**剔除粒度**问题
-                // （提交量远超屏幕能分辨的量）还是**逐 draw call 开销**（量不大但时间高）。
-                {
-                    use std::sync::atomic::{AtomicU32, Ordering};
-                    static TICK: AtomicU32 = AtomicU32::new(0);
-                    if stats_on && TICK.fetch_add(1, Ordering::Relaxed) % 120 == 0 {
-                        let max_bin = self
-                            .prop_bins
-                            .iter()
-                            .map(|b| b.index_count / 3)
-                            .max()
-                            .unwrap_or(0);
-                        log::info!(
-                            "propdraw: 桶 {drawn_bins}/{} 可见；提交三角形 {drawn_tris}；单桶最大 {max_bin}；顶点区间合计 {drawn_vert_span}（顶点总数 {}）；距离 <200m {} / 200-400m {} / >=400m {}",
-                            self.prop_bins.len(),
-                            self.prop_vertex_count,
-                            dist_bins[0],
-                            dist_bins[1],
-                            dist_bins[2]
-                        );
-                    }
                 }
             }
         }

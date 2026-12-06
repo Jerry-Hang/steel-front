@@ -76,6 +76,8 @@ pub struct PluginCtx<'a> {
     /// **当前选中实体**（编辑器选中的那个；AI 接口也能改它）。
     /// `None` = 没选中 —— 跟"对选中项操作"有关的命令必须报错而不是猜一个。
     pub selection: Option<crate::engine::scene::EntityId>,
+    /// 多选列表（`Ctrl` 加选或 `scene.select_many` 维护，与 `selection` 同源同步）。
+    pub selections: Vec<crate::engine::scene::EntityId>,
     /// `project.load` 成功加载工程后置位，通知 `App` 切换到自定义工程接管态。
     pub project_loaded: bool,
 }
@@ -103,8 +105,43 @@ impl<'a> PluginCtx<'a> {
             gizmo_mode: crate::engine::gizmo::Mode::Translate,
             view: None,
             selection: None,
+            selections: Vec::new(),
             project_loaded: false,
         }
+    }
+
+    pub fn set_single_selection(&mut self, id: Option<crate::engine::scene::EntityId>) {
+        self.selection = id;
+        self.selections.clear();
+        if let Some(e) = id {
+            self.selections.push(e);
+        }
+    }
+
+    pub fn set_multi_selection(&mut self, ids: Vec<crate::engine::scene::EntityId>) {
+        let mut clean = Vec::new();
+        for id in ids {
+            if self.scene.is_alive(id) && !clean.contains(&id) {
+                clean.push(id);
+            }
+        }
+        self.selection = clean.first().copied();
+        self.selections = clean;
+    }
+
+    pub fn selected_ids(&self) -> Vec<crate::engine::scene::EntityId> {
+        let mut out = Vec::new();
+        for &id in &self.selections {
+            if self.scene.is_alive(id) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        if let Some(id) = self.selection {
+            if self.scene.is_alive(id) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
     }
 
     /// 往上报缓冲里写一行（机读格式由调用方决定）。
@@ -295,7 +332,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             // **新建的实体接管选中项**：这样 AI/脚本可以"spawn → drag → save"走通一整条
             // 不依赖玩家身体的链路。玩家实体是「玩家体位置的镜像」会被每帧覆盖，
             // 场景自己的实体不会 —— 这是在 P1b/P6 把权威方向翻过来之前的正确用法。
-            ctx.selection = Some(id);
+            ctx.set_single_selection(Some(id));
             Ok(format!("spawned entities={} id={id:?}", ctx.scene.len()))
         },
     );
@@ -414,7 +451,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             let y: f32 = args[1].parse().map_err(|_| "ndc_y 不是数字".to_string())?;
             match view.pick(ctx.scene, x, y, PICK_RADIUS) {
                 Some((id, t)) => {
-                    ctx.selection = Some(id);
+                    ctx.set_single_selection(Some(id));
                     Ok(format!(
                         "picked #{} t={t:.3}",
                         ctx.scene.index_of(id)
@@ -438,19 +475,28 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             };
             let (x0, y0, x1, y1) = (f(0)?, f(1)?, f(2)?, f(3)?);
             let sel = ctx.selection.ok_or_else(|| "没有选中实体".to_string())?;
-            let cur = ctx
+            let local = ctx
                 .scene
                 .local(sel)
-                .map_err(|_| "选中实体句柄失效".to_string())?
-                .translation;
+                .map_err(|_| "选中实体句柄失效".to_string())?;
+            let cur = ctx
+                .scene
+                .world_matrix(sel)
+                .map(|m| m.w_axis.truncate())
+                .unwrap_or(local.translation);
+            let parent_world = match ctx.scene.parent(sel) {
+                Ok(Some(p)) => ctx.scene.world_matrix(p).unwrap_or(glam::Mat4::IDENTITY),
+                _ => glam::Mat4::IDENTITY,
+            };
             match crate::engine::gizmo::mouse_drag_translate(&view, cur, (x0, y0), (x1, y1)) {
                 Some((axis, moved)) => {
+                    let local_pos = parent_world.inverse().transform_point3(moved);
                     ctx.scene
                         .set_local(
                             sel,
                             crate::engine::scene::Transform {
-                                translation: moved,
-                                ..ctx.scene.local(sel).map_err(|_| "句柄失效".to_string())?
+                                translation: local_pos,
+                                ..local
                             },
                         )
                         .map_err(|_| "写回失败".to_string())?;
@@ -765,6 +811,106 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         Ok(())
     }
 
+    fn resolve_entity_arg(
+        scene: &crate::engine::scene::Scene,
+        raw: &str,
+    ) -> Result<crate::engine::scene::EntityId, String> {
+        let s = raw.trim().trim_start_matches('#');
+        let idx: usize = s
+            .parse()
+            .map_err(|_| format!("实体 id 不是整数：{raw}"))?;
+        scene
+            .entity_at_index(idx)
+            .ok_or_else(|| format!("实体 #{idx} 不存在或已失效"))
+    }
+
+    fn parse_tint_rgb(args: &[&str]) -> Result<[f32; 3], String> {
+        if args.len() < 3 {
+            return Err("参数不足：需要 r g b".to_string());
+        }
+        let mut rgb = [0.0f32; 3];
+        for i in 0..3 {
+            let v: f32 = args[i]
+                .parse()
+                .map_err(|_| format!("第 {i} 个参数不是数字：{}", args[i]))?;
+            if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+                return Err(format!("颜色分量必须在 0..=1 内：{}", args[i]));
+            }
+            rgb[i] = v;
+        }
+        Ok(rgb)
+    }
+
+    fn ensure_editable_targets(
+        scene: &crate::engine::scene::Scene,
+        ids: &[crate::engine::scene::EntityId],
+    ) -> Result<(), String> {
+        if ids.is_empty() {
+            return Err("没有选中实体".to_string());
+        }
+        for &id in ids {
+            reject_readonly(scene, id)?;
+        }
+        Ok(())
+    }
+
+    reg.add_command(
+        "scene.select_many",
+        "设置多选集：scene.select_many <id,id,...>",
+        |ctx, args| {
+            if args.is_empty() {
+                return Err("参数不足：需要实体 id 列表".to_string());
+            }
+            let mut ids = Vec::new();
+            for chunk in args {
+                for tok in chunk.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let id = resolve_entity_arg(ctx.scene, tok)?;
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            if ids.is_empty() {
+                return Err("参数不足：没有解析出有效实体 id".to_string());
+            }
+            ctx.set_multi_selection(ids);
+            let names: Vec<String> = ctx
+                .selected_ids()
+                .iter()
+                .map(|id| format!("#{}", ctx.scene.index_of(*id)))
+                .collect();
+            Ok(format!("selected {}: {}", names.len(), names.join(",")))
+        },
+    );
+    reg.add_command(
+        "scene.set_parent",
+        "设置上下层级关系：scene.set_parent <child_id> <parent_id|-1>",
+        |ctx, args| {
+            if args.len() < 2 {
+                return Err("参数不足：需要 child_id 与 parent_id|-1".to_string());
+            }
+            let child = resolve_entity_arg(ctx.scene, args[0])?;
+            reject_readonly(ctx.scene, child)?;
+            let parent_raw = args[1].trim();
+            let parent = if parent_raw == "-1" || parent_raw == "-" || parent_raw.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                Some(resolve_entity_arg(ctx.scene, parent_raw)?)
+            };
+            ctx.scene.set_parent(child, parent).map_err(|e| match e {
+                crate::engine::scene::SceneError::WouldCycle => {
+                    "成环拒绝：不能把实体挂到自己或后代下".to_string()
+                }
+                crate::engine::scene::SceneError::NoSuchEntity(_) => "实体句柄失效".to_string(),
+            })?;
+            let child_idx = ctx.scene.index_of(child);
+            Ok(match parent {
+                Some(p) => format!("parent #{child_idx} = #{}", ctx.scene.index_of(p)),
+                None => format!("parent #{child_idx} = -"),
+            })
+        },
+    );
+
     // ---- P3f：检视面板的写入口（面板与 AI 接口共用）----
     //
     // 检视面板显示的就是 `editor::inspector_lines` 的四个字段；这里提供**同一个**写入口，
@@ -808,36 +954,63 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "scene.nudge",
-        "按轴微调选中实体：scene.nudge <X|Y|Z> <增量>",
+        "微调或批量位移选中实体：scene.nudge <dx> <dy> <dz> 或 scene.nudge <X|Y|Z> <增量>",
         |ctx, args| {
-            let axis = args
-                .first()
-                .and_then(|s| crate::engine::gizmo::Axis::parse(s))
-                .ok_or_else(|| "缺轴或轴非法（X/Y/Z）".to_string())?;
-            let d: f32 = args
-                .get(1)
-                .ok_or_else(|| "缺增量".to_string())?
-                .parse()
-                .map_err(|_| "增量不是数字".to_string())?;
-            let sel = ctx.selection.ok_or_else(|| "没有选中实体".to_string())?;
-            reject_readonly(ctx.scene, sel)?;
-            let mut local = ctx
-                .scene
-                .local(sel)
-                .map_err(|_| "选中实体句柄失效".to_string())?;
-            local.translation += axis.dir() * d;
-            let t = local.translation;
-            ctx.scene
-                .set_local(sel, local)
-                .map_err(|_| "写回失败".to_string())?;
-            Ok(format!(
-                "nudge {} {:.3} → ({:.3},{:.3},{:.3})",
-                axis.name(),
-                d,
-                t.x,
-                t.y,
-                t.z
-            ))
+            let delta_vec = if args.len() >= 3 {
+                let mut d = [0.0f32; 3];
+                for i in 0..3 {
+                    let v: f32 = args[i]
+                        .parse()
+                        .map_err(|_| format!("第 {i} 个位移参数不是数字：{}", args[i]))?;
+                    if !v.is_finite() {
+                        return Err(format!("位移分量必须有限：{}", args[i]));
+                    }
+                    d[i] = v;
+                }
+                glam::Vec3::new(d[0], d[1], d[2])
+            } else {
+                let axis = args
+                    .first()
+                    .and_then(|s| crate::engine::gizmo::Axis::parse(s))
+                    .ok_or_else(|| "缺轴或位移参数（<X|Y|Z> <增量> 或 <dx> <dy> <dz>）".to_string())?;
+                let d: f32 = args
+                    .get(1)
+                    .ok_or_else(|| "缺增量".to_string())?
+                    .parse()
+                    .map_err(|_| "增量不是数字".to_string())?;
+                if !d.is_finite() {
+                    return Err("增量必须有限".to_string());
+                }
+                axis.dir() * d
+            };
+            let targets = ctx.selected_ids();
+            ensure_editable_targets(ctx.scene, &targets)?;
+            let mut last = glam::Vec3::ZERO;
+            for &id in &targets {
+                let mut local = ctx
+                    .scene
+                    .local(id)
+                    .map_err(|_| "选中实体句柄失效".to_string())?;
+                local.translation += delta_vec;
+                last = local.translation;
+                ctx.scene
+                    .set_local(id, local)
+                    .map_err(|_| "写回失败".to_string())?;
+            }
+            if targets.len() == 1 {
+                Ok(format!(
+                    "nudge ({:.3},{:.3},{:.3}) → ({:.3},{:.3},{:.3})",
+                    delta_vec.x, delta_vec.y, delta_vec.z, last.x, last.y, last.z
+                ))
+            } else {
+                Ok(format!(
+                    "nudge {} entities by ({:.3},{:.3},{:.3})",
+                    targets.len(),
+                    delta_vec.x,
+                    delta_vec.y,
+                    delta_vec.z
+                ))
+            }
         },
     );
     // 读回并**替换当前场景**（`scene.load` 仍然只做校验，两者界限分开）：
@@ -852,7 +1025,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             let n = crate::engine::scene_io::apply_to(ctx.scene, &text)
                 .map_err(|e| format!("读回失败：{e}"))?;
             // 选中项可能指向被清掉的实体：清空而不是留一个悬空句柄
-            ctx.selection = None;
+            ctx.set_single_selection(None);
             Ok(format!("loaded_into entities={n}"))
         },
     );
@@ -954,7 +1127,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             ctx.scene
                 .set_tint(id, crate::engine::scene::DEFAULT_PROP_TINT)
                 .ok();
-            ctx.selection = Some(id);
+            ctx.set_single_selection(Some(id));
             Ok(format!(
                 "instantiated #{} mesh={path} verts={} half=({:.3},{:.3},{:.3})",
                 ctx.scene.index_of(id),
@@ -1044,15 +1217,31 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .scene
                 .local(sel)
                 .map_err(|_| "选中实体句柄失效".to_string())?;
+            let world_pos = ctx
+                .scene
+                .world_matrix(sel)
+                .map(|m| m.w_axis.truncate())
+                .unwrap_or(local.translation);
             let d = crate::engine::gizmo::rotate_delta_y(
-                local.translation,
+                world_pos,
                 &view,
                 (x0, y0),
                 (x1, y1),
             )
             .ok_or_else(|| "光标离物体太近或物体在相机背后".to_string())?;
-            // 叠在**现有**旋转上（绕世界 Y 用左乘）：这样连续拖多次能累加
-            let q = glam::Quat::from_rotation_y(d) * local.rotation;
+            let parent_rot = match ctx.scene.parent(sel) {
+                Ok(Some(p)) => ctx
+                    .scene
+                    .world_transform(p)
+                    .map(|wt| wt.rotation)
+                    .unwrap_or(glam::Quat::IDENTITY),
+                _ => glam::Quat::IDENTITY,
+            };
+            let q = (parent_rot.inverse()
+                * glam::Quat::from_rotation_y(d)
+                * parent_rot
+                * local.rotation)
+                .normalize();
             ctx.scene
                 .set_local(
                     sel,
@@ -1136,7 +1325,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             };
             let n = crate::engine::scene_io::apply_to(ctx.scene, &prev)
                 .map_err(|e| format!("恢复失败：{e}"))?;
-            ctx.selection = None;
+            ctx.set_single_selection(None);
             Ok(format!(
                 "undo → entities={n} 剩余可撤销={}",
                 ctx.undo.past_len()
@@ -1154,7 +1343,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             };
             let n = crate::engine::scene_io::apply_to(ctx.scene, &next)
                 .map_err(|e| format!("恢复失败：{e}"))?;
-            ctx.selection = None;
+            ctx.set_single_selection(None);
             Ok(format!(
                 "redo → entities={n} 可重做={}",
                 ctx.undo.future_len()
@@ -1277,21 +1466,9 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         "scene.set_tint",
         "设置选中实体材质颜色：scene.set_tint <r> <g> <b>（0..1）",
         |ctx, args| {
-            if args.len() < 3 {
-                return Err("参数不足：需要 r g b".to_string());
-            }
+            let rgb = parse_tint_rgb(args)?;
             let sel = ctx.selection.ok_or_else(|| "没有选中实体".to_string())?;
             reject_readonly(ctx.scene, sel)?;
-            let mut rgb = [0.0f32; 3];
-            for i in 0..3 {
-                let v: f32 = args[i]
-                    .parse()
-                    .map_err(|_| format!("第 {i} 个参数不是数字：{}", args[i]))?;
-                if !v.is_finite() || !(0.0..=1.0).contains(&v) {
-                    return Err(format!("颜色分量必须在 0..=1 内：{}", args[i]));
-                }
-                rgb[i] = v;
-            }
             ctx.scene
                 .set_tint(sel, rgb)
                 .map_err(|_| "写回颜色失败".to_string())?;
@@ -1302,6 +1479,69 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 rgb[1],
                 rgb[2]
             ))
+        },
+    );
+    reg.add_command(
+        "scene.set_tint_many",
+        "批量设置多选集材质颜色：scene.set_tint_many <r> <g> <b>（0..1）",
+        |ctx, args| {
+            let rgb = parse_tint_rgb(args)?;
+            let targets = ctx.selected_ids();
+            ensure_editable_targets(ctx.scene, &targets)?;
+            for &id in &targets {
+                ctx.scene
+                    .set_tint(id, rgb)
+                    .map_err(|_| "写回颜色失败".to_string())?;
+            }
+            Ok(format!(
+                "tint_many {} entities = ({:.3},{:.3},{:.3})",
+                targets.len(),
+                rgb[0],
+                rgb[1],
+                rgb[2]
+            ))
+        },
+    );
+    reg.add_command(
+        "scene.set_anim",
+        "设置实体骨骼动画：scene.set_anim <id> <clip> <time> <speed>",
+        |ctx, args| {
+            if args.len() < 2 {
+                return Err("参数不足：需要 id clip time speed".to_string());
+            }
+            let id = resolve_entity_arg(ctx.scene, args[0])?;
+            reject_readonly(ctx.scene, id)?;
+            let idx = ctx.scene.index_of(id);
+            if args.len() == 2 && (args[1] == "clear" || args[1] == "-" || args[1].eq_ignore_ascii_case("none")) {
+                ctx.scene
+                    .set_anim(id, None)
+                    .map_err(|_| "清除动画失败".to_string())?;
+                return Ok(format!("anim #{idx} cleared"));
+            }
+            if args.len() < 4 {
+                return Err("参数不足：需要 id clip time speed".to_string());
+            }
+            let clip = args[1].trim().to_string();
+            let time: f32 = args[2]
+                .parse()
+                .map_err(|_| format!("time 不是数字：{}", args[2]))?;
+            let speed: f32 = args[3]
+                .parse()
+                .map_err(|_| format!("speed 不是数字：{}", args[3]))?;
+            if !time.is_finite() || !speed.is_finite() {
+                return Err("time 与 speed 必须是有限数".to_string());
+            }
+            ctx.scene
+                .set_anim(
+                    id,
+                    Some(crate::engine::scene::AnimState {
+                        clip: clip.clone(),
+                        time,
+                        speed,
+                    }),
+                )
+                .map_err(|_| "设置动画失败".to_string())?;
+            Ok(format!("anim #{idx} clip={clip} t={time:.3} speed={speed:.3}"))
         },
     );
     reg.add_command(
@@ -1425,7 +1665,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         |ctx, args| {
             let path = args.first().ok_or_else(|| "缺路径".to_string())?;
             let rep = crate::engine::scene_io::load_project_validated(ctx.scene, path)?;
-            ctx.selection = None;
+            ctx.set_single_selection(None);
             ctx.project_loaded = true;
             if rep.rejected_assets > 0 {
                 Ok(format!(
@@ -1472,7 +1712,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .despawn(sel)
                 .map_err(|_| "选中实体句柄失效".to_string())?;
             let removed = before - ctx.scene.len();
-            ctx.selection = None;
+            ctx.set_single_selection(None);
             Ok(format!("despawned #{idx}（连同子实体共 {removed} 个）"))
         },
     );
@@ -1501,7 +1741,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     // 这条命令把每个实体一行、字段顺序固定地吐出来，外部程序能**定位具体实体**。
     reg.add_command(
         "scene.dump",
-        "结构化转储场景（一行一个实体）：scene.dump [最多条数]",
+        "结构化转储场景（含多选列表，一行一个实体）：scene.dump [最多条数]",
         |ctx, args| {
             let limit: usize = args
                 .first()
@@ -1509,8 +1749,17 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .unwrap_or(64);
             let all = crate::engine::scene_io::dump_lines(ctx.scene);
             let shown: Vec<&str> = all.iter().take(limit).map(|s| s.as_str()).collect();
+            let sel = ctx.selected_ids();
+            let sel_str = if sel.is_empty() {
+                "-".to_string()
+            } else {
+                sel.iter()
+                    .map(|id| format!("#{}", ctx.scene.index_of(*id)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
             Ok(format!(
-                "entities={} shown={} | {}",
+                "entities={} shown={} selected={sel_str} | {}",
                 all.len(),
                 shown.len(),
                 shown.join(" ; ")
@@ -1529,13 +1778,14 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(6.0);
             let sel = ctx.selection.ok_or_else(|| "没有选中实体".to_string())?;
-            let local = ctx
+            let world_pos = ctx
                 .scene
-                .local(sel)
+                .world_matrix(sel)
+                .map(|m| m.w_axis.truncate())
                 .map_err(|_| "选中实体句柄失效".to_string())?;
             let view = ctx.view.ok_or_else(|| "当前没有相机视角".to_string())?;
             let (eye, yaw, pitch) =
-                crate::engine::editor::focus_params(local.translation, &view, dist);
+                crate::engine::editor::focus_params(world_pos, &view, dist);
             ctx.focus_to = Some((eye, yaw, pitch));
             Ok(format!(
                 "focus #{} eye=({:.2},{:.2},{:.2}) yaw={:.1}° pitch={:.1}°",
@@ -2190,6 +2440,204 @@ mod tests {
         assert_eq!(
             restored_local.rotation, orig_local.rotation,
             "撤销后旋转必须回到初值"
+        );
+    }
+
+    /// 🔴 任务 1 层级命令、成环拒绝与存盘往返：`scene.set_parent` 拒绝成环且哈希不变，重挂与解挂可撤销并可存盘恢复。
+    ///
+    /// 反向验证：在 `scene.rs` 里把 `if c == child {` 改成 `if false {` ⇒ A->B->A 成环未被拒绝，断言红。
+    #[test]
+    fn set_parent_command_rejects_cycles_and_preserves_dump_hash() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let path = std::env::temp_dir().join("steel_front_parent_roundtrip.toml");
+        let path_s = path.to_string_lossy().to_string();
+        let (a, b, c) = {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+            let a = ctx.selection.unwrap();
+            reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+            let b = ctx.selection.unwrap();
+            reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+            let c = ctx.selection.unwrap();
+            (a, b, c)
+        };
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        reg.run_command("scene.set_transform", &["0", "4.0", "0.0", "0.0"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.set_transform", &["1", "1.0", "0.0", "0.0"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.set_transform", &["2", "0.5", "2.0", "0.0"], &mut ctx)
+            .unwrap();
+
+        let h0 = scene_dump_hash(ctx.scene);
+        reg.run_command("scene.set_parent", &["1", "0"], &mut ctx).unwrap();
+        reg.run_command("scene.set_parent", &["2", "1"], &mut ctx).unwrap();
+        let h_tree = scene_dump_hash(ctx.scene);
+        assert_ne!(h_tree, h0, "建立层级后 dump_lines 哈希必须改变");
+        assert_eq!(
+            ctx.scene.world_matrix(c).unwrap().w_axis.truncate(),
+            glam::Vec3::new(5.5, 2.0, 0.0)
+        );
+
+        // A->B->A 必须报 Err 且哈希完全不变
+        let cyc = reg.run_command("scene.set_parent", &["0", "2"], &mut ctx);
+        assert!(cyc.is_err(), "把根节点挂到后代下必须报错");
+        assert_eq!(scene_dump_hash(ctx.scene), h_tree, "成环报错后场景哈希必须完全不变");
+        assert_eq!(ctx.scene.parent(a).unwrap(), None);
+        assert_eq!(ctx.scene.parent(b).unwrap(), Some(a));
+
+        // 工程保存与加载必须逐项保留层级链
+        reg.run_command("project.save", &[&path_s], &mut ctx).unwrap();
+        reg.run_command("scene.set_parent", &["2", "-1"], &mut ctx).unwrap();
+        assert_ne!(scene_dump_hash(ctx.scene), h_tree);
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(scene_dump_hash(ctx.scene), h_tree, "撤销解除上层后哈希应复原");
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("project.load", &[&path_s], &mut ctx).unwrap();
+        assert_eq!(scene_dump_hash(ctx.scene), h_tree, "project.load 必须逐项还原层级链");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 🔴 任务 2 多选批量位移/着色与原子撤销：一次撤销回退全部 3 个实体且 `dump_lines` 哈希还原。
+    ///
+    /// 反向验证：在 `scene_io.rs` 里把 `for &(old, new) in map.iter() {` 改成 `for &(old, new) in map.iter().take(1) {` ⇒ 批量着色撤销只回退第一个实体，哈希回不到原值，红。
+    #[test]
+    fn multi_select_nudge_and_tint_many_appear_in_dump_and_undo_atomically() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        let init_pos = [
+            (1.0f32, 0.0f32, 0.0f32),
+            (2.0, 1.5, -1.0),
+            (-3.0, 0.25, 4.5),
+        ];
+        for i in 0..3 {
+            reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+            let id_s = i.to_string();
+            reg.run_command(
+                "scene.set_transform",
+                &[
+                    &id_s,
+                    &init_pos[i].0.to_string(),
+                    &init_pos[i].1.to_string(),
+                    &init_pos[i].2.to_string(),
+                ],
+                &mut ctx,
+            )
+            .unwrap();
+            reg.run_command("scene.set_tint", &["0.1", "0.2", "0.3"], &mut ctx)
+                .unwrap();
+        }
+
+        reg.run_command("scene.select_many", &["0,1,2"], &mut ctx).unwrap();
+        let dump_out = reg.run_command("scene.dump", &[], &mut ctx).unwrap();
+        assert!(
+            dump_out.contains("selected=#0,#1,#2"),
+            "scene.dump 必须包含当前选择集：{dump_out}"
+        );
+
+        let h_before_tint = scene_dump_hash(ctx.scene);
+        reg.run_command("scene.set_tint_many", &["0.9", "0.2", "0.1"], &mut ctx)
+            .unwrap();
+        assert_ne!(
+            scene_dump_hash(ctx.scene),
+            h_before_tint,
+            "批量着色后 dump_lines 哈希必须变化"
+        );
+        for i in 0..3 {
+            let e = ctx.scene.entity_at_index(i).unwrap();
+            assert_eq!(ctx.scene.tint_of(e).unwrap(), [0.9, 0.2, 0.1]);
+        }
+
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(
+            scene_dump_hash(ctx.scene),
+            h_before_tint,
+            "一次撤销后全部实体颜色与 dump_lines 哈希必须完整回到原值"
+        );
+        for i in 0..3 {
+            let e = ctx.scene.entity_at_index(i).unwrap();
+            assert_eq!(ctx.scene.tint_of(e).unwrap(), [0.1, 0.2, 0.3]);
+        }
+
+        reg.run_command("scene.select_many", &["0,1,2"], &mut ctx).unwrap();
+        reg.run_command("scene.nudge", &["5.5", "-2.0", "1.25"], &mut ctx)
+            .unwrap();
+        for i in 0..3 {
+            let e = ctx.scene.entity_at_index(i).unwrap();
+            let p = ctx.scene.local(e).unwrap().translation;
+            assert!(
+                (p.x - (init_pos[i].0 + 5.5)).abs() < 1e-6
+                    && (p.y - (init_pos[i].1 - 2.0)).abs() < 1e-6
+                    && (p.z - (init_pos[i].2 + 1.25)).abs() < 1e-6
+            );
+        }
+
+        // 一次撤销必须回退全部 3 个位置与材质（逐位相等）
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        for i in 0..3 {
+            let e = ctx.scene.entity_at_index(i).unwrap();
+            let p = ctx.scene.local(e).unwrap().translation;
+            assert_eq!(p.x.to_bits(), init_pos[i].0.to_bits());
+            assert_eq!(p.y.to_bits(), init_pos[i].1.to_bits());
+            assert_eq!(p.z.to_bits(), init_pos[i].2.to_bits());
+            assert_eq!(ctx.scene.tint_of(e).unwrap(), [0.1, 0.2, 0.3]);
+        }
+    }
+
+    /// 🔴 任务 3 骨骼动画时间轴驱动：编辑态推进 10 帧哈希不变，播放态推进 10 帧必变，且可存取往返。
+    ///
+    /// 反向验证：在 `scene.rs` 里把 `anim.time += dt * anim.speed;` 改成 `anim.time += 0.0;` ⇒ 播放态推进 10 帧后哈希仍不变，红。
+    #[test]
+    fn anim_playback_steps_in_play_and_freezes_in_edit_with_roundtrip() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_anim", &["0", "rigAction", "0.25", "1.5"], &mut ctx)
+            .unwrap();
+        let e0 = ctx.scene.entity_at_index(0).unwrap();
+        let a0 = ctx.scene.anim_of(e0).unwrap().expect("应写入动画状态");
+        assert_eq!(a0.clip, "rigAction");
+        assert_eq!(a0.time.to_bits(), 0.25f32.to_bits());
+        assert_eq!(a0.speed.to_bits(), 1.5f32.to_bits());
+
+        // 存盘读回逐位一致
+        let toml = crate::engine::scene_io::to_toml(ctx.scene).unwrap();
+        let (back, _) = crate::engine::scene_io::from_toml(&toml).unwrap();
+        let b0 = back.entity_at_index(0).unwrap();
+        let ab = back.anim_of(b0).unwrap().unwrap();
+        assert_eq!(ab.clip, "rigAction");
+        assert_eq!(ab.time.to_bits(), 0.25f32.to_bits());
+        assert_eq!(ab.speed.to_bits(), 1.5f32.to_bits());
+
+        // 编辑态推进 10 帧：time 不动、dump_lines 哈希不变
+        let h_edit = scene_dump_hash(ctx.scene);
+        for _ in 0..10 {
+            ctx.scene.step_animations(false, 0.016);
+        }
+        assert_eq!(scene_dump_hash(ctx.scene), h_edit, "编辑态推进 10 帧后哈希必须完全不变");
+
+        // 播放态推进 10 帧：time 推进且 dump_lines 哈希必须改变
+        for _ in 0..10 {
+            ctx.scene.step_animations(true, 0.016);
+        }
+        assert_ne!(scene_dump_hash(ctx.scene), h_edit, "播放态推进 10 帧后哈希必须变化");
+        let a_after = ctx.scene.anim_of(e0).unwrap().unwrap();
+        assert!(
+            (a_after.time - 0.49).abs() < 1e-5,
+            "10 帧 × 0.016 × 1.5 期望 t=0.49，实际 {}",
+            a_after.time
         );
     }
 }

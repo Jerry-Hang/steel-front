@@ -417,7 +417,11 @@ pub fn pick_entity(
     let (o, d) = screen_ray(eye, forward, right, up, half_fov_y, aspect, ndc_x, ndc_y);
     let mut best: Option<(crate::engine::scene::EntityId, f32)> = None;
     for (id, local) in scene.iter_alive() {
-        if let Some(t) = ray_sphere(o, d, local.translation, radius) {
+        let world_pos = scene
+            .world_matrix(id)
+            .map(|m| m.w_axis.truncate())
+            .unwrap_or(local.translation);
+        if let Some(t) = ray_sphere(o, d, world_pos, radius) {
             if best.map(|(_, bt)| t < bt).unwrap_or(true) {
                 best = Some((id, t));
             }

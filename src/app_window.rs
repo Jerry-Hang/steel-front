@@ -382,7 +382,9 @@ impl GameApp {
         };
         match btn {
             crate::engine::editor::InspectorButton::StepPosX => {
-                if let Ok(local) = self.game.scene().local(id) {
+                if self.selections.len() > 1 {
+                    self.run_editor_command("scene.nudge", &["1", "0", "0"]);
+                } else if let Ok(local) = self.game.scene().local(id) {
                     let idx_s = self.game.scene().index_of(id).to_string();
                     let t = local.translation;
                     let (x, y, z) = ((t.x + 1.0).to_string(), t.y.to_string(), t.z.to_string());
@@ -416,7 +418,11 @@ impl GameApp {
                     .unwrap_or(crate::engine::scene::DEFAULT_TINT);
                 let next = crate::engine::editor::next_tint_preset(cur);
                 let (r, g, b) = (next[0].to_string(), next[1].to_string(), next[2].to_string());
-                self.run_editor_command("scene.set_tint", &[&r, &g, &b]);
+                if self.selections.len() > 1 {
+                    self.run_editor_command("scene.set_tint_many", &[&r, &g, &b]);
+                } else {
+                    self.run_editor_command("scene.set_tint", &[&r, &g, &b]);
+                }
             }
             crate::engine::editor::InspectorButton::EmissiveUp => {
                 let cur = self.game.scene().emissive_of(id).unwrap_or(0.0);
@@ -429,6 +435,40 @@ impl GameApp {
                 let next = (cur - 1.0).max(0.0);
                 let v = next.to_string();
                 self.run_editor_command("scene.set_emissive", &[&v]);
+            }
+            crate::engine::editor::InspectorButton::CycleParent => {
+                let sc = self.game.scene();
+                let idx_s = sc.index_of(id).to_string();
+                let cur_p = sc.parent(id).ok().flatten();
+                let candidates: Vec<_> = sc
+                    .iter_alive()
+                    .map(|(cand, _)| cand)
+                    .filter(|cand| *cand != id && !sc.is_readonly(*cand))
+                    .collect();
+                let next_p = match cur_p.and_then(|p| candidates.iter().position(|c| *c == p)) {
+                    Some(pos) => candidates.get(pos + 1).copied(),
+                    None => candidates.first().copied(),
+                };
+                let p_arg = next_p
+                    .map(|p| sc.index_of(p).to_string())
+                    .unwrap_or_else(|| "-1".to_string());
+                self.run_editor_command("scene.set_parent", &[&idx_s, &p_arg]);
+            }
+            crate::engine::editor::InspectorButton::ClearParent => {
+                let idx_s = self.game.scene().index_of(id).to_string();
+                self.run_editor_command("scene.set_parent", &[&idx_s, "-1"]);
+            }
+            crate::engine::editor::InspectorButton::StepAnim => {
+                let sc = self.game.scene();
+                let idx_s = sc.index_of(id).to_string();
+                let cur = sc.anim_of(id).ok().flatten();
+                let clip = cur
+                    .as_ref()
+                    .map(|a| a.clip.clone())
+                    .unwrap_or_else(|| "rigAction".to_string());
+                let next_t = cur.as_ref().map(|a| a.time + 0.25).unwrap_or(0.0).to_string();
+                let speed = cur.as_ref().map(|a| a.speed).unwrap_or(1.0).to_string();
+                self.run_editor_command("scene.set_anim", &[&idx_s, &clip, &next_t, &speed]);
             }
         }
         true
@@ -456,8 +496,16 @@ impl GameApp {
         let Some(&id) = rows.get(global) else {
             return false;
         };
-        self.selection = Some(id);
-        log::info!("编辑器: 场景树选中 #{}", self.game.scene().index_of(id));
+        self.selection = crate::engine::editor::toggle_or_set_selection(
+            &mut self.selections,
+            Some(id),
+            self.ctrl_held,
+        );
+        log::info!(
+            "编辑器: 场景树选中 #{}（共 {} 项）",
+            self.game.scene().index_of(id),
+            self.selections.len()
+        );
         true
     }
 
@@ -510,7 +558,15 @@ impl GameApp {
         let view = self.view_info();
         let (sel, drag) =
             crate::engine::editor::begin_drag(&self.game.scene, &view, ndc, 0.9, self.gizmo_mode);
-        self.selection = sel;
+        self.selection = crate::engine::editor::toggle_or_set_selection(
+            &mut self.selections,
+            sel,
+            self.ctrl_held,
+        );
+        if self.ctrl_held {
+            self.editor_drag = None;
+            return;
+        }
         if let Some(ed) = drag.as_ref() {
             log::info!(
                 "editor: 开始拖拽 #{}",

@@ -1268,29 +1268,11 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
                 return;
             }
         };
-        let mapped = match unsafe {
-            self.device
-                .map_memory(vm, 0, v_size, vk::MemoryMapFlags::empty())
-        } {
-            Ok(p) => p,
-            Err(e) => {
-                log::error!("soldier: 顶点缓冲映射失败，退回 18 段箱体: {e}");
-                free_pair(&self.device, vb, vm);
-                free_pair(&self.device, ib, im);
-                return;
-            }
-        };
-        let vptr = mapped as *mut Vertex;
-        for (i, v) in verts.iter().enumerate() {
-            unsafe {
-                *vptr.add(i) = Vertex {
-                    pos: [v[0], v[1], v[2]],
-                    color: [v[8], v[9], v[10]],
-                    uv: [v[6], v[7]],
-                    // [f32;11] 布局 = pos(3)+normal(3)+uv(2)+color(3)（画质 M2）
-                    normal: [v[3], v[4], v[5]],
-                };
-            }
+        if let Err(e) = Self::write_soldier_vb(&self.device, vm, v_size, verts) {
+            log::error!("soldier: {e}，退回 18 段箱体");
+            free_pair(&self.device, vb, vm);
+            free_pair(&self.device, ib, im);
+            return;
         }
         let want_skin = skin_attrs.filter(|a| a.len() == verts.len());
         let (sb, sm, has_skin) = if let Some(attrs) = want_skin {
@@ -1304,83 +1286,23 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
                     return;
                 }
             };
-            let sp = match unsafe {
-                self.device
-                    .map_memory(sm, 0, s_size, vk::MemoryMapFlags::empty())
-            } {
-                Ok(p) => p,
-                Err(e) => {
-                    log::error!("soldier: 骨骼顶点属性缓冲映射失败，退回 18 段箱体: {e}");
-                    free_pair(&self.device, sb, sm);
-                    free_pair(&self.device, vb, vm);
-                    free_pair(&self.device, ib, im);
-                    return;
-                }
-            };
-            let sptr = sp as *mut SoldierSkinAttr;
-            for (i, a) in attrs.iter().enumerate() {
-                unsafe { *sptr.add(i) = *a };
-            }
-            unsafe {
-                self.device.unmap_memory(sm);
-                if let Err(e) = self
-                    .device
-                    .map_memory(sm, 0, s_size, vk::MemoryMapFlags::empty())
-                {
-                    log::error!("soldier: 骨骼属性缓冲重映射失败，退回 18 段箱体: {e}");
-                    free_pair(&self.device, sb, sm);
-                    free_pair(&self.device, vb, vm);
-                    free_pair(&self.device, ib, im);
-                    return;
-                }
-                self.device.unmap_memory(sm);
+            if let Err(e) = Self::write_soldier_skin(&self.device, sm, s_size, attrs) {
+                log::error!("soldier: {e}，退回 18 段箱体");
+                free_pair(&self.device, sb, sm);
+                free_pair(&self.device, vb, vm);
+                free_pair(&self.device, ib, im);
+                return;
             }
             (sb, sm, true)
         } else {
             (vk::Buffer::null(), vk::DeviceMemory::null(), false)
         };
-        // 索引也要 host-visible：单独 map 索引缓冲
-        //
-        // 🔴 2026-09-22 复查补：这里原来是把 `map_memory` 的结果用 `if let Ok` 吞掉 ——
-        // **映射失败被静默吞掉**：索引一个都没写进去，函数却照常往下走，把
-        // `soldier_index_count` 设成 `indices.len()` ⇒ draw call 按这个数去读
-        // **未初始化的显存**（几何错乱，最坏是越界索引 = 设备消失），且不报任何错。
-        // 现在与其它失败路径同款：报错 + 释放已建资源 + 退回 18 段箱体。
-        let ip = match unsafe {
-            self.device
-                .map_memory(im, 0, i_size, vk::MemoryMapFlags::empty())
-        } {
-            Ok(p) => p,
-            Err(e) => {
-                log::error!("soldier: 索引缓冲映射失败，退回 18 段箱体: {e}");
-                unsafe { self.device.unmap_memory(vm) };
-                free_pair(&self.device, sb, sm);
-                free_pair(&self.device, vb, vm);
-                free_pair(&self.device, ib, im);
-                return;
-            }
-        };
-        let iptr = ip as *mut u32;
-        for (i, idx) in indices.iter().enumerate() {
-            unsafe { *iptr.add(i) = *idx };
-        }
-        unsafe { self.device.unmap_memory(im) };
-        // 与枪模/道具同样的 unmap→remap：host-coherent 内存也可能被驱动延迟可见。
-        // 顶点只上传这一次，所以重映射后**不留指针**（枪模留是因为它要反复重写）。
-        unsafe {
-            self.device.unmap_memory(vm);
-            if let Err(e) = self
-                .device
-                .map_memory(vm, 0, v_size, vk::MemoryMapFlags::empty())
-            {
-                log::error!("soldier: 顶点缓冲重映射失败，退回 18 段箱体: {e}");
-                // vm 刚刚已 unmap（不能重复 unmap），直接释放两对句柄即可。
-                free_pair(&self.device, sb, sm);
-                free_pair(&self.device, vb, vm);
-                free_pair(&self.device, ib, im);
-                return;
-            }
-            self.device.unmap_memory(vm);
+        if let Err(e) = Self::write_soldier_ib(&self.device, im, i_size, indices) {
+            log::error!("soldier: {e}，退回 18 段箱体");
+            free_pair(&self.device, sb, sm);
+            free_pair(&self.device, vb, vm);
+            free_pair(&self.device, ib, im);
+            return;
         }
         self.soldier_vertex_buffer = vb;
         self.soldier_vertex_buffer_memory = vm;
@@ -1399,5 +1321,118 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
             MAX_SOLDIER_INSTANCES,
             has_skin
         );
+    }
+
+    /// 切换自定义工程/角色网格时复写已分配的固定容量士兵缓冲（`device_wait_idle` 同步，不销毁在飞句柄）。
+    pub(crate) fn replace_soldier_mesh(
+        &mut self,
+        verts: &[[f32; 11]],
+        indices: &[u32],
+        skin_attrs: Option<&[SoldierSkinAttr]>,
+    ) {
+        if self.soldier_vertex_count == 0 {
+            self.set_soldier_mesh(verts, indices, skin_attrs);
+            return;
+        }
+        if verts.is_empty()
+            || indices.is_empty()
+            || verts.len() > SOLDIER_MESH_VERTS as usize
+            || indices.len() > SOLDIER_MESH_INDICES as usize
+        {
+            return;
+        }
+        let v_size = SOLDIER_MESH_VERTS as u64 * std::mem::size_of::<Vertex>() as u64;
+        let i_size = SOLDIER_MESH_INDICES as u64 * 4;
+        let s_size = SOLDIER_MESH_VERTS as u64 * std::mem::size_of::<SoldierSkinAttr>() as u64;
+        if !self.in_flight_fences.is_empty() {
+            if let Err(e) = unsafe {
+                self.device
+                    .wait_for_fences(&self.in_flight_fences, true, 5_000_000_000)
+            } {
+                log::error!("soldier: 替换网格等待在飞围栏失败或超时: {e}");
+                return;
+            }
+        }
+        let want_skin = skin_attrs.filter(|a| a.len() == verts.len());
+        if let Some(attrs) = want_skin {
+            if self.soldier_skin_buffer == vk::Buffer::null() {
+                let Ok((sb, sm)) = self.create_host_buffer(vk::BufferUsageFlags::VERTEX_BUFFER, s_size) else {
+                    log::error!("soldier: 替换网格时骨骼属性缓冲创建失败");
+                    return;
+                };
+                self.soldier_skin_buffer = sb;
+                self.soldier_skin_buffer_memory = sm;
+            }
+            if let Err(e) = Self::write_soldier_skin(&self.device, self.soldier_skin_buffer_memory, s_size, attrs) {
+                log::error!("soldier: {e}");
+                return;
+            }
+        }
+        if let Err(e) = Self::write_soldier_vb(&self.device, self.soldier_vertex_buffer_memory, v_size, verts) {
+            log::error!("soldier: {e}");
+            return;
+        }
+        if let Err(e) = Self::write_soldier_ib(&self.device, self.soldier_index_buffer_memory, i_size, indices) {
+            log::error!("soldier: {e}");
+            return;
+        }
+        self.soldier_has_skin = want_skin.is_some();
+        self.soldier_vertex_count = verts.len() as u32;
+        self.soldier_index_count = indices.len() as u32;
+    }
+
+    fn write_soldier_vb(
+        device: &ash::Device,
+        vm: vk::DeviceMemory,
+        v_size: u64,
+        verts: &[[f32; 11]],
+    ) -> Result<(), String> {
+        let mapped = unsafe { device.map_memory(vm, 0, v_size, vk::MemoryMapFlags::empty()) }
+            .map_err(|e| format!("顶点缓冲映射失败: {e}"))?;
+        let vptr = mapped as *mut Vertex;
+        for (i, v) in verts.iter().enumerate() {
+            unsafe {
+                *vptr.add(i) = Vertex {
+                    pos: [v[0], v[1], v[2]],
+                    color: [v[8], v[9], v[10]],
+                    uv: [v[6], v[7]],
+                    normal: [v[3], v[4], v[5]],
+                };
+            }
+        }
+        unsafe { device.unmap_memory(vm) };
+        Ok(())
+    }
+
+    fn write_soldier_skin(
+        device: &ash::Device,
+        sm: vk::DeviceMemory,
+        s_size: u64,
+        attrs: &[SoldierSkinAttr],
+    ) -> Result<(), String> {
+        let sp = unsafe { device.map_memory(sm, 0, s_size, vk::MemoryMapFlags::empty()) }
+            .map_err(|e| format!("骨骼顶点属性缓冲映射失败: {e}"))?;
+        let sptr = sp as *mut SoldierSkinAttr;
+        for (i, a) in attrs.iter().enumerate() {
+            unsafe { *sptr.add(i) = *a };
+        }
+        unsafe { device.unmap_memory(sm) };
+        Ok(())
+    }
+
+    fn write_soldier_ib(
+        device: &ash::Device,
+        im: vk::DeviceMemory,
+        i_size: u64,
+        indices: &[u32],
+    ) -> Result<(), String> {
+        let ip = unsafe { device.map_memory(im, 0, i_size, vk::MemoryMapFlags::empty()) }
+            .map_err(|e| format!("索引缓冲映射失败: {e}"))?;
+        let iptr = ip as *mut u32;
+        for (i, idx) in indices.iter().enumerate() {
+            unsafe { *iptr.add(i) = *idx };
+        }
+        unsafe { device.unmap_memory(im) };
+        Ok(())
     }
 }

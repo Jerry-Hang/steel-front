@@ -11,6 +11,7 @@ pub(crate) struct SoldierSkinData {
     pub(crate) joint_nodes: Vec<usize>,
     pub(crate) node_parents: Vec<Option<usize>>,
     pub(crate) base_locals: Vec<glam::Mat4>,
+    pub(crate) clips: Vec<crate::engine::anim::AnimationClip>,
     pub(crate) channels: Vec<crate::engine::anim::Channel>,
     pub(crate) base_positions: Vec<glam::Vec3>,
     pub(crate) normalized_weights: Vec<[f32; 4]>,
@@ -22,6 +23,40 @@ impl SoldierSkinData {
             .iter()
             .filter_map(|c| c.times.last().copied())
             .fold(0.0f32, f32::max)
+    }
+
+    pub(crate) fn default_clip_name(&self) -> &str {
+        self.clips
+            .first()
+            .map(|c| c.name.as_str())
+            .unwrap_or("default")
+    }
+
+    pub(crate) fn clip_channels(&self, clip: &str) -> (&[crate::engine::anim::Channel], f32) {
+        if clip.is_empty() || clip == "default" || clip == "*" {
+            if let Some(c) = self.clips.first() {
+                return (&c.channels, c.duration);
+            }
+            return (&self.channels, self.anim_duration());
+        }
+        if let Some(c) = self.clips.iter().find(|c| c.name == clip) {
+            return (&c.channels, c.duration);
+        }
+        if let Some(c) = self.clips.first() {
+            return (&c.channels, c.duration);
+        }
+        (&self.channels, self.anim_duration())
+    }
+
+    pub(crate) fn eval_time(time: f32, speed: f32, dur: f32) -> f32 {
+        if dur <= 1e-6 || !time.is_finite() {
+            return 0.0;
+        }
+        if speed.abs() > 1e-6 {
+            time.rem_euclid(dur)
+        } else {
+            time.clamp(0.0, dur)
+        }
     }
 
     pub(crate) fn bind_pose_error(&self) -> f32 {
@@ -37,14 +72,15 @@ impl SoldierSkinData {
             .collect()
     }
 
-    pub(crate) fn pose_matrices_at(&self, t: f32) -> Vec<glam::Mat4> {
-        if self.channels.is_empty() {
+    pub(crate) fn pose_matrices_for(&self, clip: &str, t: f32) -> Vec<glam::Mat4> {
+        let (chs, _) = self.clip_channels(clip);
+        if chs.is_empty() {
             return self.skin.matrices();
         }
         let worlds = crate::engine::anim::sample_pose_worlds_cached(
             &self.node_parents,
             &self.base_locals,
-            &self.channels,
+            chs,
             t,
         );
         self.joint_nodes
@@ -63,14 +99,20 @@ impl SoldierSkinData {
             .collect()
     }
 
-    pub(crate) fn posed_vertices_at(
+    #[cfg(test)]
+    pub(crate) fn pose_matrices_at(&self, t: f32) -> Vec<glam::Mat4> {
+        self.pose_matrices_for("default", t)
+    }
+
+    pub(crate) fn posed_vertices_at_clip(
         &self,
         base_verts: &[[f32; 11]],
         _indices: &[u32],
+        clip: &str,
         t: f32,
     ) -> Vec<[f32; 11]> {
         let mut out = base_verts.to_vec();
-        let mats = self.pose_matrices_at(t);
+        let mats = self.pose_matrices_for(clip, t);
         for (i, v) in out.iter_mut().enumerate() {
             let p = self.base_positions[i];
             let nw = self.normalized_weights[i];
@@ -104,6 +146,15 @@ impl SoldierSkinData {
             }
         }
         out
+    }
+
+    pub(crate) fn posed_vertices_at(
+        &self,
+        base_verts: &[[f32; 11]],
+        indices: &[u32],
+        t: f32,
+    ) -> Vec<[f32; 11]> {
+        self.posed_vertices_at_clip(base_verts, indices, "default", t)
     }
 }
 
@@ -151,12 +202,17 @@ pub(crate) fn parse_soldier_glb_bytes(bytes: &[u8]) -> Result<LoadedSoldierAsset
         let base_locals = (0..node_parents.len())
             .map(|i| crate::engine::skin::node_local(&json, i))
             .collect();
-        let channels = crate::engine::anim::parse_glb_animations(bytes)?;
+        let clips = crate::engine::anim::parse_glb_clips(bytes)?;
+        let channels: Vec<crate::engine::anim::Channel> = clips
+            .iter()
+            .flat_map(|c| c.channels.iter().cloned())
+            .collect();
         Some(SoldierSkinData {
             skin,
             joint_nodes,
             node_parents,
             base_locals,
+            clips,
             channels,
             base_positions,
             normalized_weights,
@@ -193,9 +249,7 @@ impl GameApp {
         loaded
     }
 
-    pub(crate) fn load_soldier_asset_uncached() -> Option<LoadedSoldierAsset> {
-        let custom = crate::syscfg::cfg("RV3D_SOLDIER_GLB");
-        let path = custom.as_deref().unwrap_or("assets/soldier/soldier.glb");
+    pub(crate) fn load_soldier_asset_from_path(path: &str) -> Option<LoadedSoldierAsset> {
         let bytes = match crate::engine::asset_source::global().read(path) {
             Ok(b) => b,
             Err(e) => {
@@ -217,6 +271,25 @@ impl GameApp {
                 None
             }
         }
+    }
+
+    pub(crate) fn default_soldier_path() -> String {
+        crate::syscfg::cfg("RV3D_SOLDIER_GLB")
+            .unwrap_or_else(|| "assets/soldier/soldier.glb".to_string())
+    }
+
+    pub(crate) fn cached_skinned_asset(&mut self, path: &str) -> Option<&LoadedSoldierAsset> {
+        if !self.skinned_assets.contains_key(path) {
+            let loaded = Self::load_soldier_asset_from_path(path)
+                .filter(|a| a.skin_data.is_some());
+            self.skinned_assets.insert(path.to_string(), loaded);
+        }
+        self.skinned_assets.get(path).and_then(|opt| opt.as_ref())
+    }
+
+    pub(crate) fn load_soldier_asset_uncached() -> Option<LoadedSoldierAsset> {
+        let path = Self::default_soldier_path();
+        Self::load_soldier_asset_from_path(&path)
     }
 }
 

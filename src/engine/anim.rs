@@ -197,7 +197,7 @@ fn accessor_components(json: &crate::llm_cmd::Json, idx: usize) -> usize {
 }
 
 /// 一条动画通道（node + 属性 + 采样数据）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Channel {
     pub node: usize,
     pub path: String,
@@ -226,8 +226,16 @@ impl Channel {
     }
 }
 
-/// 从 GLB 读全部动画通道。没有 `animations` 时返回空 vec（**不是错误**）。
-pub fn parse_glb_animations(bytes: &[u8]) -> Result<Vec<Channel>, String> {
+/// 单个 glTF 动画剪辑：名称 + 归属通道列表 + 时长。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimationClip {
+    pub name: String,
+    pub channels: Vec<Channel>,
+    pub duration: f32,
+}
+
+/// 从 GLB 读全部动画剪辑（按 clip 分组保留名字；无 `animations` 返回空 vec，非错误）。
+pub fn parse_glb_clips(bytes: &[u8]) -> Result<Vec<AnimationClip>, String> {
     if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
         return Err("非 GLB 文件（缺少 glTF magic）".into());
     }
@@ -250,15 +258,16 @@ pub fn parse_glb_animations(bytes: &[u8]) -> Result<Vec<Channel>, String> {
     } else {
         &[]
     };
-    let mut out = Vec::new();
+    let mut clips = Vec::new();
     let Some(anims) = json.get("animations").and_then(|a| a.as_arr()) else {
-        return Ok(out);
+        return Ok(clips);
     };
-    for anim in anims {
+    for (clip_idx, anim) in anims.iter().enumerate() {
         let samples = anim.get("samplers").and_then(|s| s.as_arr());
         let Some(channels) = anim.get("channels").and_then(|c| c.as_arr()) else {
             continue;
         };
+        let mut parsed_channels = Vec::new();
         for ch in channels {
             let Some(target) = ch.get("target") else { continue };
             let node = target.get("node").and_then(|n| n.as_f64()).unwrap_or(0.0) as usize;
@@ -279,14 +288,14 @@ pub fn parse_glb_animations(bytes: &[u8]) -> Result<Vec<Channel>, String> {
             let Some(out_acc) = smp.get("output").and_then(|v| v.as_f64()) else {
                 continue;
             };
-            let interp = Interp::parse(smp.get("interpolation").and_then(|v| v.as_str()).unwrap_or("LINEAR"));
+            let interp = Interp::parse(
+                smp.get("interpolation")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("LINEAR"),
+            );
             let times = crate::engine::skin::read_acc_f32(&json, bin, in_acc as usize, 1)?;
             // 🔴 **分量数必须按 accessor 的 `type` 读**，不能一律 4：
             // glTF 里 translation / scale 是 **VEC3**，只有 rotation 是 VEC4。
-            // 一律按 4 读会让每个元素多吃一个 float ⇒ 整条数据错位，
-            // 而错位后的数值仍在合理范围内（实测读到的是**时间戳**当位移），
-            // 画面上的表现只是"动画怪"，极难定位。
-            // 发现方式：真实 Blender 资产在末帧位移从 0 跳到 1.41 —— 与手算不符。
             let comps = accessor_components(&json, out_acc as usize);
             let raw = crate::engine::skin::read_acc_f32(&json, bin, out_acc as usize, comps)?;
             let values: Vec<Vec4> = raw
@@ -297,7 +306,7 @@ pub fn parse_glb_animations(bytes: &[u8]) -> Result<Vec<Channel>, String> {
                     _ => Vec4::new(c[0], c[1], c[2], c[3]),
                 })
                 .collect();
-            out.push(Channel {
+            parsed_channels.push(Channel {
                 node,
                 path,
                 interp,
@@ -305,8 +314,31 @@ pub fn parse_glb_animations(bytes: &[u8]) -> Result<Vec<Channel>, String> {
                 values,
             });
         }
+        let duration = parsed_channels
+            .iter()
+            .map(Channel::duration)
+            .fold(0.0f32, f32::max);
+        let name = anim
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("clip_{clip_idx}"));
+        clips.push(AnimationClip {
+            name,
+            channels: parsed_channels,
+            duration,
+        });
     }
-    Ok(out)
+    Ok(clips)
+}
+
+/// 从 GLB 读全部动画通道（展平所有 clip）。没有 `animations` 时返回空 vec（**不是错误**）。
+pub fn parse_glb_animations(bytes: &[u8]) -> Result<Vec<Channel>, String> {
+    Ok(parse_glb_clips(bytes)?
+        .into_iter()
+        .flat_map(|c| c.channels)
+        .collect())
 }
 
 /// **把动画通道施加到节点局部变换上，再重算世界矩阵**（CPU 侧完整姿势）。
