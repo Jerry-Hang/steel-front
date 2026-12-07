@@ -19,8 +19,8 @@ pub const MAX_POINT_LIGHTS: usize = 4;
 /// 光照 Uniform 的 descriptor binding（与 WGSL `@binding(4)` 一致）
 pub const LIGHT_UBO_BINDING: u32 = 4;
 /// 光照 Uniform 总大小（字节）：
-/// flags 16 + ambient 16 + directional 32 + 4×PointLight 48 + shadow(mat4 64 + bias 16 + config 16) = 352
-pub const LIGHT_UBO_SIZE: usize = 368;
+/// flags 16 + ambient 16 + directional 32 + 4×PointLight 192 + shadow 96 + weather 16 + env_params 16 + env_sky_tint 16 = 400
+pub const LIGHT_UBO_SIZE: usize = 400;
 
 /// Shadow map 默认尺寸（基础实现：2048×2048）
 ///
@@ -290,8 +290,12 @@ pub struct LightUniform {
     pub directional: DirectionalLightUniform,
     pub points: [PointLightUniform; MAX_POINT_LIGHTS],
     pub shadow: ShadowUniform,
-    /// x = 阴雨开关(0/1)，y = 地面水面反光强度(0..1)，z = 秒（水光流光），w = 保留
+    /// x = 阴雨开关(0/1)，y = 地面水面反光强度(0..1)，z = 秒（水光流光），w = 功能开关位掩码
     pub weather: Vec4,
+    /// 世界环境增量：x = fog_density - 1.0，y = exposure - 1.0，z/w = 保留（全零 = 默认 1.0）
+    pub env_params: Vec4,
+    /// 天空/远雾色调增量：rgb = sky_tint - 1.0，w = 保留（全零 = 纯白 `[1,1,1]`）
+    pub env_sky_tint: Vec4,
 }
 
 impl Default for LightUniform {
@@ -314,11 +318,13 @@ impl Default for LightUniform {
                 config: Vec4::ZERO,
             },
             weather: Vec4::ZERO,
+            env_params: Vec4::ZERO,
+            env_sky_tint: Vec4::ZERO,
         }
     }
 }
 
-/// 编译期校验：布局必须与 WGSL `LightUniform` 一致（std140，368 字节）
+/// 编译期校验：布局必须与 WGSL `LightUniform` 一致（std140，400 字节）
 const _: () = assert!(std::mem::size_of::<LightUniform>() == LIGHT_UBO_SIZE);
 const _: () = assert!(std::mem::size_of::<PointLightUniform>() == 48);
 const _: () = assert!(std::mem::size_of::<ShadowUniform>() == 96);
@@ -919,23 +925,20 @@ mod tests {
         assert!((super::ai_sight_factor(0.55, true) - 0.6875).abs() < 1e-5);
     }
 
-    /// 反光地面通道必须**两端都声明**：Rust `LightUniform.weather` 与 WGSL 同名字段；
-    /// 尺寸也从 352 增到 368。覆盖范围（2026-11-26 说明）：
-    /// - **WGSL 侧**（`build_src.contains("weather: vec4<f32>")`）与**尺寸断言**（368B）
-    ///   仍是有效守卫：改字段类型/顺序会让尺寸不符而红。
-    /// - **Rust 侧原来那条扫源码断言是结构性恒真**（`self_src` 就是含 needle 的同一文件），
-    ///   已改成按 `offset_of!` 判字段偏移（352 = 368 - 16）。
-    ///   注意：偏移断言**很难单独注入** —— 让偏移变化的改动几乎都会先撞上尺寸断言，
-    ///   所以它是"字段还在原位"的二次保险，不是主守卫。
+    /// 反光地面与世界环境通道必须**两端都声明**：Rust `LightUniform.weather` / `env_params` / `env_sky_tint`
+    /// 与 WGSL 同名字段；尺寸也从 352 增到 368 再增到 400。
     #[test]
     fn weather_channel_is_declared_on_both_sides() {
-        assert_eq!(std::mem::size_of::<LightUniform>(), 368, "weather 应让 UBO 增到 368B");
+        assert_eq!(std::mem::size_of::<LightUniform>(), 400, "weather+env 应让 UBO 增到 400B");
         let build_src = std::fs::read_to_string("build.rs").expect("读 build.rs");
         assert!(build_src.contains("weather: vec4<f32>"), "WGSL 侧缺 weather 字段");
-        // 🔴 **不能再扫源码字符串**（2026-11-26 修正）：`self_src` 就是**含这行断言的同一个文件**，
-        // needle 出现在测试自己的字面量里 ⇒ `contains` **结构性恒真**，字段删了也"通过"。
-        // 改成按**字段偏移**判定：weather 必须真的在 UBO 尾部（368 - 16 = 352）。
+        assert!(build_src.contains("env_params: vec4<f32>"), "WGSL 侧缺 env_params 字段");
+        assert!(build_src.contains("env_sky_tint: vec4<f32>"), "WGSL 侧缺 env_sky_tint 字段");
         let off = std::mem::offset_of!(LightUniform, weather);
-        assert_eq!(off, 352, "weather 必须紧贴 UBO 尾部（偏移 352）；实测 {off}");
+        assert_eq!(off, 352, "weather 必须紧接在 shadow 尾部（偏移 352）；实测 {off}");
+        let off_env = std::mem::offset_of!(LightUniform, env_params);
+        assert_eq!(off_env, 368, "env_params 偏移必须为 368；实测 {off_env}");
+        let off_sky = std::mem::offset_of!(LightUniform, env_sky_tint);
+        assert_eq!(off_sky, 384, "env_sky_tint 偏移必须为 384；实测 {off_sky}");
     }
 }

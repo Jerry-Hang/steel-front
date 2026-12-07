@@ -64,6 +64,58 @@ pub fn step_decision(mode: Mode, paused: bool, raw_dt: f32) -> (bool /*推进玩
 /// 直接喂给物理会把玩家弹穿地图。
 pub const MAX_DT: f32 = 0.1;
 
+/// `sim.step` 单帧步进的固定时间步长（秒，固定 60 Hz = `1.0 / 60.0`）。
+pub const FIXED_STEP_DT: f32 = 1.0 / 60.0;
+
+/// 播放态仿真控制：暂停 / 单帧步进 / 时间缩放。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimControl {
+    pub paused: bool,
+    pub pending_steps: u32,
+    pub time_scale: f32,
+}
+
+impl Default for SimControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SimControl {
+    pub const fn new() -> Self {
+        Self {
+            paused: false,
+            pending_steps: 0,
+            time_scale: 1.0,
+        }
+    }
+
+    /// 结合 `Mode`、暂停、待步进帧数与时间缩放计算本帧是否推进以及逻辑 `dt`。
+    pub fn next_step(&mut self, mode: Mode, raw_dt: f32) -> (bool, f32) {
+        if !mode.is_play() {
+            self.pending_steps = 0;
+            return (false, 0.0);
+        }
+        if self.paused { // sim_pause_gate
+            if self.pending_steps > 0 {
+                self.pending_steps -= 1;
+                return (true, FIXED_STEP_DT); // sim_step_dt
+            }
+            return (false, 0.0);
+        }
+        let (adv, dt) = step_decision(mode, false, raw_dt);
+        if !adv {
+            return (false, 0.0);
+        }
+        let scale = if self.time_scale.is_finite() && self.time_scale >= 0.0 {
+            self.time_scale
+        } else {
+            1.0
+        };
+        (true, dt * scale)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

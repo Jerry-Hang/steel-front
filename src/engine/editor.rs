@@ -79,6 +79,7 @@ pub fn toggle_or_set_selection(
 }
 
 /// 支持多选高亮的场景树与检视面板 quad 生成（与单选共用同一份排版）。
+#[cfg(test)]
 pub fn panel_quads_multi(
     scene: &Scene,
     selections: &[EntityId],
@@ -87,6 +88,30 @@ pub fn panel_quads_multi(
     screen_w: f32,
     screen_h: f32,
     ui_scale: f32,
+) -> Vec<Quad> {
+    panel_quads_with_edit(
+        scene,
+        selections,
+        filter,
+        scroll,
+        screen_w,
+        screen_h,
+        ui_scale,
+        None,
+    )
+}
+
+/// 完整版场景树 + 检视面板 quad 生成（可附带数值直接输入状态）。
+#[allow(clippy::too_many_arguments)]
+pub fn panel_quads_with_edit(
+    scene: &Scene,
+    selections: &[EntityId],
+    filter: TreeFilter,
+    scroll: usize,
+    screen_w: f32,
+    screen_h: f32,
+    ui_scale: f32,
+    num_edit: Option<&InspectorNumericEdit>,
 ) -> Vec<Quad> {
     let primary = selections.first().copied();
     let mut q = Vec::new();
@@ -179,11 +204,11 @@ pub fn panel_quads_multi(
         );
     }
     // 底部：检视块（选中实体的坐标 / 层级 / 可见性 / 材质 / 变换与光照与层级按钮）
-    let lines = inspector_lines(scene, primary);
+    let lines = inspector_lines_with_edit(scene, primary, num_edit);
     let can_edit_mat = primary
         .is_some_and(|id| scene.is_alive(id) && !scene.is_readonly(id));
     let btn_reserve = if can_edit_mat {
-        (ROW_H * 4.0 + 24.0) * s
+        (ROW_H * 5.0 + 30.0) * s
     } else {
         0.0
     };
@@ -591,7 +616,16 @@ pub fn key_action(
     key_action_with_mods(mode, key, false, pressed)
 }
 
+#[cfg(test)]
 pub fn inspector_lines(scene: &Scene, selection: Option<EntityId>) -> Vec<String> {
+    inspector_lines_with_edit(scene, selection, None)
+}
+
+pub fn inspector_lines_with_edit(
+    scene: &Scene,
+    selection: Option<EntityId>,
+    num_edit: Option<&InspectorNumericEdit>,
+) -> Vec<String> {
     let Some(id) = selection else {
         return vec!["未选中".to_string()];
     };
@@ -618,6 +652,12 @@ pub fn inspector_lines(scene: &Scene, selection: Option<EntityId>) -> Vec<String
         }
         None => "atlas -".to_string(),
     };
+    let snap_line = format!("snap {}m {}deg", scene.snap_grid(), scene.snap_angle());
+    let edit_line = match num_edit {
+        Some(ed) if ed.active => format!("edit {}: {}_", ed.field.label(), ed.buf),
+        Some(ed) => format!("field {} (NUM+/-)", ed.field.label()),
+        None => "field X (NUM+/-)".to_string(),
+    };
     vec![
         format!("#{}", scene.index_of(id)),
         format!("pos {:.3} {:.3} {:.3}", t.x, t.y, t.z),
@@ -634,7 +674,153 @@ pub fn inspector_lines(scene: &Scene, selection: Option<EntityId>) -> Vec<String
         format!("yaw {:.3}", yaw),
         sun_line,
         atlas_line,
+        match scene.env() {
+            Some(env) => format!(
+                "env f{:.2} e{:.2} {:.2},{:.2},{:.2}",
+                env.fog_density,
+                env.exposure,
+                env.sky_tint[0],
+                env.sky_tint[1],
+                env.sky_tint[2]
+            ),
+            None => "env default".to_string(),
+        },
+        snap_line,
+        edit_line,
     ]
+}
+
+/// 检视面板可直接数值编辑的变换字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorField {
+    PosX,
+    PosY,
+    PosZ,
+    Yaw,
+}
+
+impl InspectorField {
+    pub fn next(self) -> Self {
+        match self {
+            Self::PosX => Self::PosY,
+            Self::PosY => Self::PosZ,
+            Self::PosZ => Self::Yaw,
+            Self::Yaw => Self::PosX,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PosX => "X",
+            Self::PosY => "Y",
+            Self::PosZ => "Z",
+            Self::Yaw => "YAW",
+        }
+    }
+}
+
+/// 检视面板数值直填缓冲（纯状态；与命令 `scene.set_transform` 对接）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct InspectorNumericEdit {
+    pub active: bool,
+    pub field: InspectorField,
+    pub buf: String,
+}
+
+impl Default for InspectorNumericEdit {
+    fn default() -> Self {
+        Self {
+            active: false,
+            field: InspectorField::PosX,
+            buf: String::new(),
+        }
+    }
+}
+
+impl InspectorNumericEdit {
+    pub fn field_value(scene: &Scene, id: EntityId, field: InspectorField) -> Option<f32> {
+        let local = scene.local(id).ok()?;
+        let (yaw, _, _) = local.rotation.to_euler(glam::EulerRot::YXZ);
+        Some(match field {
+            InspectorField::PosX => local.translation.x,
+            InspectorField::PosY => local.translation.y,
+            InspectorField::PosZ => local.translation.z,
+            InspectorField::Yaw => yaw,
+        })
+    }
+
+    pub fn cycle_and_begin(&mut self, scene: &Scene, selection: Option<EntityId>) {
+        if self.active {
+            self.field = self.field.next();
+        } else {
+            self.active = true;
+        }
+        self.buf = selection
+            .and_then(|id| Self::field_value(scene, id, self.field))
+            .map(|v| format!("{v:.3}"))
+            .unwrap_or_else(|| "0".to_string());
+    }
+
+    pub fn push_char(&mut self, ch: char) {
+        if ch == '-' {
+            if self.buf.is_empty() {
+                self.buf.push('-');
+            }
+            return;
+        }
+        if ch == '.' {
+            if !self.buf.contains('.') && self.buf.len() < 12 {
+                if self.buf.is_empty() || self.buf == "-" {
+                    self.buf.push('0');
+                }
+                self.buf.push('.');
+            }
+            return;
+        }
+        if ch.is_ascii_digit() && self.buf.len() < 12 {
+            self.buf.push(ch);
+        }
+    }
+
+    pub fn pop_char(&mut self) {
+        self.buf.pop();
+    }
+}
+
+pub fn build_set_transform_args_for_field(
+    scene: &Scene,
+    id: EntityId,
+    field: InspectorField,
+    value: f32,
+) -> Result<[String; 5], String> {
+    if !value.is_finite() {
+        return Err("输入数值必须有限".to_string());
+    }
+    let local = scene.local(id).map_err(|_| "选中实体句柄失效".to_string())?;
+    let (mut yaw, _, _) = local.rotation.to_euler(glam::EulerRot::YXZ);
+    let mut pos = local.translation;
+    match field {
+        InspectorField::PosX => pos.x = value,
+        InspectorField::PosY => pos.y = value,
+        InspectorField::PosZ => pos.z = value,
+        InspectorField::Yaw => yaw = value,
+    }
+    Ok([
+        scene.index_of(id).to_string(),
+        pos.x.to_string(),
+        pos.y.to_string(),
+        pos.z.to_string(),
+        yaw.to_string(),
+    ])
+}
+
+pub fn next_grid_snap_preset(cur: f32) -> f32 {
+    const PRESETS: [f32; 4] = [0.0, 0.25, 0.5, 1.0];
+    let idx = PRESETS
+        .iter()
+        .position(|p| (*p - cur).abs() < 1e-3)
+        .unwrap_or(0);
+    PRESETS[(idx + 1) % PRESETS.len()]
 }
 
 /// 检视面板底部的属性交互按钮（绘制与命中判定**共用这一份布局**）。
@@ -650,6 +836,31 @@ pub enum InspectorButton {
     ClearParent,
     StepAnim,
     CycleAtlas,
+    CycleEnv,
+    CycleSnap,
+    CycleField,
+    StepFieldDown,
+    StepFieldUp,
+}
+
+pub fn next_env_preset(
+    cur: Option<crate::engine::scene::EnvSettings>,
+) -> (&'static str, crate::engine::scene::EnvSettings) {
+    let presets = crate::engine::scene::ENV_PRESETS;
+    let idx = match cur {
+        None => 0,
+        Some(c) => presets
+            .iter()
+            .position(|(_, p)| {
+                (p.fog_density - c.fog_density).abs() < 1e-3
+                    && (p.exposure - c.exposure).abs() < 1e-3
+                    && (p.sky_tint[0] - c.sky_tint[0]).abs() < 1e-3
+                    && (p.sky_tint[1] - c.sky_tint[1]).abs() < 1e-3
+                    && (p.sky_tint[2] - c.sky_tint[2]).abs() < 1e-3
+            })
+            .unwrap_or(0),
+    };
+    presets[(idx + 1) % presets.len()]
 }
 
 /// 图集槽位轮换顺序（跳过纯白行 0 起始，首击即可挂上有纹理的 `(1,1)` 格）。
@@ -693,7 +904,7 @@ pub fn inspector_buttons_layout(
     screen_w: f32,
     screen_h: f32,
     ui_scale: f32,
-) -> [(InspectorButton, Rect, &'static str); 10] {
+) -> [(InspectorButton, Rect, &'static str); 15] {
     let s = ui_scale;
     let w = PANEL_W * s;
     let x = (screen_w - w).max(0.0);
@@ -701,7 +912,8 @@ pub fn inspector_buttons_layout(
     let gap = 6.0 * s;
     let bw = ((inner_w - gap * 2.0) / 3.0).max(12.0 * s);
     let bh = ROW_H * s;
-    let y3 = screen_h - bh - PAD * s;
+    let y4 = screen_h - bh - PAD * s;
+    let y3 = y4 - bh - gap;
     let y2 = y3 - bh - gap;
     let y1 = y2 - bh - gap;
     let y0 = y1 - bh - gap;
@@ -747,6 +959,31 @@ pub fn inspector_buttons_layout(
             InspectorButton::CycleAtlas,
             Rect::new(x + PAD * s, y3, bw, bh),
             "ATLAS+",
+        ),
+        (
+            InspectorButton::CycleEnv,
+            Rect::new(x + PAD * s + (bw + gap), y3, bw, bh),
+            "ENV+",
+        ),
+        (
+            InspectorButton::CycleSnap,
+            Rect::new(x + PAD * s + (bw + gap) * 2.0, y3, bw, bh),
+            "SNAP+",
+        ),
+        (
+            InspectorButton::CycleField,
+            Rect::new(x + PAD * s, y4, bw, bh),
+            "FLD",
+        ),
+        (
+            InspectorButton::StepFieldDown,
+            Rect::new(x + PAD * s + (bw + gap), y4, bw, bh),
+            "NUM-",
+        ),
+        (
+            InspectorButton::StepFieldUp,
+            Rect::new(x + PAD * s + (bw + gap) * 2.0, y4, bw, bh),
+            "NUM+",
         ),
     ]
 }
@@ -896,7 +1133,8 @@ pub fn update_drag(
             let Some(moved_world) = drag.drag(o, d) else {
                 return false;
             };
-            let local_pos = parent_world.inverse().transform_point3(moved_world);
+            let local_raw = parent_world.inverse().transform_point3(moved_world);
+            let local_pos = crate::engine::gizmo::snap_vec3(local_raw, scene.snap_grid());
             scene
                 .set_local(
                     ed.entity,
@@ -953,11 +1191,12 @@ pub fn update_drag(
                     .unwrap_or(glam::Quat::IDENTITY),
                 _ => glam::Quat::IDENTITY,
             };
-            let rot = (parent_rot.inverse()
+            let rot_raw = (parent_rot.inverse()
                 * glam::Quat::from_rotation_y(d)
                 * parent_rot
                 * start_rotation)
                 .normalize();
+            let rot = crate::engine::gizmo::snap_rotation_y(rot_raw, scene.snap_angle());
             scene
                 .set_local(
                     ed.entity,
@@ -1171,11 +1410,14 @@ mod tests {
             Transform::from_translation(Vec3::new(1.5, -2.0, 3.25)),
         );
         let lines = inspector_lines(&s, Some(e));
-        assert_eq!(lines.len(), 10, "行数固定为 10，面板高度才稳定：{lines:?}");
+        assert_eq!(lines.len(), 13, "行数固定为 13，面板高度才稳定：{lines:?}");
         assert_eq!(lines[0], format!("#{}", s.index_of(e)));
         assert_eq!(lines[1], "pos 1.500 -2.000 3.250");
         assert_eq!(lines[2], format!("parent #{}", s.index_of(root)));
         assert_eq!(lines[9], "atlas -");
+        assert_eq!(lines[10], "env default");
+        assert_eq!(lines[11], "snap 0m 0deg");
+        assert_eq!(lines[12], "field X (NUM+/-)");
         assert_eq!(lines[3], "visible on");
         assert_eq!(lines[4], "tint 0.35 0.85 1.00");
         assert_eq!(lines[5], "emissive 0.00");

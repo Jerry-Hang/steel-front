@@ -86,10 +86,12 @@ pub struct PluginCtx<'a> {
     pub fallback_clipboard: Vec<String>,
     /// 当前命令表中的注册命令总数（供 `project.export` 写入 `manifest.toml`）。
     pub command_count: usize,
-    /// 调用方当前是否处于编辑态（`RV3D_EDIT=1` / `Mode::Edit`；`asset.reload` 门控）。
+    /// 调用方当前是否处于编辑态（`RV3D_EDIT=1` / `Mode::Edit`；`asset.reload` / `sim.*` 门控）。
     pub edit_mode: bool,
     /// 待在主渲染帧应用的 GLB 热重载请求队列（资产相对路径）。
     pub reload_requests: Vec<String>,
+    /// 播放态仿真控制器（暂停 / 单帧步进 / 时间缩放）。
+    pub sim: crate::engine::mode::SimControl,
 }
 
 impl<'a> PluginCtx<'a> {
@@ -122,7 +124,21 @@ impl<'a> PluginCtx<'a> {
             command_count: 0,
             edit_mode: false,
             reload_requests: Vec::new(),
+            sim: crate::engine::mode::SimControl::new(),
         }
+    }
+
+    /// 推进一步当前上下文中的仿真（主循环与无窗口单测共用同一判定）。
+    #[cfg(test)]
+    pub fn tick_sim(&mut self, raw_dt: f32) -> (bool, f32) {
+        let mode = if self.edit_mode {
+            crate::engine::mode::Mode::Edit
+        } else {
+            crate::engine::mode::Mode::Play
+        };
+        let (adv, dt) = self.sim.next_step(mode, raw_dt);
+        self.scene.step_animations(adv, dt);
+        (adv, dt)
     }
 
     pub fn set_single_selection(&mut self, id: Option<crate::engine::scene::EntityId>) {
@@ -412,9 +428,10 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             let start = crate::engine::gizmo::TranslateDrag::begin(axis, cur, o0, d0)
                 .ok_or_else(|| "起始射线与轴近平行".to_string())?;
             let (o1, d1) = ray_at(t1);
-            let moved = start
+            let moved_raw = start
                 .drag(o1, d1)
                 .ok_or_else(|| "结束射线与轴近平行".to_string())?;
+            let moved = crate::engine::gizmo::snap_vec3(moved_raw, ctx.scene.snap_grid());
             ctx.scene
                 .set_local(sel, crate::engine::scene::Transform::from_translation(moved))
                 .map_err(|_| "写回 Transform 失败".to_string())?;
@@ -506,7 +523,9 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             };
             match crate::engine::gizmo::mouse_drag_translate(&view, cur, (x0, y0), (x1, y1)) {
                 Some((axis, moved)) => {
-                    let local_pos = parent_world.inverse().transform_point3(moved);
+                    let local_raw = parent_world.inverse().transform_point3(moved);
+                    let local_pos = crate::engine::gizmo::snap_vec3(local_raw, ctx.scene.snap_grid());
+                    let snapped_world = parent_world.transform_point3(local_pos);
                     ctx.scene
                         .set_local(
                             sel,
@@ -518,7 +537,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                         .map_err(|_| "写回失败".to_string())?;
                     Ok(format!(
                         "dragged axis={} from=({:.2},{:.2},{:.2}) to=({:.2},{:.2},{:.2})",
-                        axis.name(), cur.x, cur.y, cur.z, moved.x, moved.y, moved.z
+                        axis.name(), cur.x, cur.y, cur.z, snapped_world.x, snapped_world.y, snapped_world.z
                     ))
                 }
                 None => Ok("dragged none（光标没落在把手上）".to_string()),
@@ -1007,7 +1026,8 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                     .scene
                     .local(id)
                     .map_err(|_| "选中实体句柄失效".to_string())?;
-                local.translation += delta_vec;
+                let snapped = crate::engine::gizmo::snap_vec3(local.translation + delta_vec, ctx.scene.snap_grid()); // snap_nudge_gate
+                local.translation = snapped;
                 last = local.translation;
                 ctx.scene
                     .set_local(id, local)
@@ -1253,11 +1273,12 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                     .unwrap_or(glam::Quat::IDENTITY),
                 _ => glam::Quat::IDENTITY,
             };
-            let q = (parent_rot.inverse()
+            let q_raw = (parent_rot.inverse()
                 * glam::Quat::from_rotation_y(d)
                 * parent_rot
                 * local.rotation)
                 .normalize();
+            let q = crate::engine::gizmo::snap_rotation_y(q_raw, ctx.scene.snap_angle());
             ctx.scene
                 .set_local(
                     sel,
@@ -1285,6 +1306,94 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .ok_or_else(|| "缺模式或模式非法（translate/rotate）".to_string())?;
             ctx.gizmo_mode = m;
             Ok(format!("gizmo_mode={}", m.name()))
+        },
+    );
+    reg.add_command(
+        "scene.set_snap",
+        "设置网格位置吸附步长（米，0=关闭）：scene.set_snap <meters|0>",
+        |ctx, args| {
+            let raw = args.first().ok_or_else(|| "缺步长（meters 或 0）".to_string())?;
+            let meters: f32 = raw
+                .parse()
+                .map_err(|_| format!("网格步长不是数字：{raw}"))?;
+            if !meters.is_finite() || meters < 0.0 {
+                return Err(format!("网格步长必须 >= 0：{raw}"));
+            }
+            ctx.scene.set_snap_grid(meters);
+            Ok(format!("snap_grid = {}m", ctx.scene.snap_grid()))
+        },
+    );
+    reg.add_command(
+        "scene.set_snap_angle",
+        "设置旋转角度吸附步长（度，0=关闭）：scene.set_snap_angle <degrees|0>",
+        |ctx, args| {
+            let raw = args.first().ok_or_else(|| "缺角度步长（degrees 或 0）".to_string())?;
+            let deg: f32 = raw
+                .parse()
+                .map_err(|_| format!("角度步长不是数字：{raw}"))?;
+            if !deg.is_finite() || deg < 0.0 {
+                return Err(format!("角度步长必须 >= 0：{raw}"));
+            }
+            ctx.scene.set_snap_angle(deg);
+            Ok(format!("snap_angle = {}deg", ctx.scene.snap_angle()))
+        },
+    );
+    reg.add_command(
+        "sim.pause",
+        "暂停播放态仿真（仅 Play 态可用）：sim.pause",
+        |ctx, _args| {
+            if ctx.edit_mode {
+                return Err("编辑态不支持 sim.pause：请先切换到 Play 态".to_string());
+            }
+            ctx.sim.paused = true;
+            ctx.sim.pending_steps = 0;
+            Ok("sim = paused".to_string())
+        },
+    );
+    reg.add_command(
+        "sim.resume",
+        "恢复播放态仿真（仅 Play 态可用）：sim.resume",
+        |ctx, _args| {
+            if ctx.edit_mode {
+                return Err("编辑态不支持 sim.resume：请先切换到 Play 态".to_string());
+            }
+            ctx.sim.paused = false;
+            ctx.sim.pending_steps = 0;
+            Ok("sim = running".to_string())
+        },
+    );
+    reg.add_command(
+        "sim.step",
+        "在暂停态单帧步进固定 dt=1/60s（仅 Play 态可用）：sim.step",
+        |ctx, _args| {
+            if ctx.edit_mode {
+                return Err("编辑态不支持 sim.step：请先切换到 Play 态".to_string());
+            }
+            ctx.sim.paused = true;
+            ctx.sim.pending_steps = ctx.sim.pending_steps.saturating_add(1);
+            Ok(format!(
+                "sim = step dt={:.6} pending={}",
+                crate::engine::mode::FIXED_STEP_DT,
+                ctx.sim.pending_steps
+            ))
+        },
+    );
+    reg.add_command(
+        "sim.time_scale",
+        "设置播放态时间缩放倍率（仅 Play 态可用）：sim.time_scale <0..10>",
+        |ctx, args| {
+            if ctx.edit_mode {
+                return Err("编辑态不支持 sim.time_scale：请先切换到 Play 态".to_string());
+            }
+            let raw = args.first().ok_or_else(|| "缺时间缩放倍率".to_string())?;
+            let scale: f32 = raw
+                .parse()
+                .map_err(|_| format!("时间缩放不是数字：{raw}"))?;
+            if !scale.is_finite() || !(0.0..=10.0).contains(&scale) {
+                return Err(format!("时间缩放必须在 0..=10 之间：{raw}"));
+            }
+            ctx.sim.time_scale = scale;
+            Ok(format!("sim = time_scale {scale:.3}"))
         },
     );
     reg.add_command(
@@ -1835,6 +1944,66 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             }
             ctx.scene.set_sun(Some((azim, elev)));
             Ok(format!("sun = azim:{azim:.2} elev:{elev:.2}"))
+        },
+    );
+    reg.add_command(
+        "scene.set_env",
+        "设置全局环境（雾/曝光/天空色）：scene.set_env <clear|hazy|dusk|default> 或 <fog> <exp> <r> <g> <b>",
+        |ctx, args| {
+            if args.is_empty() {
+                return Err("参数不足：需要预设名或 <fog_density> <exposure> <r> <g> <b>".to_string());
+            }
+            if args.len() == 1 {
+                let key = args[0].trim().to_ascii_lowercase();
+                if matches!(key.as_str(), "default" | "reset" | "none") {
+                    ctx.scene.set_env(None);
+                    return Ok("env = default".to_string());
+                }
+                if let Some((name, preset)) = crate::engine::scene::ENV_PRESETS
+                    .iter()
+                    .find(|(n, _)| *n == key.as_str())
+                {
+                    ctx.scene.set_env(Some(*preset));
+                    return Ok(format!(
+                        "env = {name} fog:{:.2} exp:{:.2} sky:({:.2},{:.2},{:.2})",
+                        preset.fog_density,
+                        preset.exposure,
+                        preset.sky_tint[0],
+                        preset.sky_tint[1],
+                        preset.sky_tint[2]
+                    ));
+                }
+                return Err(format!("未知环境预设：{}（可选 clear / hazy / dusk / default）", args[0]));
+            }
+            if args.len() < 5 {
+                return Err("参数不足：需要 <fog_density> <exposure> <r> <g> <b>".to_string());
+            }
+            let parse_num = |i: usize, label: &str| -> Result<f32, String> {
+                let v: f32 = args[i]
+                    .parse()
+                    .map_err(|_| format!("{label} 不是数字：{}", args[i]))?;
+                if !v.is_finite() {
+                    return Err(format!("{label} 必须有限：{}", args[i]));
+                }
+                Ok(v)
+            };
+            let fog_density = parse_num(0, "fog_density")?;
+            let exposure = parse_num(1, "exposure")?;
+            let r = parse_num(2, "sky_r")?;
+            let g = parse_num(3, "sky_g")?;
+            let b = parse_num(4, "sky_b")?;
+            if fog_density < 0.0 || exposure <= 0.0 || r < 0.0 || g < 0.0 || b < 0.0 {
+                return Err("环境参数越界：需要 fog >= 0、exposure > 0 且 sky_tint >= 0".to_string());
+            }
+            let env = crate::engine::scene::EnvSettings {
+                fog_density,
+                exposure,
+                sky_tint: [r, g, b],
+            };
+            ctx.scene.set_env(Some(env));
+            Ok(format!(
+                "env = fog:{fog_density:.3} exp:{exposure:.3} sky:({r:.3},{g:.3},{b:.3})"
+            ))
         },
     );
     reg.add_command(
@@ -3905,5 +4074,291 @@ mod tests {
             "失败后渲染几何必须继续沿用旧网格（66000 顶点，绝不能变 0）"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 🔴 第 11 批任务 1（World Settings 持久化、撤销与转储哈希）：
+    /// `scene.set_env` 写入雾/曝光/天空色调，进 `to_toml`/`from_toml`（逐位相等）与 `undo` 栈，
+    /// 且 `env` 变化必须改变 `dump_lines` 哈希。
+    ///
+    /// 反向验证：在 `src/engine/scene_io.rs` 里把 `.filter(|_| true) { // dump_env_global`
+    /// 改成 `.filter(|_| false) {` ⇒ `env` 变化不再进入 `dump_lines`，断言红。
+    #[test]
+    fn scene_env_roundtrips_bitwise_undoes_and_changes_dump_hash() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let h_default = scene_dump_hash(ctx.scene);
+        assert_eq!(ctx.scene.env(), None);
+
+        reg.run_command("scene.set_env", &["2.75", "1.45", "0.85", "0.9", "1.1"], &mut ctx)
+            .unwrap();
+        let h_custom = scene_dump_hash(ctx.scene);
+        assert_ne!(h_custom, h_default, "修改 env 后 dump_lines 哈希必须改变");
+
+        let env = ctx.scene.env().expect("应已写入场景 env");
+        let toml = crate::engine::scene_io::to_toml(ctx.scene).unwrap();
+        let (loaded, _) = crate::engine::scene_io::from_toml(&toml).unwrap();
+        let back = loaded.env().expect("读回后应保留 env");
+        assert_eq!(back.fog_density.to_bits(), env.fog_density.to_bits());
+        assert_eq!(back.exposure.to_bits(), env.exposure.to_bits());
+        for i in 0..3 {
+            assert_eq!(back.sky_tint[i].to_bits(), env.sky_tint[i].to_bits());
+        }
+
+        // 撤销回到 None，再重做恢复原值
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.env(), None, "撤销后 env 必须回到 None");
+        assert_eq!(scene_dump_hash(ctx.scene), h_default);
+        reg.run_command("scene.redo", &[], &mut ctx).unwrap();
+        let redone = ctx.scene.env().expect("重做后应恢复 env");
+        assert_eq!(redone.fog_density.to_bits(), env.fog_density.to_bits());
+        assert_eq!(redone.exposure.to_bits(), env.exposure.to_bits());
+        for i in 0..3 {
+            assert_eq!(redone.sky_tint[i].to_bits(), env.sky_tint[i].to_bits());
+        }
+    }
+
+    /// 🔴 第 11 批任务 1（World Settings 渲染 Uniform 传导）：
+    /// 默认情况下 `env_params`/`env_sky_tint` 严格全零（与基线逐位一致），
+    /// 切换 `hazy` 或自定义曝光后 `LightUniform` 的 `env_params` / `env_sky_tint` 同步更新。
+    ///
+    /// 反向验证：在 `src/engine/game/view.rs` 里把 `// env_uniform_write` 这一行
+    /// 改成 `lu.env_params = glam::Vec4::ZERO;` ⇒ 曝光变化不再进入 uniform，断言红。
+    #[test]
+    fn env_settings_propagate_to_light_uniform_and_default_stays_zero() {
+        let mut game = crate::engine::game::Game::new();
+        let base_lu = game.light_uniform([0.0, 1.7, 0.0], 0.0);
+        assert_eq!(base_lu.env_params, glam::Vec4::ZERO, "默认 env_params 增量必须全零");
+        assert_eq!(base_lu.env_sky_tint, glam::Vec4::ZERO, "默认 env_sky_tint 增量必须全零");
+
+        // explicit clear 与默认逐位一致
+        let clear = crate::engine::scene::ENV_PRESETS[0].1;
+        game.scene.set_env(Some(clear));
+        let clear_lu = game.light_uniform([0.0, 1.7, 0.0], 0.0);
+        assert_eq!(clear_lu.env_params, glam::Vec4::ZERO);
+        assert_eq!(clear_lu.env_sky_tint, glam::Vec4::ZERO);
+
+        // hazy 预设与自定义曝光必须真实写入 uniform 增量
+        let hazy = crate::engine::scene::ENV_PRESETS[1].1;
+        game.scene.set_env(Some(hazy));
+        let hazy_lu = game.light_uniform([0.0, 1.7, 0.0], 0.0);
+        assert!((hazy_lu.env_params.x - (hazy.fog_density - 1.0)).abs() < 1e-6);
+        assert!((hazy_lu.env_params.y - (hazy.exposure - 1.0)).abs() < 1e-6);
+        assert!((hazy_lu.env_sky_tint.x - (hazy.sky_tint[0] - 1.0)).abs() < 1e-6);
+        assert!((hazy_lu.env_sky_tint.y - (hazy.sky_tint[1] - 1.0)).abs() < 1e-6);
+        assert!((hazy_lu.env_sky_tint.z - (hazy.sky_tint[2] - 1.0)).abs() < 1e-6);
+    }
+
+    /// 🔴 第 11 批任务 2（Gizmo 网格/角度吸附、转储上下文与检视面板数值直填）：
+    /// 1) `scene.set_snap 1` 下 `scene.nudge X 0.37` 对齐到 `0.0`，`0.6` 对齐到 `1.0`；关吸附保持 `0.37`；
+    /// 2) `scene.set_snap_angle 45` 下按就近整倍数规则，`+20°` 对齐到 `0°`、`+25°` 对齐到 `45°`；
+    /// 3) 吸附状态进入 `scene.dump`；检视面板数值直填走 `scene.set_transform` 保持精确值。
+    ///
+    /// 反向验证：在 `scene.nudge` 里把 `// snap_nudge_gate` 这一行
+    /// 改成 `let snapped = local.translation + delta_vec;` ⇒ 开吸附 1m 后 `nudge 0.37` 仍停在 `0.37`，断言红。
+    #[test]
+    fn snap_nudge_and_drag_align_translation_and_rotation_and_dump_state() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        let view = crate::engine::gizmo::ViewInfo {
+            eye: Vec3::new(0.0, 2.0, 6.0),
+            forward: Vec3::new(0.0, -0.3, -1.0).normalize(),
+            right: Vec3::X,
+            up: Vec3::new(0.0, 1.0, -0.3).normalize(),
+            half_fov_y: std::f32::consts::FRAC_PI_4,
+            aspect: 16.0 / 9.0,
+        };
+        ctx.view = Some(view);
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let e = ctx.selection.unwrap();
+
+        // 1) 关吸附：保持精确 0.37
+        reg.run_command("scene.set_snap", &["0"], &mut ctx).unwrap();
+        reg.run_command("scene.nudge", &["X", "0.37"], &mut ctx).unwrap();
+        let p_off = ctx.scene.local(e).unwrap().translation;
+        assert!((p_off.x - 0.37).abs() < 1e-6, "关吸附应保留 0.37，实际 {}", p_off.x);
+
+        // 复位原点，开 1m 吸附：0.37 -> 0.0，0.60 -> 1.0；再验证 0.5m 与 0.25m
+        let idx_s = ctx.scene.index_of(e).to_string();
+        reg.run_command("scene.set_transform", &[&idx_s, "0", "0", "0"], &mut ctx).unwrap();
+        reg.run_command("scene.set_snap", &["1"], &mut ctx).unwrap();
+        reg.run_command("scene.nudge", &["X", "0.37"], &mut ctx).unwrap();
+        let p_s1a = ctx.scene.local(e).unwrap().translation;
+        assert!((p_s1a.x - 0.0).abs() < 1e-6, "1m 吸附下 0.37 应落回 0.0，实际 {}", p_s1a.x);
+
+        reg.run_command("scene.nudge", &["X", "0.60"], &mut ctx).unwrap();
+        let p_s1b = ctx.scene.local(e).unwrap().translation;
+        assert!((p_s1b.x - 1.0).abs() < 1e-6, "1m 吸附下 0.60 应落到 1.0，实际 {}", p_s1b.x);
+
+        reg.run_command("scene.set_snap", &["0.5"], &mut ctx).unwrap();
+        reg.run_command("scene.nudge", &["X", "0.37"], &mut ctx).unwrap();
+        assert!((ctx.scene.local(e).unwrap().translation.x - 1.5).abs() < 1e-6);
+
+        reg.run_command("scene.set_snap", &["0.25"], &mut ctx).unwrap();
+        reg.run_command("scene.nudge", &["X", "0.14"], &mut ctx).unwrap();
+        assert!((ctx.scene.local(e).unwrap().translation.x - 1.75).abs() < 1e-6);
+
+        // 2) 角度吸附 45°（按就近整倍数规则）：从 0° 转 +20° 落回 0°，转 +25° 落到 45°
+        reg.run_command("scene.set_transform", &[&idx_s, "0", "0", "0", "0"], &mut ctx).unwrap();
+        reg.run_command("scene.set_snap_angle", &["45"], &mut ctx).unwrap();
+        let (cx, cy) = crate::engine::gizmo::project_to_ndc(&view, Vec3::ZERO).unwrap();
+        let r = 0.25f32;
+        let pt_at_deg = |deg: f32| -> (String, String) {
+            let a = deg.to_radians();
+            (format!("{:.6}", cx + r * a.cos()), format!("{:.6}", cy + r * a.sin()))
+        };
+        let (x0, y0) = pt_at_deg(0.0);
+        let (x20, y20) = pt_at_deg(20.0);
+        reg.run_command("gizmo.rotate", &[&x0, &y0, &x20, &y20], &mut ctx).unwrap();
+        let (yaw20, _, _) = ctx.scene.local(e).unwrap().rotation.to_euler(glam::EulerRot::YXZ);
+        assert!(yaw20.abs() < 1e-4, "45° 吸附下 +20° 应就近落到 0°，实际 {:.2}°", yaw20.to_degrees());
+
+        let (x25, y25) = pt_at_deg(25.0);
+        reg.run_command("gizmo.rotate", &[&x0, &y0, &x25, &y25], &mut ctx).unwrap();
+        let (yaw25, _, _) = ctx.scene.local(e).unwrap().rotation.to_euler(glam::EulerRot::YXZ);
+        assert!(
+            (yaw25.to_degrees().abs() - 45.0).abs() < 1e-2,
+            "45° 吸附下 +25° 应就近落到 ±45°，实际 {:.2}°",
+            yaw25.to_degrees()
+        );
+
+        // 3) dump_lines 必须含吸附上下文；数值直填经 scene.set_transform 写精确值
+        let dump_out = reg.run_command("scene.dump", &[], &mut ctx).unwrap();
+        assert!(
+            dump_out.contains("snap=grid:0.25,angle:45"),
+            "scene.dump 必须含吸附状态：\n{dump_out}"
+        );
+        let args = crate::engine::editor::build_set_transform_args_for_field(
+            ctx.scene,
+            e,
+            crate::engine::editor::InspectorField::PosX,
+            2.37,
+        )
+        .unwrap();
+        let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        reg.run_command("scene.set_transform", &argv, &mut ctx).unwrap();
+        assert!((ctx.scene.local(e).unwrap().translation.x - 2.37).abs() < 1e-6);
+    }
+
+    /// 🔴 第 11 批任务 3（播放控制：暂停 / 单帧步进 / 时间缩放 / 编辑态门控）：
+    /// 1) 编辑态下 `sim.*` 全部返回 Err；
+    /// 2) `sim.pause` 后连续两帧 `dump_lines` 哈希完全不变；
+    /// 3) `sim.step` 一次在暂停态推进**恰好一帧**（`FIXED_STEP_DT = 1/60s`），连续两次 step 姿态不同，
+    ///    步进 `N` 次后 `anim.time == N * FIXED_STEP_DT`；
+    /// 4) `sim.time_scale 0.5` 下推进 1s（60 帧），`anim.time` 增加 `0.5s`。
+    ///
+    /// 反向验证：两条独立注入均已验证 ——
+    /// - 在 `src/engine/mode.rs` 把 `if self.paused { // sim_pause_gate` 改成 `if false {` ⇒ 暂停后仍在推进，红；
+    /// - 在 `src/engine/mode.rs` 把 `return (true, FIXED_STEP_DT); // sim_step_dt` 改成 `return (true, FIXED_STEP_DT * 2.0);` ⇒ step 推进多于 1 帧，红。
+    #[test]
+    fn sim_pause_step_and_time_scale_control_animation_playback() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_anim", &["0", "rigAction", "0.0", "1.0"], &mut ctx)
+            .unwrap();
+        let e0 = ctx.scene.entity_at_index(0).unwrap();
+
+        // 1) 编辑态下四个命令均返回 Err
+        ctx.edit_mode = true;
+        for (cmd, args) in [
+            ("sim.pause", &[][..]),
+            ("sim.resume", &[][..]),
+            ("sim.step", &[][..]),
+            ("sim.time_scale", &["0.5"][..]),
+        ] {
+            assert!(
+                reg.run_command(cmd, args, &mut ctx).is_err(),
+                "编辑态下 {cmd} 必须报错拒绝"
+            );
+        }
+        ctx.edit_mode = false;
+
+        // 2) sim.pause 后连续两帧哈希完全一致
+        reg.run_command("sim.pause", &[], &mut ctx).unwrap();
+        let h_paused = scene_dump_hash(ctx.scene);
+        for _ in 0..2 {
+            let (adv, dt) = ctx.tick_sim(1.0 / 60.0);
+            assert!(!adv && dt == 0.0, "暂停态不得推进玩法帧");
+        }
+        assert_eq!(scene_dump_hash(ctx.scene), h_paused, "暂停后连续两帧哈希必须一致");
+
+        // 3) sim.step 每次推进恰好一帧（FIXED_STEP_DT = 1/60s），连续两次姿态不同，N 次总计 N * FIXED_STEP_DT
+        let n_steps = 5usize;
+        let mut prev_hash = h_paused;
+        for step_idx in 1..=n_steps {
+            reg.run_command("sim.step", &[], &mut ctx).unwrap();
+            let (adv, dt) = ctx.tick_sim(1.0 / 60.0);
+            assert!(adv && (dt - crate::engine::mode::FIXED_STEP_DT).abs() < 1e-7);
+            let h_now = scene_dump_hash(ctx.scene);
+            assert_ne!(h_now, prev_hash, "第 {step_idx} 次 sim.step 姿态哈希必须变化");
+            // 步进完毕后续停帧不得继续推进
+            let (adv2, dt2) = ctx.tick_sim(1.0 / 60.0);
+            assert!(!adv2 && dt2 == 0.0, "单帧步进后下一帧必须回到静止");
+            assert_eq!(scene_dump_hash(ctx.scene), h_now);
+            prev_hash = h_now;
+        }
+        let t_after_steps = ctx.scene.anim_of(e0).unwrap().unwrap().time;
+        let expect_steps = n_steps as f32 * crate::engine::mode::FIXED_STEP_DT;
+        assert!(
+            (t_after_steps - expect_steps).abs() < 1e-5,
+            "步进 {n_steps} 次期望 anim_time={expect_steps}，实际 {t_after_steps}"
+        );
+
+        // 4) sim.time_scale 0.5 下恢复并推进 1s（60 帧），anim_time 增加 0.5s
+        reg.run_command("sim.time_scale", &["0.5"], &mut ctx).unwrap();
+        reg.run_command("sim.resume", &[], &mut ctx).unwrap();
+        for _ in 0..60 {
+            let (adv, _) = ctx.tick_sim(1.0 / 60.0);
+            assert!(adv);
+        }
+        let t_final = ctx.scene.anim_of(e0).unwrap().unwrap().time;
+        assert!(
+            ((t_final - t_after_steps) - 0.5).abs() < 1e-4,
+            "time_scale=0.5 推进 1s 应增加 0.5s，实际增加 {}",
+            t_final - t_after_steps
+        );
+    }
+
+    /// 🔴 第 11 批任务 3（`sim.step` 严格步进固定 1 帧、`FIXED_STEP_DT = 1/60s`）：
+    /// 连续 N 次 `sim.step` 后的时间增长必须恰好等于 `N * FIXED_STEP_DT`，不多也不少。
+    ///
+    /// 反向验证：在 `src/engine/mode.rs` 把 `return (true, FIXED_STEP_DT); // sim_step_dt`
+    /// 改成 `return (true, FIXED_STEP_DT * 2.0);` ⇒ 步进量翻倍，断言红。
+    #[test]
+    fn sim_step_multiple_dt_guard() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_anim", &["0", "rigAction", "0.0", "1.0"], &mut ctx)
+            .unwrap();
+        let e0 = ctx.scene.entity_at_index(0).unwrap();
+
+        reg.run_command("sim.pause", &[], &mut ctx).unwrap();
+        reg.run_command("sim.step", &[], &mut ctx).unwrap();
+        let (adv, dt) = ctx.tick_sim(1.0 / 60.0);
+        assert!(adv);
+        assert!(
+            (dt - crate::engine::mode::FIXED_STEP_DT).abs() < 1e-7,
+            "单次 sim.step 必须恰好推进 FIXED_STEP_DT={}，实际 {dt}",
+            crate::engine::mode::FIXED_STEP_DT
+        );
+        let t1 = ctx.scene.anim_of(e0).unwrap().unwrap().time;
+        assert!((t1 - crate::engine::mode::FIXED_STEP_DT).abs() < 1e-7);
     }
 }

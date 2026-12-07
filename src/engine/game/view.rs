@@ -399,6 +399,14 @@ impl Game {
             bits += 1024.0;
         }
         lu.weather = glam::Vec4::new(rain, wet, self.time, bits);
+        let env = self.scene.effective_env();
+        lu.env_params = glam::Vec4::new(env.fog_density - 1.0, env.exposure - 1.0, 0.0, 0.0);  // env_uniform_write
+        lu.env_sky_tint = glam::Vec4::new(
+            env.sky_tint[0] - 1.0,
+            env.sky_tint[1] - 1.0,
+            env.sky_tint[2] - 1.0,
+            0.0,
+        );
         lu
     }
 }

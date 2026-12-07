@@ -487,6 +487,77 @@ impl GameApp {
                     }
                 }
             }
+            crate::engine::editor::InspectorButton::CycleEnv => {
+                let (name, _preset) =
+                    crate::engine::editor::next_env_preset(self.game.scene().env());
+                self.run_editor_command("scene.set_env", &[name]);
+            }
+            crate::engine::editor::InspectorButton::CycleSnap => {
+                let next =
+                    crate::engine::editor::next_grid_snap_preset(self.game.scene().snap_grid());
+                let arg = next.to_string();
+                self.run_editor_command("scene.set_snap", &[&arg]);
+            }
+            crate::engine::editor::InspectorButton::CycleField => {
+                self.inspector_edit
+                    .cycle_and_begin(self.game.scene(), self.selection);
+            }
+            crate::engine::editor::InspectorButton::StepFieldDown => {
+                let field = self.inspector_edit.field;
+                if let Some(cur) =
+                    crate::engine::editor::InspectorNumericEdit::field_value(self.game.scene(), id, field)
+                {
+                    let step = match field {
+                        crate::engine::editor::InspectorField::Yaw => {
+                            let a = self.game.scene().snap_angle();
+                            if a > 0.0 { a.to_radians() } else { 0.1 }
+                        }
+                        _ => {
+                            let g = self.game.scene().snap_grid();
+                            if g > 0.0 { g } else { 0.1 }
+                        }
+                    };
+                    if let Ok(args) = crate::engine::editor::build_set_transform_args_for_field(
+                        self.game.scene(),
+                        id,
+                        field,
+                        cur - step,
+                    ) {
+                        self.run_editor_command(
+                            "scene.set_transform",
+                            &[&args[0], &args[1], &args[2], &args[3], &args[4]],
+                        );
+                    }
+                }
+            }
+            crate::engine::editor::InspectorButton::StepFieldUp => {
+                let field = self.inspector_edit.field;
+                if let Some(cur) =
+                    crate::engine::editor::InspectorNumericEdit::field_value(self.game.scene(), id, field)
+                {
+                    let step = match field {
+                        crate::engine::editor::InspectorField::Yaw => {
+                            let a = self.game.scene().snap_angle();
+                            if a > 0.0 { a.to_radians() } else { 0.1 }
+                        }
+                        _ => {
+                            let g = self.game.scene().snap_grid();
+                            if g > 0.0 { g } else { 0.1 }
+                        }
+                    };
+                    if let Ok(args) = crate::engine::editor::build_set_transform_args_for_field(
+                        self.game.scene(),
+                        id,
+                        field,
+                        cur + step,
+                    ) {
+                        self.run_editor_command(
+                            "scene.set_transform",
+                            &[&args[0], &args[1], &args[2], &args[3], &args[4]],
+                        );
+                    }
+                }
+            }
         }
         true
     }

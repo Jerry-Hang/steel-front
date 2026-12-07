@@ -220,6 +220,26 @@ def main():
         print(f"CLAIMS: {len(claims)} 条")
         return 0
 
+    # .spv 清单闸门：保持 0=一致 / 1=漂移 / 2=没扫成 语义
+    import importlib.util
+    spv_spec = importlib.util.spec_from_file_location(
+        "spv_check", Path(__file__).resolve().parent / "spv_check.py"
+    )
+    if spv_spec is None or spv_spec.loader is None:
+        print("judge_audit: 扫不成 —— 找不到 tools/spv_check.py")
+        return 2
+    spv_mod = importlib.util.module_from_spec(spv_spec)
+    spv_spec.loader.exec_module(spv_mod)
+    spv_rc, spv_msg, spv_lines = spv_mod.check_manifest(ROOT)
+    print(spv_msg)
+    for line in spv_lines:
+        print(f"  {line}")
+    if spv_rc == 2:
+        return 2
+    if spv_rc == 1:  # spv_gate_check
+        for line in spv_lines:
+            findings.append(f"SPV {line}")
+
     verified = load_verified()
     strict = "--strict" in sys.argv
     unverified = []

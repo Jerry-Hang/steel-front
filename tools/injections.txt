@@ -211,3 +211,12 @@ inject_check_rebuilds_and_fails_with_exit_2_on_spv_mismatch | tools/inject_check
 asset_place_aligns_bottom_y_within_1e3_and_rejects_missing_without_mutation | src/engine/plugin.rs |             let spawn_y = pos.y - info.bounds_min[1] * scale; |             let spawn_y = pos.y;
 duplicate_count_spaces_along_x_and_undoes_atomically | src/engine/plugin.rs |                 for copy_i in 1..=count { |                 for copy_i in 1..=1usize.min(count) {
 asset_reload_gates_edit_mode_updates_buffers_and_preserves_old_on_failure | src/engine/props.rs |             Err(e) => return Err(format!("热重载校验失败：{e}")), |             Err(e) => { self.meshes.clear(); return Err(format!("热重载校验失败：{e}")); }
+
+# ── 2026-12-07 第 11 批（SPV 清单 / 世界环境 / Gizmo 吸附 / 仿真控制）──
+spv_check_detects_manifest_drift_and_missing_manifest_as_distinct_states | tools/judge_audit.py |     if spv_rc == 1:  # spv_gate_check |     if False:
+scene_env_roundtrips_bitwise_undoes_and_changes_dump_hash | src/engine/scene_io.rs |     if let Some(env) = scene.env().filter(|_| true) { // dump_env_global |     if let Some(env) = scene.env().filter(|_| false) {
+env_settings_propagate_to_light_uniform_and_default_stays_zero | src/engine/game/view.rs |         lu.env_params = glam::Vec4::new(env.fog_density - 1.0, env.exposure - 1.0, 0.0, 0.0);  // env_uniform_write |         lu.env_params = glam::Vec4::ZERO;
+snap_nudge_and_drag_align_translation_and_rotation_and_dump_state | src/engine/plugin.rs |                 let snapped = crate::engine::gizmo::snap_vec3(local.translation + delta_vec, ctx.scene.snap_grid()); // snap_nudge_gate |                 let snapped = local.translation + delta_vec;
+sim_pause_step_and_time_scale_control_animation_playback | src/engine/mode.rs |         if self.paused { // sim_pause_gate |         if false {
+# sim.step 多推 1 帧注入（别名 _dt 让判据明确变红）
+sim_step_multiple_dt_guard | src/engine/mode.rs |                 return (true, FIXED_STEP_DT); // sim_step_dt |                 return (true, FIXED_STEP_DT * 2.0);

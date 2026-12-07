@@ -1140,7 +1140,7 @@ crate::engine::ray_tracer::PtParams {
                     }
                 }
                 let scale = self.game.hud.ui_scale();
-                let mut quads = crate::engine::editor::panel_quads_multi(
+                let mut quads = crate::engine::editor::panel_quads_with_edit(
                     self.game.scene(),
                     &self.selections,
                     self.tree_filter,
@@ -1148,6 +1148,7 @@ crate::engine::ray_tracer::PtParams {
                     self.game.hud.screen_w,
                     self.game.hud.screen_h,
                     scale,
+                    Some(&self.inspector_edit),
                 );
                 if let Some(b) = self.asset_browser.as_ref() {
                     crate::engine::editor::append_asset_lines(

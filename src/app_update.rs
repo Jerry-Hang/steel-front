@@ -8,6 +8,27 @@ use crate::engine::camera::CameraMode;
 use crate::{env_f32, env_truthy, last_fg_pid, my_pid, GameApp, GameState, Particle};
 
 impl GameApp {
+    /// `RV3D_EDIT_PROOF=1`：每 60 帧对 `dump_lines` 求 FNV-1a 哈希，验证冻结或推进态。
+    pub(crate) fn maybe_log_edit_proof(&mut self) {
+        if crate::syscfg::flag("RV3D_EDIT_PROOF") {
+            self.edit_proof_frames += 1;
+            if self.edit_proof_frames % 60 == 0 {
+                let text = crate::engine::scene_io::dump_lines(self.game.scene()).join("\n");
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for b in text.as_bytes() {
+                    h ^= *b as u64;
+                    h = h.wrapping_mul(0x0100_0000_01b3);
+                }
+                let n = self.game.scene().len();
+                log::info!(
+                    "edit-proof mode={:?} frame={} entities={n} bytes={} hash={h:016x}",
+                    self.mode,
+                    self.edit_proof_frames,
+                    text.len()
+                );
+            }
+        }
+    }
 
     /// 更新逻辑（每帧调用）
     /// 当前相机视角快照（取点命令要用）。抽成一个函数：三处 ctx 构造都必须同源，
@@ -58,11 +79,13 @@ impl GameApp {
             ctx.view = Some(view);
             ctx.clipboard = Some(&mut self.editor_clipboard);
             ctx.edit_mode = self.mode.is_edit();
+            ctx.sim = self.sim;
             self.plugins.run_frame(&mut ctx);
             self.selections = ctx.selected_ids();
             self.selection = ctx.selection.or_else(|| self.selections.first().copied());
             self.gizmo_mode = ctx.gizmo_mode;
             self.tree_filter = ctx.tree_filter;
+            self.sim = ctx.sim;
             let bakes = std::mem::take(&mut ctx.bake_requests);
             let reloads = std::mem::take(&mut ctx.reload_requests);
             let focus = std::mem::take(&mut ctx.focus_to);
@@ -120,6 +143,7 @@ impl GameApp {
             ctx.view = Some(view);
             ctx.clipboard = Some(&mut self.editor_clipboard);
             ctx.edit_mode = edit_mode;
+            ctx.sim = self.sim;
             aipc.pump(|name, args| {
                 let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
                 plugins.run_command(name, &argv, &mut ctx)
@@ -129,6 +153,7 @@ impl GameApp {
             self.selection = ctx.selection.or_else(|| self.selections.first().copied());
             self.gizmo_mode = ctx.gizmo_mode;
             self.tree_filter = ctx.tree_filter;
+            self.sim = ctx.sim;
             let bakes = std::mem::take(&mut ctx.bake_requests);
             let reloads = std::mem::take(&mut ctx.reload_requests);
             pending_focus = std::mem::take(&mut ctx.focus_to);
@@ -187,6 +212,7 @@ impl GameApp {
                 ctx.view = Some(view);
                 ctx.clipboard = Some(&mut self.editor_clipboard);
                 ctx.edit_mode = self.mode.is_edit();
+                ctx.sim = self.sim;
                 for one in cmd.split(';') {
                     let mut it = one.split_whitespace();
                     let name = it.next().unwrap_or("");
@@ -204,6 +230,7 @@ impl GameApp {
                 self.selection = ctx.selection.or_else(|| self.selections.first().copied());
                 self.gizmo_mode = ctx.gizmo_mode;
                 self.tree_filter = ctx.tree_filter;
+                self.sim = ctx.sim;
                 let bakes = std::mem::take(&mut ctx.bake_requests);
                 let reloads = std::mem::take(&mut ctx.reload_requests);
                 let focus = std::mem::take(&mut ctx.focus_to);
@@ -238,11 +265,11 @@ impl GameApp {
             if dt > 1e-6 {
                 self.last_fps = 1.0 / dt.min(0.1) as f64;
             }
-            let anim_dt = dt.min(0.1);
-            if self.mode.is_play() {
-                self.anim_clock += anim_dt;
+            let (advance, sim_dt) = self.sim.next_step(self.mode, dt);
+            if advance {
+                self.anim_clock += sim_dt;
             }
-            self.game.scene.step_animations(self.mode.is_play(), anim_dt);
+            self.game.scene.step_animations(advance, sim_dt);
             self.camera.mode = CameraMode::Flight;
             // RV3D_NPC_CAM=<i>：把调试机位**吸附到第 i 个 NPC 的斜前方**，坐标由程序算。
             // 存在的理由：我按 `RV3D_NPC_POS` 打出的坐标手算过 13 次机位，全部失败
@@ -394,6 +421,7 @@ impl GameApp {
             // `npc_occluded` 原本硬取 `player_eye()`；调试相机移离玩家后，
             // "相机眼前的人"会被按"从玩家位置看不到"整片剔掉。
             self.game.cull_eye_override = Some(self.camera.position());
+            self.maybe_log_edit_proof();
             return;
         }
         // 枪械检视模式：不跑游戏逻辑，仅 Orbit 相机绕枪模（鼠标拖拽旋转/滚轮缩放，
@@ -529,38 +557,7 @@ impl GameApp {
             }
             self.fire_requested = true;
         }
-        // 🔴 `RV3D_EDIT_PROOF=1`：编辑态的**帧数级**自证 —— 每 60 帧把场景存成 TOML
-        // 并打一次哈希。判据是"所有哈希必须相同"，也就是"编辑态跑多久场景都不变"。
-        //
-        // 为什么要有它：目标要求的是"编辑态 **600 帧**实体不变"，而我之前只量过
-        // `game.time == 0.00`（那是"玩法没推进"，不是"场景没变"）。两者不是一回事：
-        // 场景完全可能被某个每帧跑的同步逻辑改掉（例如 `sync_player_to_scene`）。
-        //
-        // 🔴 **两个模式都打**（带 `mode=` 字段）：编辑态要"全同"，播放态要"变"。
-        // 只打编辑态就没有正对照 —— 一条恒真的测量等于没测（本仓教训 27）。
-        if crate::syscfg::flag("RV3D_EDIT_PROOF") {
-            self.edit_proof_frames += 1;
-            if self.edit_proof_frames % 60 == 0 {
-                // 🔴 **必须用 `dump_lines` 而不是 `to_toml`**：`to_toml` 会跳过只读镜像
-                // （这是 P6c 的正确行为），但那样这条自证的哈希就**看不到 NPC 了** ——
-                // 实测播放态又重新变回"帧帧相同"，而"播放态会变"正是它的正对照。
-                // 这条自证被别处的正确修改悄悄破坏，是这一晚最隐蔽的一类问题。
-                let text = crate::engine::scene_io::dump_lines(self.game.scene()).join("\n");
-                // FNV-1a：零依赖、确定性，只用来判"相等/不等"
-                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                for b in text.as_bytes() {
-                    h ^= *b as u64;
-                    h = h.wrapping_mul(0x0100_0000_01b3);
-                }
-                let n = self.game.scene().len();
-                log::info!(
-                    "edit-proof mode={:?} frame={} entities={n} bytes={} hash={h:016x}",
-                    self.mode,
-                    self.edit_proof_frames,
-                    text.len()
-                );
-            }
-        }
+        self.maybe_log_edit_proof();
 
         // `RV3D_SCENE_DIAG=1`：每秒打一行场景层状态（**引擎化 P0 的第一条上报通道**）。
         //
@@ -693,35 +690,36 @@ impl GameApp {
         if delta_time > 1e-6 {
             self.last_fps = 1.0 / delta_time as f64;
         }
-        // NPC 动画时钟（步态/后坐相位）与尸体老化（编辑态冻结，播放态步进）
-        if self.mode.is_play() {
-            self.anim_clock += delta_time;
-        }
-        for c in self.corpses.iter_mut() {
-            c.3 += delta_time;
-        }
-        self.corpses.retain(|c| c.3 < 10.0); // 尸体 10 秒后消退
-        while self.corpses.len() > 20 {
-            self.corpses.remove(0); // 上限 20 具（NPC 槽位容量见 renderer.rs::MAX_NPC_INSTANCES = 3072）
-        }
-        // 粒子推进：弹壳重力下落 + 落地停止；超龄移除
-        for p in self.particles.iter_mut() {
-            p.age += delta_time;
-            if p.kind == 1 {
-                p.vel[1] -= 18.0 * delta_time; // 弹壳重力
-                p.pos[0] += p.vel[0] * delta_time;
-                p.pos[1] += p.vel[1] * delta_time;
-                p.pos[2] += p.vel[2] * delta_time;
-                if p.pos[1] <= 0.05 {
-                    p.pos[1] = 0.05;
-                    p.vel = [0.0, 0.0, 0.0];
-                    p.life = p.life.min(0.4); // 落地后最多停留 0.4s
+        // NPC 动画时钟（步态/后坐相位）与尸体/粒子推进（受 SimControl 暂停/缩放/单步控制）
+        let (sim_advance, sim_dt) = self.sim.next_step(self.mode, delta_time);
+        if sim_advance {
+            self.anim_clock += sim_dt;
+            for c in self.corpses.iter_mut() {
+                c.3 += sim_dt;
+            }
+            self.corpses.retain(|c| c.3 < 10.0); // 尸体 10 秒后消退
+            while self.corpses.len() > 20 {
+                self.corpses.remove(0); // 上限 20 具（NPC 槽位容量见 renderer.rs::MAX_NPC_INSTANCES = 3072）
+            }
+            // 粒子推进：弹壳重力下落 + 落地停止；超龄移除
+            for p in self.particles.iter_mut() {
+                p.age += sim_dt;
+                if p.kind == 1 {
+                    p.vel[1] -= 18.0 * sim_dt; // 弹壳重力
+                    p.pos[0] += p.vel[0] * sim_dt;
+                    p.pos[1] += p.vel[1] * sim_dt;
+                    p.pos[2] += p.vel[2] * sim_dt;
+                    if p.pos[1] <= 0.05 {
+                        p.pos[1] = 0.05;
+                        p.vel = [0.0, 0.0, 0.0];
+                        p.life = p.life.min(0.4); // 落地后最多停留 0.4s
+                    }
                 }
             }
-        }
-        self.particles.retain(|p| p.age < p.life);
-        while self.particles.len() > 48 {
-            self.particles.remove(0); // 上限 48 颗粒子
+            self.particles.retain(|p| p.age < p.life);
+            while self.particles.len() > 48 {
+                self.particles.remove(0); // 上限 48 颗粒子
+            }
         }
 
         // 更新相机（双模式：轨道/飞行，含惯性速度与边界 clamp）
@@ -775,9 +773,8 @@ impl GameApp {
         // 编辑态 `advance=false, dt=0` —— 依赖"每帧被调用"的系统（HUD 计时、上报）
         // 仍按正常节奏走，只是游戏时间不前进。把判断散在调用点会出现"物理跑了但 AI 没跑"
         // 这种半推进状态，是编辑器里最难查的一类 bug。
-        let (advance, sim_dt) = crate::engine::mode::step_decision(self.mode, false, delta_time);
-        self.game.scene.step_animations(advance, sim_dt);
-        if advance {
+        self.game.scene.step_animations(sim_advance, sim_dt);
+        if sim_advance {
             self.game.update(sim_dt, &self.camera);
         }
         // 模式诊断：**两种模式都打**，这样 `t` 可以直接 A/B。

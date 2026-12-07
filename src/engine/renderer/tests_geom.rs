@@ -3745,3 +3745,97 @@ fn inject_check_rebuilds_and_fails_with_exit_2_on_spv_mismatch() {
         "缺少自检成功标记：\n{stdout}"
     );
 }
+
+/// 🔴 第 11 批任务 0（`.spv` 期望哈希清单与 0/1/2 三态守卫）：
+/// 匹配返回 0、单字节修改返回 1 并点名文件与期望/实际值、缺失清单返回 2；且已接入 `judge_audit.py`。
+///
+/// 反向验证：在 `tools/judge_audit.py` 把 `if spv_rc == 1:  # spv_gate_check`
+/// 改成 `if False:` ⇒ 经 `judge_audit.py` 检查 `.spv` 漂移时不再返回 1，本判据红。
+#[test]
+fn spv_check_detects_manifest_drift_and_missing_manifest_as_distinct_states() {
+    let out = std::process::Command::new("python3")
+        .args(["tools/spv_check.py", "--self-test"])
+        .output()
+        .expect("执行 python3 tools/spv_check.py --self-test 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "spv_check --self-test 失败（rc={:?}）：\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        out.status.code()
+    );
+    assert!(
+        stdout.contains("SPV CHECK SELF_TEST: OK"),
+        "缺少自检成功标记：\n{stdout}"
+    );
+
+    // 端到端通过 judge_audit.py（JUDGE_AUDIT_ROOT 指向隔离临时仓）验证 0 / 1 / 2 三态结局
+    let tmp = std::env::temp_dir().join(format!("sf_spv_gate_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("src")).unwrap();
+    std::fs::create_dir_all(tmp.join("assets").join("rt")).unwrap();
+    std::fs::create_dir_all(tmp.join("tools")).unwrap();
+    std::fs::write(
+        tmp.join("src").join("dummy.rs"),
+        "#[test]\nfn ok_test() {\n    assert_eq!(1, 1);\n}\n",
+    )
+    .unwrap();
+    for entry in std::fs::read_dir("assets").unwrap() {
+        let p = entry.unwrap().path();
+        if p.extension().and_then(|e| e.to_str()) == Some("spv") {
+            std::fs::copy(&p, tmp.join("assets").join(p.file_name().unwrap())).unwrap();
+        }
+    }
+    if let Ok(rt_dir) = std::fs::read_dir("assets/rt") {
+        for entry in rt_dir {
+            let p = entry.unwrap().path();
+            if p.extension().and_then(|e| e.to_str()) == Some("spv") {
+                std::fs::copy(&p, tmp.join("assets/rt").join(p.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    std::fs::copy("tools/spv_manifest.txt", tmp.join("tools/spv_manifest.txt")).unwrap();
+
+    let run_judge = || {
+        std::process::Command::new("python3")
+            .arg("tools/judge_audit.py")
+            .env("JUDGE_AUDIT_ROOT", &tmp)
+            .output()
+            .expect("运行 judge_audit.py 失败")
+    };
+
+    let o0 = run_judge();
+    assert_eq!(
+        o0.status.code(),
+        Some(0),
+        "一致清单下 judge_audit 应返回 0：\n{}",
+        String::from_utf8_lossy(&o0.stdout)
+    );
+
+    let frag = tmp.join("assets/triangle.frag.spv");
+    let mut raw = std::fs::read(&frag).unwrap();
+    let last = raw.last_mut().unwrap();
+    *last ^= 0xFF;
+    std::fs::write(&frag, &raw).unwrap();
+    let o1 = run_judge();
+    let out1 = String::from_utf8_lossy(&o1.stdout);
+    assert_eq!(
+        o1.status.code(),
+        Some(1),
+        "单字节改动后 judge_audit 应返回 1：\n{out1}"
+    );
+    assert!(
+        out1.contains("assets/triangle.frag.spv") && out1.contains("expect=") && out1.contains("actual="),
+        "漂移输出应点名文件与期望/实际值：\n{out1}"
+    );
+
+    std::fs::remove_file(tmp.join("tools/spv_manifest.txt")).unwrap();
+    let o2 = run_judge();
+    assert_eq!(
+        o2.status.code(),
+        Some(2),
+        "清单缺失时 judge_audit 应返回 2：\n{}",
+        String::from_utf8_lossy(&o2.stdout)
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

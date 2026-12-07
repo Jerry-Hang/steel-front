@@ -136,6 +136,7 @@ if [ "$MODE_LC" != "fast" ]; then
     done
     # 反过来说：`assets/*.spv` 是**运行时**从磁盘读的（不是 build.rs 烘进二进制的），
     # 所以它们**不需要** touch —— AGENTS 铁律 D 只强制上面那两个文件。
+    # 🔴 改完 shader 源码后，请重编发布版并运行 `python3 tools/spv_check.py --write` 更新清单。
     # （bat 那段注释里的 `copy /b FILE +,,` 陷阱是 cmd 特有的：带引号时它按源文件 basename
     #  在当前目录**新建一个残留副本**，实测 7 个垃圾文件；Linux 上 touch 没这个问题。）
 

@@ -73,6 +73,55 @@ pub const DEFAULT_PROP_TINT: [f32; 3] = [1.0, 1.0, 1.0];
 /// 空工程默认太阳角 `(azim_deg, elev_deg)`。
 pub const DEFAULT_PROJECT_SUN: (f32, f32) = (220.0, 45.0);
 
+/// 场景级环境/渲染参数（World Settings）。默认值与既有默认渲染逐位一致。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnvSettings {
+    /// 雾强倍率（默认 1.0；0 = 关雾，>1 = 雾更重且起雾更近）。
+    pub fog_density: f32,
+    /// 曝光倍率（默认 1.0；作用于 ACES Tonemap 之前）。
+    pub exposure: f32,
+    /// 天空与远雾色调倍率（默认 `[1.0, 1.0, 1.0]`，线性 RGB）。
+    pub sky_tint: [f32; 3],
+}
+
+impl Default for EnvSettings {
+    fn default() -> Self {
+        Self {
+            fog_density: 1.0,
+            exposure: 1.0,
+            sky_tint: [1.0, 1.0, 1.0],
+        }
+    }
+}
+
+/// 检视面板与 `scene.set_env <preset>` 共用的预设循环表。
+pub const ENV_PRESETS: [(&str, EnvSettings); 3] = [
+    (
+        "clear",
+        EnvSettings {
+            fog_density: 1.0,
+            exposure: 1.0,
+            sky_tint: [1.0, 1.0, 1.0],
+        },
+    ),
+    (
+        "hazy",
+        EnvSettings {
+            fog_density: 3.5,
+            exposure: 0.90,
+            sky_tint: [0.85, 0.88, 0.92],
+        },
+    ),
+    (
+        "dusk",
+        EnvSettings {
+            fog_density: 1.8,
+            exposure: 0.85,
+            sky_tint: [1.25, 0.72, 0.45],
+        },
+    ),
+];
+
 /// 实体的骨骼动画播放状态（仅在有值时参与存盘、转储与运行期时间步进）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimState {
@@ -115,6 +164,12 @@ pub struct Scene {
     alive: usize,
     /// 全局太阳角 `(azim_deg, elev_deg)`；`None` = 使用关卡默认值或环境变量。
     sun: Option<(f32, f32)>,
+    /// 全局环境/渲染参数（雾强 / 曝光 / 天空色调）；`None` = 沿用默认值。
+    env: Option<EnvSettings>,
+    /// 编辑器 gizmo 位置吸附步长（米）；`0.0` = 关闭。
+    snap_grid: f32,
+    /// 编辑器 gizmo 旋转角度吸附步长（度）；`0.0` = 关闭。
+    snap_angle: f32,
     /// 工程名称（`project.new [name]` 写入，存盘随工程头持久化）。
     project_name: Option<String>,
     /// 当前工程所在目录（仅运行期 `RV3D_PROJECT` 资产解析用，不落盘）。
@@ -133,6 +188,9 @@ impl Scene {
             slots: Vec::new(),
             alive: 0,
             sun: None,
+            env: None,
+            snap_grid: 0.0,
+            snap_angle: 0.0,
             project_name: None,
             project_base_dir: None,
         }
@@ -151,6 +209,49 @@ impl Scene {
     /// 设置全局太阳角 `(方位角, 高度角)`（度）；传 `None` 恢复默认。
     pub fn set_sun(&mut self, sun: Option<(f32, f32)>) {
         self.sun = sun;
+    }
+
+    /// 全局环境/渲染参数；`None` = 沿用默认。
+    pub fn env(&self) -> Option<EnvSettings> {
+        self.env
+    }
+
+    /// 实际生效的环境参数（未设置时返回 `EnvSettings::default()`）。
+    pub fn effective_env(&self) -> EnvSettings {
+        self.env.unwrap_or_default()
+    }
+
+    /// 设置全局环境参数；传 `None` 恢复默认。
+    pub fn set_env(&mut self, env: Option<EnvSettings>) {
+        self.env = env;
+    }
+
+    /// 网格吸附步长（米，`0.0` = 关）。
+    pub fn snap_grid(&self) -> f32 {
+        self.snap_grid
+    }
+
+    /// 设置网格吸附步长（米；`<= 0.0` 关）。
+    pub fn set_snap_grid(&mut self, meters: f32) {
+        self.snap_grid = if meters.is_finite() && meters > 0.0 {
+            meters
+        } else {
+            0.0
+        };
+    }
+
+    /// 旋转角度吸附步长（度，`0.0` = 关）。
+    pub fn snap_angle(&self) -> f32 {
+        self.snap_angle
+    }
+
+    /// 设置旋转角度吸附步长（度；`<= 0.0` 关）。
+    pub fn set_snap_angle(&mut self, degrees: f32) {
+        self.snap_angle = if degrees.is_finite() && degrees > 0.0 {
+            degrees
+        } else {
+            0.0
+        };
     }
 
     /// 工程名称（无名或未新建空工程时为 `None`）。
@@ -192,6 +293,9 @@ impl Scene {
         }
         self.alive = 0;
         self.sun = None;
+        self.env = None;
+        self.snap_grid = 0.0;
+        self.snap_angle = 0.0;
         self.project_name = None;
         self.project_base_dir = None;
     }

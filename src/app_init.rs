@@ -259,6 +259,8 @@ impl GameApp {
             skinned_assets: std::collections::HashMap::new(),
             soldier_mesh_uploaded: None,
             switch_weapon_at: None,
+            inspector_edit: crate::engine::editor::InspectorNumericEdit::default(),
+            sim: crate::engine::mode::SimControl::new(),
         }
     }
 

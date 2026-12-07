@@ -7906,3 +7906,55 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
   - 改后静置独立 5 轮（15:42–15:43）：`10.70 / 10.80 / 10.75 / 10.70 / 10.80`（中位 `10.75 fps`）；
   - 同负载交替 A/B 3 对对照（`scripts/ab_pair.sh`，`after` vs `d066c00 base`）：**`after` 中位 `10.80 fps` vs `base` 中位 `10.80 fps`**，配对差中位数 **`-0.05 fps (-0.46%)`**，落在 ~1% 底噪内，确认无渲染性能退化。
 - **门禁与收尾状态**：`AGENTS.md` 更新为 **57** 条生产命令（`grep -c add_command = 60`）与 `claim_coverage 219 / 221`；全套 `cargo test --release` 实测 **1135 passed（lib 1134 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。
+
+---
+
+### 2026-12-07 · 第 11 批（引擎线）收尾：`.spv` 哈希清单闸门 / 世界环境（`env`）/ Gizmo 吸附与数值检视 / 播放控制（`sim.*`）
+- **基线与分工**：起自 `e56a1e6`（干净，1135 passed，57 条生产命令，`claim_coverage 219/221`）；按要求仅出改动与结论，**未执行 `git commit` / `git push`**。
+- **环境说明**：本机（Arch Linux）未安装 `vulkan-validation-layers` 且无 root 权限 ⇒ **本机验证层不可用，涉及 VUID 的验收项为「该项不适用」**。
+
+#### 0. 工具闸门：`tools/spv_manifest.txt` + `tools/spv_check.py` 接入 `judge_audit`
+- **改动**：
+  - [spv_manifest.txt](file:///home/jerry/Work/steel-front/tools/spv_manifest.txt) / [spv_check.py](file:///home/jerry/Work/steel-front/tools/spv_check.py)：覆盖全部 8 个着色器产物（6 个 `assets/*.spv` + 2 个 `assets/rt/*.spv`），严格三态退出（`0`=一致、`1`=漂移并逐文件输出 期望/实际、`2`=缺少清单或扫描失败）；内置 `--write` 生成清单与 `--self-test`（0/1/2 三态独立临时目录验证）。
+  - [judge_audit.py](file:///home/jerry/Work/steel-front/tools/judge_audit.py) / [SteelFront.sh](file:///home/jerry/Work/steel-front/SteelFront.sh) / [SteelFront.bat](file:///home/jerry/Work/steel-front/SteelFront.bat)：`judge_audit` 内直接调用 `spv_check.check_manifest(ROOT)`（保持 0/1/2 语义，并在 `spv_gate_check` 记账注入点）；两份启动脚本 touch 说明同步补充“改 shader 后重编并更新 `spv_manifest.txt`”（`.bat` 保持纯 ASCII）。
+  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs)：新增 `spv_check_detects_manifest_drift_and_missing_manifest_as_distinct_states`。
+- **验证**：
+  - `python3 tools/spv_check.py --self-test` ⇒ `OK (0 on clean, 1 on 1-byte drift, 2 on missing manifest)`；
+  - 能红判据（`tools/judge_audit.py` `# spv_gate_check` 注入 `spv_rc == 999`）实测 **RED**；
+  - `python3 tools/inject_check.py --only atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored` ⇒ **`RED ... rebuilt=yes spv_sha256=MATCH(8)`**，结束后 `spv_check.py` 返回 `0`。
+
+#### 1. 世界设置：`env: { fog_density, exposure, sky_tint }` 与 `scene.set_env`
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `EnvSettings`（默认 `{ fog_density: 1.0, exposure: 1.0, sky_tint: [1.0, 1.0, 1.0] }`）与 `ENV_PRESETS`（`clear` / `hazy` / `dusk`）；持久化至 TOML `env_fog` / `env_exposure` / `env_sky_tint` 并在 `dump_lines` 输出 `#global env=...`（`// dump_env_global`），进同一 `UndoStack`；未显式设置时与基线行为完全一致。
+  - [lighting.rs](file:///home/jerry/Work/steel-front/src/engine/lighting.rs) / [gpu_layout.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/gpu_layout.rs) / [record.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/record.rs) / [pipelines.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/pipelines.rs) / [view.rs](file:///home/jerry/Work/steel-front/src/engine/game/view.rs) / [build.rs](file:///home/jerry/Work/steel-front/build.rs)：`LightUniform` 扩展至 `400 B`（保持 `weather` 在偏移 `352`，在偏移 `368` / `384` 以零分支偏移量编码 `(fog_density - 1.0, exposure - 1.0)` 与 `sky_tint - 1.0`）；`SkyPush` 扩展至 `96 B`（`env_tint_exp`）；`FRAGMENT_SHADER_WGSL` 与 `SKY_SHADER_WGSL` 采用无分支乘法接入并重编着色器（更新 `assets/triangle.frag.spv`，`md5 48ff89a48d8037ec70aec80bd162e7ab`）同步更新 `spv_manifest.txt`。
+  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs)：注册 `scene.set_env <clear|hazy|dusk>` 或 `scene.set_env <fog_density> <exposure> <r> <g> <b>`，检视面板新增 `ENV+` 按钮循环切换预设。
+- **验证**：
+  - 单测 + 双能红判据 `scene_env_roundtrips_bitwise_undoes_and_changes_dump_hash`（注入 `dump_env_global`）与 `env_settings_propagate_to_light_uniform_and_default_stays_zero`（注入 `env_uniform_write`）均实测 **RED**。
+  - 无头 iGPU 视觉取证（`900x560`）：`clear`（默认）与 `e56a1e6` 基线 **`0 / 504,000 (0.0000%)`**, `MAD=0.0000`；`hazy`（`fog_density=3.5, exposure=0.90`）全屏差异 **`502,226 / 504,000 (99.6480%)`**, `MAD=14.3301`；`dusk`（`sky_tint=[1.18,0.86,0.72]`）差异 **`503,578 / 504,000 (99.9163%)`**, `MAD=18.9323`。
+
+#### 2. Gizmo 吸附与检视面板数值编辑（`scene.set_snap` / `scene.set_snap_angle` / `scene.set_transform`）
+- **改动**：
+  - [gizmo.rs](file:///home/jerry/Work/steel-front/src/engine/gizmo.rs) / [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `snap_scalar` / `snap_vec3` / `snap_angle_rad`（最近整数倍四舍五入，度→弧度再对齐旋转）与工作区吸附状态 `snap_grid`（`0` / `0.25` / `0.5` / `1.0` m）及 `snap_angle`（`0` / `15` / `45` °），输出到 `dump_lines` `#global snap=grid:...,angle:...` 并在 `replace_scene_from` 时保留。
+  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs) / [app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：将网格/角度吸附统一接入 `update_drag`、`gizmo.drag`、`gizmo.mouse_drag`、`gizmo.rotate` 与 `scene.nudge`（`// snap_nudge_gate`）；注册 `scene.set_snap` 与 `scene.set_snap_angle`；检视面板扩展至 13 行 / 15 按钮，新增 `SNAP+`、`FLD`、`NUM-`、`NUM+` 与编辑态键盘数字输入，所有数值改动一律经 `scene.set_transform` 进撤销栈。
+- **验证**：
+  - 单测 `snap_nudge_and_drag_align_translation_and_rotation_and_dump_state`（能红判据实测 **RED**）、`inspector_buttons_layout_and_hit_test_share_coordinates` 与更新后的 13 行 `inspector_lines_reflect_the_actual_transform` 全绿。
+  - 无头 iGPU 活进程取证（`1280x720`, `RV3D_EDIT=1 RV3D_NO_HUD=1`）：`snap=0` 时 `nudge 0.37` 得 `x = 0.370000`；`snap=1` 后同量推移动齐到 `x = 0.000000`（`#global snap=grid:1,angle:0`），像素差异 **`23,414 / 921,600 (2.5406%)`**, `bbox=(505..693, 526..672)`，盒外 **`0 / 893,817 (0.0000%)`**。
+
+#### 3. 播放控制：`sim.pause` / `sim.resume` / `sim.step` / `sim.time_scale`
+- **改动**：
+  - [mode.rs](file:///home/jerry/Work/steel-front/src/engine/mode.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `FIXED_STEP_DT = 1.0 / 60.0` 与 `SimControl`（`// sim_pause_gate`、`// sim_step_dt`），注册 `sim.pause` / `sim.resume` / `sim.step` / `sim.time_scale <f>`；四条命令在编辑态一律返回 `Err` 且不改状态；暂停冻结时间推进，`sim.step` 严格消费 1 个固定步长 `FIXED_STEP_DT`，`sim.time_scale` 缩放 Play 态 `dt`。
+  - [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs) / [app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs)：将 `self.sim.next_step(self.mode, dt)` 统一接入 `anim_clock`、`scene.step_animations`、尸体/粒子、`game.update` 及 `maybe_log_edit_proof`（相机与渲染在暂停期照常运行）。
+- **验证**：
+  - 单测 `sim_pause_step_and_time_scale_control_animation_playback` 与 `sim_step_multiple_dt_guard` 及两条能红判据（`sim_pause_gate` / `sim_step_dt`）均在 `inject_check.py` 实测 **RED**。
+  - `RV3D_EDIT_PROOF`（Play 态 257 实体）：未暂停时帧 `60→120` 哈希从 `e8b060908542b407` 递进到 `18cb807f540790c1`；执行 `CMD sim.pause` 后帧 `180..480` 连续 300+ 帧保持 **`c683d27e67fbdcdb`** 不变；执行 `CMD sim.step` 后推进至 **`da7f35aa0b876b7d`** 并重新静止。
+  - 无头 iGPU 视觉取证（`1280x720`, `RV3D_NO_HUD=1`）：
+    - 3D 骨骼摆臂自定义工程（`RV3D_CAM=fly:0,1.2,4.5:0,0`）：`Pause 0 vs Pause 1` = **`0 / 921,600 (0.0000%)`**, `max_abs=0`；单次 `1× sim.step`（`0.016667s`）=`8,376 / 921,600 (0.9089%)`, `bbox=(580..697, 229..499)`, 盒外 **`0 / 889,622 (0.0000%)`**；第 2 次 `1× sim.step` = `8,117 / 921,600 (0.8808%)`, `bbox=(578..696, 229..500)`, 盒外 **`0 / 889,232 (0.0000%)`**（大跨度 8× 步进同样盒外 **`0`**）；
+    - `street_fight` 真游戏 Play 态（`RV3D_AUTOSTART=1`）：`Pause 0 vs Pause 1 = 0 / 921,600 (0.0000%)`，`sim.step` 后变化 `57,540` 与 `52,965 / 921,600`（枪模/动画/NPC 推进）。
+
+#### 4. 基线零差异、交替性能 A/B 与门禁汇总
+- **基线零退化对照**（`RV3D_GPU=igpu RV3D_HEADLESS=1` 对照 `e56a1e6`）：
+  - 默认城市 `900x560`：**`0 / 504,000 (0.0000%)`**, `MAD=0.0000`；
+  - 默认静态士兵 GPU vs 基线 `900x560`：**`0 / 504,000 (0.0000%)`**；GPU vs CPU 回退：**`0 / 504,000 (0.0000%)`**。
+- **3 对交替 iGPU 无头性能 A/B 对照**（`scripts/ab_pair.sh -Pairs 3 -Secs 12 -ExtraA/B "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：
+  - **`after` 中位 `11.35 fps`**（`[11.30, 11.40]`，极差 `0.9%`） vs **`base (e56a1e6)` 中位 `11.35 fps`**（`[11.30, 11.45]`，极差 `1.3%`），配对差中位数 **`+0.05 fps (+0.44%)`**（落在 ~1% 底噪内，零性能退化）。
+- **门禁与收尾状态**：`AGENTS.md` 更新为 **64** 条生产命令（`grep -c add_command = 67`）与 `claim_coverage 225 / 227`；全套校验与 `cargo test --release` 实测 **1141 passed（lib 1140 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。

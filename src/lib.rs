@@ -558,6 +558,10 @@ struct GameApp {
     soldier_mesh_uploaded: Option<String>,
     /// 延迟自动切枪（测试用）：(目标武器号, 触发时刻)
     switch_weapon_at: Option<(usize, f32)>,
+    /// 检视面板数值直填缓冲（编辑态）
+    inspector_edit: engine::editor::InspectorNumericEdit,
+    /// 播放态仿真控制（暂停 / 单帧步进 / 时间缩放）
+    sim: engine::mode::SimControl,
 }
 
 /// 视觉粒子：枪口焰（无重力，快速淡出）+ 弹壳（重力下落，落地消散）

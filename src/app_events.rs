@@ -44,6 +44,7 @@ impl GameApp {
         ctx.view = Some(view);
         ctx.clipboard = Some(&mut self.editor_clipboard);
         ctx.edit_mode = self.mode.is_edit();
+        ctx.sim = self.sim;
         match self.plugins.run_command(name, args, &mut ctx) {
             Ok(msg) => log::info!("key→{name}: {msg}"),
             Err(e) => log::warn!("key→{name} 失败：{e}"),
@@ -52,6 +53,7 @@ impl GameApp {
         self.selection = ctx.selection.or_else(|| self.selections.first().copied());
         self.gizmo_mode = ctx.gizmo_mode;
         self.tree_filter = ctx.tree_filter;
+        self.sim = ctx.sim;
         let bakes = std::mem::take(&mut ctx.bake_requests);
         let reloads = std::mem::take(&mut ctx.reload_requests);
         let proj_loaded = ctx.project_loaded;
@@ -534,6 +536,55 @@ impl GameApp {
                         // 输入长度上限（35 最大两位，留余量）
                         if self.command_buf.len() > 4 {
                             self.command_buf.truncate(4);
+                        }
+                    }
+                    return;
+                }
+
+                // 编辑态检视面板数值直填模式（按 FLD 激活）：接收 0-9 / - / . / 退格 / 回车 / ESC
+                if self.mode == crate::engine::mode::Mode::Edit && self.inspector_edit.active {
+                    if pressed {
+                        match key_code {
+                            KeyCode::Digit0 | KeyCode::Numpad0 => self.inspector_edit.push_char('0'),
+                            KeyCode::Digit1 | KeyCode::Numpad1 => self.inspector_edit.push_char('1'),
+                            KeyCode::Digit2 | KeyCode::Numpad2 => self.inspector_edit.push_char('2'),
+                            KeyCode::Digit3 | KeyCode::Numpad3 => self.inspector_edit.push_char('3'),
+                            KeyCode::Digit4 | KeyCode::Numpad4 => self.inspector_edit.push_char('4'),
+                            KeyCode::Digit5 | KeyCode::Numpad5 => self.inspector_edit.push_char('5'),
+                            KeyCode::Digit6 | KeyCode::Numpad6 => self.inspector_edit.push_char('6'),
+                            KeyCode::Digit7 | KeyCode::Numpad7 => self.inspector_edit.push_char('7'),
+                            KeyCode::Digit8 | KeyCode::Numpad8 => self.inspector_edit.push_char('8'),
+                            KeyCode::Digit9 | KeyCode::Numpad9 => self.inspector_edit.push_char('9'),
+                            KeyCode::Minus | KeyCode::NumpadSubtract => self.inspector_edit.push_char('-'),
+                            KeyCode::Period | KeyCode::NumpadDecimal => self.inspector_edit.push_char('.'),
+                            KeyCode::Backspace => self.inspector_edit.pop_char(),
+                            KeyCode::Enter | KeyCode::NumpadEnter => {
+                                if let (Some(id), Ok(val)) = (
+                                    self.selection,
+                                    self.inspector_edit.buf.trim().parse::<f32>(),
+                                ) {
+                                    if !self.game.scene().is_readonly(id) {
+                                        if let Ok(args) =
+                                            crate::engine::editor::build_set_transform_args_for_field(
+                                                self.game.scene(),
+                                                id,
+                                                self.inspector_edit.field,
+                                                val,
+                                            )
+                                        {
+                                            self.run_editor_command(
+                                                "scene.set_transform",
+                                                &[&args[0], &args[1], &args[2], &args[3], &args[4]],
+                                            );
+                                        }
+                                    }
+                                }
+                                self.inspector_edit.active = false;
+                            }
+                            KeyCode::Escape => {
+                                self.inspector_edit.active = false;
+                            }
+                            _ => {}
                         }
                     }
                     return;

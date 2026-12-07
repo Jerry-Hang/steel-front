@@ -69,6 +69,14 @@ pub fn to_toml(scene: &Scene) -> Result<String, SaveError> {
     if let Some((azim, elev)) = scene.sun() {
         out.push_str(&format!("sun = [{azim}, {elev}]\n"));
     }
+    if let Some(env) = scene.env() {
+        out.push_str(&format!("env_fog = {}\n", env.fog_density));
+        out.push_str(&format!("env_exposure = {}\n", env.exposure));
+        out.push_str(&format!(
+            "env_sky_tint = [{}, {}, {}]\n",
+            env.sky_tint[0], env.sky_tint[1], env.sky_tint[2]
+        ));
+    }
     for (id, local) in scene.iter_alive() {
         // 🔴 **镜像实体不写**：它们是每帧由玩法层重写的只读数据，
         // 写进关卡等于"存一次档就凭空多出 255 个 NPC"。
@@ -145,9 +153,25 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         }
         Ok((inner[0], inner[1]))
     }
+    fn parse_vec3(s: &str, key: &str) -> Result<Vec3, SaveError> {
+        let inner = s
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(|x| x.trim().parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| SaveError::BadField(format!("{key} = {s}")))?;
+        if inner.len() != 3 {
+            return Err(SaveError::BadField(format!("{key} 需要 3 个分量：{s}")));
+        }
+        Ok(Vec3::new(inner[0], inner[1], inner[2]))
+    }
     let mut blocks: Vec<Vec<(String, String)>> = Vec::new();
     let mut cur: Option<Vec<(String, String)>> = None;
     let mut sun: Option<(f32, f32)> = None;
+    let mut env_fog: Option<f32> = None;
+    let mut env_exposure: Option<f32> = None;
+    let mut env_sky_tint: Option<[f32; 3]> = None;
     let mut project_name: Option<String> = None;
     for raw in text.lines() {
         let line = raw.trim();
@@ -166,6 +190,36 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
                 b.push((k.trim().to_string(), v.trim().to_string()));
             } else if k.trim() == "sun" {
                 sun = Some(parse_vec2(v.trim(), "sun")?);
+            } else if k.trim() == "env_fog" {
+                let d: f32 = v
+                    .trim()
+                    .parse()
+                    .map_err(|_| SaveError::BadField(format!("env_fog = {}", v.trim())))?;
+                if !d.is_finite() || d < 0.0 {
+                    return Err(SaveError::BadField(format!("env_fog 非法：{}", v.trim())));
+                }
+                env_fog = Some(d);
+            } else if k.trim() == "env_exposure" {
+                let ex: f32 = v
+                    .trim()
+                    .parse()
+                    .map_err(|_| SaveError::BadField(format!("env_exposure = {}", v.trim())))?;
+                if !ex.is_finite() || ex <= 0.0 {
+                    return Err(SaveError::BadField(format!("env_exposure 非法：{}", v.trim())));
+                }
+                env_exposure = Some(ex);
+            } else if k.trim() == "env_sky_tint" {
+                let tv = parse_vec3(v.trim(), "env_sky_tint")?;
+                if !tv.x.is_finite()
+                    || !tv.y.is_finite()
+                    || !tv.z.is_finite()
+                    || tv.x < 0.0
+                    || tv.y < 0.0
+                    || tv.z < 0.0
+                {
+                    return Err(SaveError::BadField(format!("env_sky_tint 非法：{}", v.trim())));
+                }
+                env_sky_tint = Some([tv.x, tv.y, tv.z]);
             } else if k.trim() == "name" {
                 let raw_name = v.trim();
                 let cleaned = raw_name
@@ -181,20 +235,6 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
     }
     if let Some(b) = cur.take() {
         blocks.push(b);
-    }
-
-    fn parse_vec3(s: &str, key: &str) -> Result<Vec3, SaveError> {
-        let inner = s
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .split(',')
-            .map(|x| x.trim().parse::<f32>())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| SaveError::BadField(format!("{key} = {s}")))?;
-        if inner.len() != 3 {
-            return Err(SaveError::BadField(format!("{key} 需要 3 个分量：{s}")));
-        }
-        Ok(Vec3::new(inner[0], inner[1], inner[2]))
     }
     fn parse_vec4(s: &str, key: &str) -> Result<Quat, SaveError> {
         let inner = s
@@ -397,6 +437,14 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
     // 再记录"文件 id → 场景句柄"的映射；上下级必须靠这张映射连，不能靠位置。
     let mut scene = Scene::new();
     scene.set_sun(sun);
+    if env_fog.is_some() || env_exposure.is_some() || env_sky_tint.is_some() {
+        let def = crate::engine::scene::EnvSettings::default();
+        scene.set_env(Some(crate::engine::scene::EnvSettings {
+            fog_density: env_fog.unwrap_or(def.fog_density),
+            exposure: env_exposure.unwrap_or(def.exposure),
+            sky_tint: env_sky_tint.unwrap_or(def.sky_tint),
+        }));
+    }
     scene.set_project_name(project_name);
     let mut map: Vec<(usize, crate::engine::scene::EntityId)> = Vec::new();
     for rec in &recs {
@@ -443,8 +491,12 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
 
 
 fn replace_scene_from(scene: &mut Scene, fresh: &Scene) -> Result<usize, SaveError> {
+    let (prev_grid, prev_angle) = (scene.snap_grid(), scene.snap_angle());
     scene.clear();
     scene.set_sun(fresh.sun());
+    scene.set_env(fresh.env());
+    scene.set_snap_grid(prev_grid);
+    scene.set_snap_angle(prev_angle);
     scene.set_project_name(fresh.project_name().map(str::to_string));
     scene.set_project_base_dir(fresh.project_base_dir().map(std::path::Path::to_path_buf));
     // 按文件顺序重建：`from_toml` 已经解好了上一层子关系，这里把结构与变换一起搬过来。
@@ -509,6 +561,9 @@ pub fn project_from_toml(
 ) -> Result<(Scene, Vec<(usize, crate::engine::scene::EntityId)>), SaveError> {
     let mut seen_version: Option<u32> = None;
     let mut seen_sun = false;
+    let mut seen_env_fog = false;
+    let mut seen_env_exp = false;
+    let mut seen_env_tint = false;
     let mut seen_name = false;
     let mut in_entity = false;
     for raw in text.lines() {
@@ -540,6 +595,24 @@ pub fn project_from_toml(
                         return Err(SaveError::BadField("工程头重复 sun".to_string()));
                     }
                     seen_sun = true;
+                }
+                "env_fog" => {
+                    if seen_env_fog {
+                        return Err(SaveError::BadField("工程头重复 env_fog".to_string()));
+                    }
+                    seen_env_fog = true;
+                }
+                "env_exposure" => {
+                    if seen_env_exp {
+                        return Err(SaveError::BadField("工程头重复 env_exposure".to_string()));
+                    }
+                    seen_env_exp = true;
+                }
+                "env_sky_tint" => {
+                    if seen_env_tint {
+                        return Err(SaveError::BadField("工程头重复 env_sky_tint".to_string()));
+                    }
+                    seen_env_tint = true;
                 }
                 "name" => {
                     if seen_name {
@@ -1164,6 +1237,19 @@ pub fn dump_lines(scene: &Scene) -> Vec<String> {
     }
     if let Some((azim, elev)) = scene.sun() {
         out.push(format!("#global sun={azim},{elev}"));
+    }
+    if let Some(env) = scene.env().filter(|_| true) { // dump_env_global
+        out.push(format!(
+            "#global env=fog:{},exp:{},sky:{},{},{}",
+            env.fog_density, env.exposure, env.sky_tint[0], env.sky_tint[1], env.sky_tint[2]
+        ));
+    }
+    if scene.snap_grid() > 0.0 || scene.snap_angle() > 0.0 {
+        out.push(format!(
+            "#global snap=grid:{},angle:{}",
+            scene.snap_grid(),
+            scene.snap_angle()
+        ));
     }
     for (id, local) in scene.iter_alive() {
         out.push(format_dump_line(scene, id, local));

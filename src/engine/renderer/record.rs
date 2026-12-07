@@ -214,6 +214,12 @@ impl Renderer {
                     self.shader_time,
                       if self.rain { 1.0 } else { 0.0 },
                 ],
+                env_tint_exp: [
+                    self.light_data.env_sky_tint.x,
+                    self.light_data.env_sky_tint.y,
+                    self.light_data.env_sky_tint.z,
+                    self.light_data.env_params.y,
+                ],
             };
             unsafe {
                 self.device.cmd_bind_pipeline(

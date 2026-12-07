@@ -334,6 +334,60 @@ pub fn scale_factor_from_drag_with(delta: f32, handle_len: f32) -> f32 {
     (1.0 + delta / len).clamp(SCALE_MIN, SCALE_MAX)
 }
 
+/// 位置网格吸附（单位：米）：`step <= 0.0` 时关闭，直接返回原值；
+/// 开启时按 `(val / step).round() * step` 对齐到最近网格整数倍（消除 `-0.0`）。
+pub fn snap_scalar(val: f32, step: f32) -> f32 {
+    if !val.is_finite() || !step.is_finite() || step <= 0.0 {
+        return val;
+    }
+    let snapped = (val / step).round() * step;
+    if snapped == 0.0 {
+        0.0
+    } else {
+        snapped
+    }
+}
+
+/// 三维位置按统一网格步长 `step`（米）对齐。
+pub fn snap_vec3(v: Vec3, step: f32) -> Vec3 {
+    if !step.is_finite() || step <= 0.0 {
+        return v;
+    }
+    Vec3::new(
+        snap_scalar(v.x, step),
+        snap_scalar(v.y, step),
+        snap_scalar(v.z, step),
+    )
+}
+
+/// 角度吸附（输入输出均为弧度，`step_deg` 为度）：
+/// - `step_deg <= 0.0` 时关闭吸附，原样返回 `rad`；
+/// - 开启时把角度转为度，按**就近整倍数（`round()`）**对齐到 `step_deg` 的整数倍后再转回弧度：
+///   例如 `step_deg = 45°` 时，从 `0°` 旋转 `20°` 距 `0°` 更近因而落到 `0°`，旋转 `25°` 则落到 `45°`。
+pub fn snap_angle_rad(rad: f32, step_deg: f32) -> f32 {
+    if !rad.is_finite() || !step_deg.is_finite() || step_deg <= 0.0 {
+        return rad;
+    }
+    let deg = rad.to_degrees();
+    let snapped_deg = (deg / step_deg).round() * step_deg;
+    let snapped = snapped_deg.to_radians();
+    if snapped == 0.0 {
+        0.0
+    } else {
+        snapped
+    }
+}
+
+/// 把局部旋转四元数的绕 Y 朝向对齐到 `step_deg`（度），`step_deg <= 0.0` 时原样返回。
+pub fn snap_rotation_y(rot: glam::Quat, step_deg: f32) -> glam::Quat {
+    if !step_deg.is_finite() || step_deg <= 0.0 {
+        return rot;
+    }
+    let (yaw, pitch, roll) = rot.to_euler(glam::EulerRot::YXZ);
+    let snapped_yaw = snap_angle_rad(yaw, step_deg);
+    glam::Quat::from_euler(glam::EulerRot::YXZ, snapped_yaw, pitch, roll).normalize()
+}
+
 /// 绕 **Y 轴**旋转的拖动：由光标绕物体在屏幕上的投影中心转过的角度决定。
 ///
 /// 为什么用角度差而不是"投影到某条轴上"：旋转没有平移那种"一维轴参数"，
