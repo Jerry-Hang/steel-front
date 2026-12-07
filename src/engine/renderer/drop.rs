@@ -241,6 +241,9 @@ impl Drop for Renderer {
             if self.shadow_framebuffer != vk::Framebuffer::null() {
                 self.device.destroy_framebuffer(self.shadow_framebuffer, None);
             }
+            if self.shadow_skin_pipeline != vk::Pipeline::null() {
+                self.device.destroy_pipeline(self.shadow_skin_pipeline, None);
+            }
             if self.shadow_pipeline != vk::Pipeline::null() {
                 self.device.destroy_pipeline(self.shadow_pipeline, None);
             }

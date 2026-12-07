@@ -1645,6 +1645,29 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         },
     );
     reg.add_command(
+        "project.new",
+        "清空当前场景并新建空工程：project.new [名称]",
+        |ctx, args| {
+            let proj_name = args
+                .first()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("untitled");
+            if proj_name.contains('"') || proj_name.chars().any(|c| c.is_control()) {
+                return Err(format!("工程名称含非法字符：{proj_name}"));
+            }
+            ctx.scene.clear();
+            ctx.scene.set_project_name(Some(proj_name.to_string()));
+            ctx.scene
+                .set_sun(Some(crate::engine::scene::DEFAULT_PROJECT_SUN));
+            ctx.set_single_selection(None); ctx.project_loaded = true;
+            Ok(format!(
+                "project_new version={} name={proj_name} entities=0",
+                crate::engine::scene_io::PROJECT_VERSION
+            ))
+        },
+    );
+    reg.add_command(
         "project.save",
         "保存工程文件（含版本与场景）：project.save <路径>",
         |ctx, args| {
@@ -1675,6 +1698,86 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             } else {
                 Ok(format!("project_loaded entities={} path={path}", rep.loaded))
             }
+        },
+    );
+    reg.add_command(
+        "asset.import",
+        "校验并导入仓库内 GLB 为场景实体：asset.import <路径> [x y z] [yaw]",
+        |ctx, args| {
+            if args.is_empty() {
+                return Err("参数不足：需要 GLB 路径".to_string());
+            }
+            let (pos, yaw) = match args.len() {
+                1 => (glam::Vec3::ZERO, 0.0f32),
+                4 | 5 => {
+                    let mut xyz = [0.0f32; 3];
+                    for i in 0..3 {
+                        let v: f32 = args[i + 1]
+                            .parse()
+                            .map_err(|_| format!("第 {} 个坐标不是数字：{}", i + 1, args[i + 1]))?;
+                        if !v.is_finite() {
+                            return Err(format!("坐标分量必须有限：{}", args[i + 1]));
+                        }
+                        xyz[i] = v;
+                    }
+                    let y = if let Some(ys) = args.get(4) {
+                        let v: f32 = ys.parse().map_err(|_| format!("yaw 不是数字：{ys}"))?;
+                        if !v.is_finite() {
+                            return Err(format!("yaw 必须有限：{ys}"));
+                        }
+                        v
+                    } else {
+                        0.0
+                    };
+                    (glam::Vec3::new(xyz[0], xyz[1], xyz[2]), y)
+                }
+                _ => {
+                    return Err(
+                        "用法：asset.import <路径> [x y z] [yaw]".to_string()
+                    );
+                }
+            };
+            let info = crate::engine::scene_io::validate_and_inspect_glb_asset(args[0])?;
+            let id = ctx.scene.spawn(
+                None,
+                crate::engine::scene::Transform {
+                    translation: pos,
+                    rotation: glam::Quat::from_rotation_y(yaw),
+                    scale: glam::Vec3::ONE,
+                },
+            );
+            ctx.scene.set_mesh(id, Some(info.rel_path.clone())).ok();
+            ctx.scene
+                .set_tint(id, crate::engine::scene::DEFAULT_PROP_TINT)
+                .ok();
+            ctx.set_single_selection(Some(id));
+            let idx = ctx.scene.index_of(id);
+            log::info!(
+                "asset.import: {} -> #{idx}（顶点数={} / 索引数={} / 包围盒 min=({:.3},{:.3},{:.3}) max=({:.3},{:.3},{:.3})）",
+                info.rel_path,
+                info.vertices,
+                info.indices,
+                info.bounds_min[0],
+                info.bounds_min[1],
+                info.bounds_min[2],
+                info.bounds_max[0],
+                info.bounds_max[1],
+                info.bounds_max[2],
+            );
+            Ok(format!(
+                "imported #{idx} path={} verts={} indices={} faces={} bbox=({:.3},{:.3},{:.3})..({:.3},{:.3},{:.3}) entities={}",
+                info.rel_path,
+                info.vertices,
+                info.indices,
+                info.faces,
+                info.bounds_min[0],
+                info.bounds_min[1],
+                info.bounds_min[2],
+                info.bounds_max[0],
+                info.bounds_max[1],
+                info.bounds_max[2],
+                ctx.scene.len()
+            ))
         },
     );
     reg.add_command(
@@ -1760,7 +1863,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             };
             Ok(format!(
                 "entities={} shown={} selected={sel_str} | {}",
-                all.len(),
+                ctx.scene.len(),
                 shown.len(),
                 shown.join(" ; ")
             ))
@@ -2639,5 +2742,191 @@ mod tests {
             "10 帧 × 0.016 × 1.5 期望 t=0.49，实际 {}",
             a_after.time
         );
+    }
+
+    /// 🔴 第 8 批任务 2（合法性校验防污染）：导入缺失文件 / 非 GLB / 越界路径必须报错且场景 `dump_lines` 哈希丝毫不改。
+    ///
+    /// 反向验证：把 `asset.import` 里 `let info = crate::engine::scene_io::validate_and_inspect_glb_asset(args[0])?;`
+    /// 改成不校验的占位 `GlbInspectReport` ⇒ 非法输入仍往 `Scene` 写入实体，实体数与哈希改变，断言红。
+    #[test]
+    fn asset_import_rejects_invalid_inputs_without_mutating_scene() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let before_hash = scene_dump_hash(ctx.scene);
+        let before_len = ctx.scene.len();
+
+        for bad in [
+            "assets/props/not_exist_import_999.glb",
+            "tools/fixtures/minimal_project.toml",
+            "../outside_repo_asset.glb",
+            "/tmp/definitely_outside_repo_999.glb",
+        ] {
+            let res = reg.run_command("asset.import", &[bad], &mut ctx);
+            assert!(res.is_err(), "非法资产 {bad} 必须报错拒绝，实际 {res:?}");
+            assert_eq!(ctx.scene.len(), before_len, "拒绝 {bad} 后实体数不能改变");
+            assert_eq!(
+                scene_dump_hash(ctx.scene),
+                before_hash,
+                "拒绝 {bad} 后 dump_lines 哈希必须原样不变"
+            );
+        }
+    }
+
+    /// 🔴 第 8 批任务 2（导入、路径相对化、包围盒对齐与存盘读回）：
+    /// 1) 导入 `assets/props/barrel_metal.glb`：实体数 +1，顶点数(654)/索引数/包围盒与 `glb_probe.py` 一致；
+    /// 2) 传入仓库内绝对路径也必须被相对化为 `assets/props/barrel_metal.glb`（无绝对前缀）；
+    /// 3) `project.save` → 清空 → `project.load` 后路径、位置、旋转、tint 逐位相等，且可 `scene.undo`。
+    ///
+    /// 反向验证：在 `scene_io.rs` 的 `normalize_repo_asset_path` 里把相对化调用替换成 `Ok(raw.to_string())`
+    /// ⇒ 绝对路径被直接写进 `Scene` 与工程文件，相对路径断言红。
+    #[test]
+    fn asset_import_relativizes_path_matches_glb_probe_and_roundtrips_exact() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        let r0 = reg
+            .run_command(
+                "asset.import",
+                &["assets/props/barrel_metal.glb", "2.5", "0.25", "-4.0", "0.75"],
+                &mut ctx,
+            )
+            .unwrap();
+        assert_eq!(ctx.scene.len(), 1);
+        assert!(r0.contains("verts=654"), "barrel 顶点数应为 654：{r0}");
+        assert!(
+            r0.contains("bbox=(-0.300,0.000,-0.302)..(0.300,0.881,0.302)"),
+            "包围盒必须与 glb_probe.py 一致：{r0}"
+        );
+
+        let abs_barrel = std::env::current_dir()
+            .unwrap()
+            .join("assets/props/barrel_metal.glb");
+        let abs_s = abs_barrel.to_string_lossy().into_owned();
+        reg.run_command("asset.import", &[&abs_s, "-1.0", "0.0", "3.0"], &mut ctx)
+            .unwrap();
+        assert_eq!(ctx.scene.len(), 2);
+        let e1 = ctx.scene.entity_at_index(1).unwrap();
+        let stored_path = ctx.scene.mesh_of(e1).unwrap();
+        assert_eq!(
+            stored_path,
+            "assets/props/barrel_metal.glb",
+            "绝对路径导入后必须相对化进场景，实际 {stored_path}"
+        );
+
+        let save_path = std::env::temp_dir().join("steel_front_t2_import_roundtrip.toml");
+        let save_s = save_path.to_string_lossy().into_owned();
+        reg.run_command("project.save", &[&save_s], &mut ctx).unwrap();
+
+        let saved_toml = std::fs::read_to_string(&save_path).unwrap();
+        assert!(
+            !saved_toml.contains(&abs_s),
+            "存盘工程中绝不能出现绝对路径"
+        );
+
+        let e0 = ctx.scene.entity_at_index(0).unwrap();
+        let tr0 = ctx.scene.local(e0).unwrap();
+        let tint0 = ctx.scene.tint_of(e0).unwrap();
+
+        reg.run_command("project.new", &["tmp_clear"], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 0);
+        reg.run_command("project.load", &[&save_s], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 2);
+
+        let loaded0 = ctx.scene.entity_at_index(0).unwrap();
+        let ltr0 = ctx.scene.local(loaded0).unwrap();
+        assert_eq!(
+            ctx.scene.mesh_of(loaded0).as_deref(),
+            Some("assets/props/barrel_metal.glb")
+        );
+        assert_eq!(
+            ltr0.translation.to_array().map(f32::to_bits),
+            tr0.translation.to_array().map(f32::to_bits)
+        );
+        assert_eq!(
+            ltr0.rotation.to_array().map(f32::to_bits),
+            tr0.rotation.to_array().map(f32::to_bits)
+        );
+        assert_eq!(
+            ctx.scene.tint_of(loaded0).unwrap().map(f32::to_bits),
+            tint0.map(f32::to_bits)
+        );
+
+        // 单次 undo 回退到清空态（刚 project.load 的前一步是 project.new）
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 0);
+        let _ = std::fs::remove_file(&save_path);
+    }
+
+    /// 🔴 第 8 批任务 3（从零新建空工程）：
+    /// `project.new` 清空为 0 实体、只写工程头与默认太阳、可存取逐字节同哈希，并停用程序化城市绘制。
+    ///
+    /// 反向验证：在 `project.new` 里把 `ctx.project_loaded = true;` 改成 `ctx.project_loaded = false;`
+    /// ⇒ 新建空工程后运行期仍画程序化城市，本判据红。
+    #[test]
+    fn project_new_clears_to_header_only_roundtrips_and_disables_procedural_city() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 2);
+
+        let out = reg.run_command("project.new", &["empty_studio"], &mut ctx).unwrap();
+        assert!(out.contains("entities=0") && out.contains("version=1"));
+        assert_eq!(ctx.scene.len(), 0);
+        assert!(
+            ctx.project_loaded,
+            "project.new 必须启用自定义工程接管，否则仍会画程序化城市"
+        );
+
+        let lines = crate::engine::scene_io::dump_lines(ctx.scene);
+        assert_eq!(
+            lines,
+            vec![
+                "#global project=v1 name=empty_studio".to_string(),
+                "#global sun=220,45".to_string(),
+            ],
+            "空工程 dump_lines 必须只含工程头两行：{lines:?}"
+        );
+        let dump_out = reg.run_command("scene.dump", &[], &mut ctx).unwrap();
+        assert!(
+            dump_out.starts_with("entities=0 "),
+            "project.new 后 scene.dump 实体数必须为 0：{dump_out}"
+        );
+
+        let h_empty = scene_dump_hash(ctx.scene);
+        let save_path = std::env::temp_dir().join("steel_front_t3_project_new.toml");
+        let save_s = save_path.to_string_lossy().into_owned();
+        reg.run_command("project.save", &[&save_s], &mut ctx).unwrap();
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        assert_ne!(scene_dump_hash(ctx.scene), h_empty);
+        reg.run_command("project.load", &[&save_s], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 0);
+        assert_eq!(
+            scene_dump_hash(ctx.scene),
+            h_empty,
+            "空工程存盘读回后哈希必须完全一致"
+        );
+
+        // project.new 前有 2 个实体 ⇒ 撤销可回到之前的场景
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 1);
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 0);
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 2, "应能从 project.new 撤销回原场景");
+        let _ = std::fs::remove_file(&save_path);
     }
 }

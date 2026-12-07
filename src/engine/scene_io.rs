@@ -63,6 +63,9 @@ impl std::fmt::Display for SaveError {
 pub fn to_toml(scene: &Scene) -> Result<String, SaveError> {
     let mut out = String::from("# steel-front 场景导出（引擎化 P3）\n");
     out.push_str("# [[entity]] id/parent/t/r/s；parent = -1 表示世界根\n");
+    if let Some(name) = scene.project_name() {
+        out.push_str(&format!("name = \"{name}\"\n"));
+    }
     if let Some((azim, elev)) = scene.sun() {
         out.push_str(&format!("sun = [{azim}, {elev}]\n"));
     }
@@ -137,6 +140,7 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
     let mut blocks: Vec<Vec<(String, String)>> = Vec::new();
     let mut cur: Option<Vec<(String, String)>> = None;
     let mut sun: Option<(f32, f32)> = None;
+    let mut project_name: Option<String> = None;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -154,6 +158,16 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
                 b.push((k.trim().to_string(), v.trim().to_string()));
             } else if k.trim() == "sun" {
                 sun = Some(parse_vec2(v.trim(), "sun")?);
+            } else if k.trim() == "name" {
+                let raw_name = v.trim();
+                let cleaned = raw_name
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .unwrap_or(raw_name);
+                if cleaned.is_empty() || cleaned.contains('\n') || cleaned.contains('\r') {
+                    return Err(SaveError::BadField(format!("name = {raw_name}")));
+                }
+                project_name = Some(cleaned.to_string());
             }
         }
     }
@@ -343,6 +357,7 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
     // 再记录"文件 id → 场景句柄"的映射；上下级必须靠这张映射连，不能靠位置。
     let mut scene = Scene::new();
     scene.set_sun(sun);
+    scene.set_project_name(project_name);
     let mut map: Vec<(usize, crate::engine::scene::EntityId)> = Vec::new();
     for rec in &recs {
         let handle = scene.spawn(None, rec.t);
@@ -387,6 +402,7 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
 fn replace_scene_from(scene: &mut Scene, fresh: &Scene) -> Result<usize, SaveError> {
     scene.clear();
     scene.set_sun(fresh.sun());
+    scene.set_project_name(fresh.project_name().map(str::to_string));
     // 按文件顺序重建：`from_toml` 已经解好了上一层子关系，这里把结构与变换一起搬过来。
     let mut map: Vec<(crate::engine::scene::EntityId, crate::engine::scene::EntityId)> = Vec::new();
     for (id, local) in fresh.iter_alive() {
@@ -446,6 +462,7 @@ pub fn project_from_toml(
 ) -> Result<(Scene, Vec<(usize, crate::engine::scene::EntityId)>), SaveError> {
     let mut seen_version: Option<u32> = None;
     let mut seen_sun = false;
+    let mut seen_name = false;
     let mut in_entity = false;
     for raw in text.lines() {
         let line = raw.trim();
@@ -476,6 +493,12 @@ pub fn project_from_toml(
                         return Err(SaveError::BadField("工程头重复 sun".to_string()));
                     }
                     seen_sun = true;
+                }
+                "name" => {
+                    if seen_name {
+                        return Err(SaveError::BadField("工程头重复 name".to_string()));
+                    }
+                    seen_name = true;
                 }
                 other => {
                     return Err(SaveError::BadField(format!("工程头未知字段：{other}")));
@@ -555,14 +578,127 @@ where
     Ok(report)
 }
 
-/// 校验磁盘/资源包内的真实 GLB 资产是否存在且可解析出顶点。
-pub fn validate_glb_asset(path: &str) -> Result<(), String> {
-    let bytes = crate::engine::asset_source::global().read(path)?;
-    let mesh = crate::engine::assets::parse_glb(&bytes)?;
-    if mesh.verts.is_empty() {
-        return Err(format!("{path}: 网格没有顶点"));
+/// 单个导入 GLB 资产的顶点与索引上限（防止畸形文件撑爆合并缓冲）。
+pub const MAX_IMPORT_VERTS: usize = 524_288;
+pub const MAX_IMPORT_INDICES: usize = 1_572_864;
+
+/// GLB 导入前校验与几何探针输出（顶点数 / 索引数 / 面数 / 包围盒 / 相对路径）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlbInspectReport {
+    pub rel_path: String,
+    pub vertices: usize,
+    pub indices: usize,
+    pub faces: usize,
+    pub bounds_min: [f32; 3],
+    pub bounds_max: [f32; 3],
+}
+
+/// 将资产路径相对化为仓库内 `/` 分隔相对路径；越出仓库根目录或跨盘符绝对路径一律报错。
+pub fn normalize_repo_asset_path_with_root(
+    raw: &str,
+    repo_root: &std::path::Path,
+) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("资产路径不能为空".to_string());
     }
-    Ok(())
+    let slash_norm = trimmed.replace('\\', "/");
+    let p = std::path::Path::new(&slash_norm);
+    let has_win_drive = slash_norm.as_bytes().get(1) == Some(&b':');
+    let mut rel_parts: Vec<String> = Vec::new();
+    if p.is_absolute() || has_win_drive {
+        let root_canon = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        let file_canon = std::fs::canonicalize(std::path::Path::new(trimmed))
+            .map_err(|e| format!("读取资产路径失败 '{trimmed}': {e}"))?;
+        let stripped = file_canon
+            .strip_prefix(&root_canon)
+            .map_err(|_| format!("资产路径必须在仓库内：{trimmed}"))?;
+        for comp in stripped.components() {
+            if let std::path::Component::Normal(s) = comp {
+                rel_parts.push(s.to_string_lossy().into_owned());
+            }
+        }
+    } else {
+        for seg in slash_norm.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    if rel_parts.pop().is_none() {
+                        return Err(format!("资产路径不能越出仓库根目录：{trimmed}"));
+                    }
+                }
+                other => rel_parts.push(other.to_string()),
+            }
+        }
+    }
+    if rel_parts.is_empty() {
+        return Err(format!("资产路径无效：{trimmed}"));
+    }
+    Ok(rel_parts.join("/"))
+}
+
+/// 按当前工作目录（回退清单目录）将资产路径相对化为仓库内相对路径。
+pub fn normalize_repo_asset_path(raw: &str) -> Result<String, String> {
+    let root = std::env::current_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    normalize_repo_asset_path_with_root(raw, &root)
+}
+
+/// 校验已解析的网格体（顶点数上限、非零三角面数、包围盒）。
+pub fn validate_imported_mesh(
+    rel_path: &str,
+    mesh: &crate::engine::assets::ImportedMesh,
+) -> Result<GlbInspectReport, String> {
+    if mesh.verts.is_empty() {
+        return Err(format!("{rel_path}: 网格没有顶点"));
+    }
+    if mesh.verts.len() > MAX_IMPORT_VERTS {
+        return Err(format!(
+            "{rel_path}: 顶点数 {} 超过上限 {MAX_IMPORT_VERTS}",
+            mesh.verts.len()
+        ));
+    }
+    let faces = mesh.indices.len() / 3;
+    if faces == 0 {
+        return Err(format!("{rel_path}: 网格三角面数为 0"));
+    }
+    if mesh.indices.len() > MAX_IMPORT_INDICES {
+        return Err(format!(
+            "{rel_path}: 索引数 {} 超过上限 {MAX_IMPORT_INDICES}",
+            mesh.indices.len()
+        ));
+    }
+    let (bounds_min, bounds_max) = crate::engine::assets::mesh_bounds(mesh)
+        .ok_or_else(|| format!("{rel_path}: 网格包围盒非法"))?;
+    Ok(GlbInspectReport {
+        rel_path: rel_path.to_string(),
+        vertices: mesh.verts.len(),
+        indices: mesh.indices.len(),
+        faces,
+        bounds_min,
+        bounds_max,
+    })
+}
+
+/// 校验任意已存在的仓库内 GLB：存在性、GLB 头、顶点数上限、非零三角面数与包围盒。
+pub fn validate_and_inspect_glb_bytes(
+    rel_path: String,
+    bytes: &[u8],
+) -> Result<GlbInspectReport, String> {
+    let mesh = crate::engine::assets::parse_glb(bytes)?;
+    validate_imported_mesh(&rel_path, &mesh)
+}
+
+/// 校验仓库内 GLB 资产并返回几何统计与相对路径。
+pub fn validate_and_inspect_glb_asset(raw: &str) -> Result<GlbInspectReport, String> {
+    let rel_path = normalize_repo_asset_path(raw)?;
+    let bytes = crate::engine::asset_source::global().read(&rel_path)?;
+    validate_and_inspect_glb_bytes(rel_path, &bytes)
+}
+
+/// 校验磁盘/资源包内的真实 GLB 资产是否存在且可解析出顶点与面片。
+pub fn validate_glb_asset(path: &str) -> Result<(), String> {
+    validate_and_inspect_glb_asset(path).map(|_| ())
 }
 
 /// 从工程文件加载并逐实体校验 GLB 资产。
@@ -589,7 +725,10 @@ pub fn load_project_validated(
 /// 为什么要有它：AI 侧现在只能拿到 `entities=N` 这种计数，看不到"谁在哪"。
 /// 结构化转储让外部程序能**定位具体实体**，而不是只能凭猜发命令。
 pub fn dump_lines(scene: &Scene) -> Vec<String> {
-    let mut out = Vec::with_capacity(scene.len() + 1);
+    let mut out = Vec::with_capacity(scene.len() + 2);
+    if let Some(name) = scene.project_name() {
+        out.push(format!("#global project=v{PROJECT_VERSION} name={name}"));
+    }
     if let Some((azim, elev)) = scene.sun() {
         out.push(format!("#global sun={azim},{elev}"));
     }
@@ -1121,5 +1260,60 @@ mod tests {
         assert_eq!(rep.loaded, 4);
         assert_eq!(rep.rejected_assets, 0, "错误：{:?}", rep.errors);
         assert_eq!(s.sun(), Some((55.0, 22.0)));
+    }
+
+    #[test]
+    fn asset_import_validation_rejects_zero_faces_oversized_verts_and_outside_paths() {
+        let cwd = std::env::current_dir().unwrap();
+        assert!(
+            normalize_repo_asset_path_with_root("../escape.glb", &cwd).is_err(),
+            "越出仓库的相对路径必须拒绝"
+        );
+        let rel = normalize_repo_asset_path_with_root(
+            &cwd.join("assets/props/barrel_metal.glb").to_string_lossy(),
+            &cwd,
+        )
+        .unwrap();
+        assert_eq!(rel, "assets/props/barrel_metal.glb");
+
+        // 0 面片（< 3 索引）必须被拒绝
+        let bytes = std::fs::read("assets/props/barrel_metal.glb").unwrap();
+        let report = validate_and_inspect_glb_bytes("assets/props/barrel_metal.glb".into(), &bytes)
+            .expect("barrel_metal.glb 必须校验通过");
+        assert_eq!(report.vertices, 654);
+        assert_eq!(report.faces * 3, report.indices);
+
+        // 构造一个 0 索引 GLB 与一个非 GLB 字节流，确保都会明确返回 Err
+        assert!(validate_and_inspect_glb_bytes("bad.glb".into(), b"not-a-glb").is_err());
+        let json = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":0,"byteLength":0}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},{"bufferView":1,"componentType":5123,"count":0,"type":"SCALAR"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}]}"#;
+        let mut j = json.as_bytes().to_vec();
+        while j.len() % 4 != 0 {
+            j.push(b' ');
+        }
+        let bin = vec![0u8; 36];
+        let total = 12 + 8 + j.len() + 8 + bin.len();
+        let mut glb_zero_faces = Vec::new();
+        glb_zero_faces.extend_from_slice(b"glTF");
+        glb_zero_faces.extend_from_slice(&2u32.to_le_bytes());
+        glb_zero_faces.extend_from_slice(&(total as u32).to_le_bytes());
+        glb_zero_faces.extend_from_slice(&(j.len() as u32).to_le_bytes());
+        glb_zero_faces.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        glb_zero_faces.extend_from_slice(&j);
+        glb_zero_faces.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb_zero_faces.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        glb_zero_faces.extend_from_slice(&bin);
+        assert!(
+            validate_and_inspect_glb_bytes("zero_faces.glb".into(), &glb_zero_faces).is_err(),
+            "无三角面片的 GLB 必须被拒绝"
+        );
+        let too_many = crate::engine::assets::ImportedMesh {
+            verts: vec![[0.0; 11]; MAX_IMPORT_VERTS + 1],
+            indices: vec![0, 1, 2],
+            base_color: [1.0, 1.0, 1.0],
+        };
+        assert!(
+            validate_imported_mesh("oversized.glb", &too_many).is_err(),
+            "超过顶点上限的网格必须被拒绝"
+        );
     }
 }

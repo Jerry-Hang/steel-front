@@ -260,7 +260,7 @@ impl Renderer {
         self.shadow_framebuffer = self.create_shadow_framebuffer(self.shadow_image_view)?;
         self.shadow_dyn_framebuffer = self.create_shadow_framebuffer(self.shadow_dyn_image_view)?;
 
-        // ---- 5. shadow descriptor layout（binding 0 = UBO，binding 2 = 实例 storage）----
+        // ---- 5. shadow descriptor layout（binding 0 = UBO，binding 2 = 实例 storage，binding 14 = 士兵骨骼矩阵）----
         let ubo_binding = vk::DescriptorSetLayoutBinding::default()
             .binding(0)
             .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
@@ -271,7 +271,12 @@ impl Renderer {
             .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::VERTEX);
-        let shadow_bindings = [ubo_binding, storage_binding];
+        let joint_binding = vk::DescriptorSetLayoutBinding::default()
+            .binding(SOLDIER_JOINT_BINDING)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::VERTEX);
+        let shadow_bindings = [ubo_binding, storage_binding, joint_binding];
         let layout_info = vk::DescriptorSetLayoutCreateInfo::default()
             .bindings(&shadow_bindings);
         self.shadow_descriptor_set_layout = unsafe {
@@ -330,7 +335,18 @@ impl Renderer {
                 .dst_array_element(0)
                 .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                 .buffer_info(&instance_infos);
-            let writes = [ubo_write, instance_write];
+            let joint_info = vk::DescriptorBufferInfo::default()
+                .buffer(self.soldier_joint_buffers[i])
+                .offset(0)
+                .range(SOLDIER_JOINT_BUF_BYTES);
+            let joint_infos = [joint_info];
+            let joint_write = vk::WriteDescriptorSet::default()
+                .dst_set(self.shadow_descriptor_sets[i])
+                .dst_binding(SOLDIER_JOINT_BINDING)
+                .dst_array_element(0)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .buffer_info(&joint_infos);
+            let writes = [ubo_write, instance_write, joint_write];
             unsafe {
                 self.device.update_descriptor_sets(&writes, &[]);
             }
@@ -456,10 +472,69 @@ impl Renderer {
                 .remove(0)
         };
 
+        // 士兵骨骼阴影管线：在 position(binding 0) 上追加 SoldierSkinAttr(binding 1)，
+        // 共享同一 shadow_pipeline_layout / shadow_render_pass / fs_module。
+        let skin_shadow_vs_module = match self.create_shader_module(crate::shaders::SKIN_SHADOW_VS_SPIRV) {
+            Ok(m) => m,
+            Err(e) => {
+                unsafe {
+                    self.device.destroy_shader_module(vs_module, None);
+                    self.device.destroy_shader_module(fs_module, None);
+                }
+                return Err(e);
+            }
+        };
+        let skin_shadow_vs_stage = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(skin_shadow_vs_module)
+            .name(c"shadow_main");
+        let skin_shader_stages = [skin_shadow_vs_stage, fs_stage];
+        let skin_binding = vk::VertexInputBindingDescription::default()
+            .binding(1)
+            .stride(std::mem::size_of::<SoldierSkinAttr>() as u32)
+            .input_rate(vk::VertexInputRate::VERTEX);
+        let skin_bindings = [vertex_binding, skin_binding];
+        let skin_attributes = [
+            vertex_attributes[0],
+            vk::VertexInputAttributeDescription::default()
+                .binding(1)
+                .location(4)
+                .format(vk::Format::R16G16B16A16_UINT)
+                .offset(std::mem::offset_of!(SoldierSkinAttr, joints) as u32),
+            vk::VertexInputAttributeDescription::default()
+                .binding(1)
+                .location(5)
+                .format(vk::Format::R32G32B32A32_SFLOAT)
+                .offset(std::mem::offset_of!(SoldierSkinAttr, weights) as u32),
+        ];
+        let skin_vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
+            .vertex_binding_descriptions(&skin_bindings)
+            .vertex_attribute_descriptions(&skin_attributes);
+        let skin_pipeline_info = vk::GraphicsPipelineCreateInfo::default()
+            .stages(&skin_shader_stages)
+            .vertex_input_state(&skin_vertex_input)
+            .input_assembly_state(&input_assembly)
+            .viewport_state(&viewport_state)
+            .rasterization_state(&rasterizer)
+            .multisample_state(&multisampling)
+            .depth_stencil_state(&depth_stencil)
+            .color_blend_state(&color_blend_state)
+            .layout(self.shadow_pipeline_layout)
+            .render_pass(self.shadow_render_pass)
+            .subpass(0);
+        let skin_pipe_res = unsafe {
+            self.device
+                .create_graphics_pipelines(vk::PipelineCache::null(), &[skin_pipeline_info], None)
+        };
+
         unsafe {
+            self.device.destroy_shader_module(skin_shadow_vs_module, None);
             self.device.destroy_shader_module(vs_module, None);
             self.device.destroy_shader_module(fs_module, None);
         }
+        self.shadow_skin_pipeline = skin_pipe_res
+            .map_err(|(_, e)| format!("创建士兵骨骼阴影管线失败: {}", e))?
+            .remove(0);
         log::info!("阴影 depth-only 管线创建完成");
         Ok(())
     }
@@ -727,14 +802,56 @@ impl Renderer {
         // 实例矩阵不用重算：`upload_soldiers` 已经把 N 个根变换写进
         // `SOLDIER_INSTANCE_BASE` 起的槽位，阴影 pass 只要用同一段槽位再画一遍即可。
         // `soldier_drawn` 为 0（网格没上传）时 `draw_shadow_range` 自己会早退。
-        self.draw_shadow_range(
-            command_buffer,
-            self.soldier_vertex_buffer,
-            self.soldier_index_buffer,
-            self.soldier_index_count,
-            soldier_drawn,
-            SOLDIER_INSTANCE_BASE,
-        )?;
+        if soldier_drawn > 0
+            && self.soldier_index_count > 0
+            && self.soldier_vertex_buffer != vk::Buffer::null()
+        {
+            let use_skin = self.gpu_skin_enabled
+                && self.soldier_has_skin
+                && self.shadow_skin_pipeline != vk::Pipeline::null()
+                && self.soldier_skin_buffer != vk::Buffer::null();
+            if use_skin {
+                unsafe {
+                    self.device.cmd_bind_pipeline(
+                        command_buffer,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.shadow_skin_pipeline,
+                    );
+                    let svb = [self.soldier_vertex_buffer, self.soldier_skin_buffer];
+                    let soff = [0u64, 0u64];
+                    self.device
+                        .cmd_bind_vertex_buffers(command_buffer, 0, &svb, &soff);
+                    self.device.cmd_bind_index_buffer(
+                        command_buffer,
+                        self.soldier_index_buffer,
+                        0,
+                        vk::IndexType::UINT32,
+                    );
+                    self.device.cmd_draw_indexed(
+                        command_buffer,
+                        self.soldier_index_count,
+                        soldier_drawn,
+                        0,
+                        0,
+                        SOLDIER_INSTANCE_BASE,
+                    );
+                    self.device.cmd_bind_pipeline(
+                        command_buffer,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.shadow_pipeline,
+                    );
+                }
+            } else {
+                self.draw_shadow_range(
+                    command_buffer,
+                    self.soldier_vertex_buffer,
+                    self.soldier_index_buffer,
+                    self.soldier_index_count,
+                    soldier_drawn,
+                    SOLDIER_INSTANCE_BASE,
+                )?;
+            }
+        }
         // 🌳 道具（2026-09-14 补）—— 此前**道具完全不投影**（未结案 #14 定案）。
         //
         // 树、楼、沙袋这些本来是场景里体积最大的一批几何，没有影子会让"东西贴在地上"

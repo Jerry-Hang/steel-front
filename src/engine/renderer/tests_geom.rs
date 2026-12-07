@@ -3387,10 +3387,10 @@ fn soldier_skin_wgsl_matches_cpu_posed_positions_within_1e5() {
 }
 
 /// 🔴 GPU 骨骼变换第 3 步隔离守卫：
-/// 1) 仅 `SKIN_VERTEX_SHADER_WGSL` 读 `@binding(14)`，`VERTEX_SHADER_WGSL` / `MESH_SHADER_WGSL` 保持原样未改；
-/// 2) `descriptors.rs` 池 `STORAGE_BUFFER` 计数必须与主集 binding 2+14 + 阴影集 binding 1（`max_frames * 3`）一致。
+/// 1) 仅 `SKIN_VERTEX_SHADER_WGSL` 与 `SKIN_SHADOW_VERTEX_SHADER_WGSL` 读 `@binding(14)`，`VERTEX_SHADER_WGSL` / `SHADOW_VERTEX_SHADER_WGSL` / `MESH_SHADER_WGSL` 保持原样未改；
+/// 2) `descriptors.rs` 池 `STORAGE_BUFFER` 计数必须与主集 binding 2+14 + 阴影集 binding 2+14（`max_frames * 4`）一致。
 ///
-/// 反向验证：把 `descriptors.rs` 里 `let storage_desc_count = (max_frames * 3) as u32;` 改回 `max_frames * 2` ⇒ 池计数断言红。
+/// 反向验证：把 `descriptors.rs` 里 `let storage_desc_count = (max_frames * 4) as u32;` 改回 `max_frames * 3` ⇒ 池计数断言红。
 #[test]
 fn soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders() {
     let build = std::fs::read_to_string("build.rs").expect("读 build.rs 失败");
@@ -3403,6 +3403,7 @@ fn soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders() {
     let skin_wgsl = body(&build, "const SKIN_VERTEX_SHADER_WGSL: &str = r#\"");
     let std_wgsl = body(&build, "const VERTEX_SHADER_WGSL: &str = r#\"");
     let mesh_wgsl = body(&build, "const MESH_SHADER_WGSL: &str = r#\"");
+    let shadow_std_wgsl = body(&build, "const SHADOW_VERTEX_SHADER_WGSL: &str = r#\"");
 
     assert!(
         skin_wgsl.contains("@binding(14)")
@@ -3420,12 +3421,16 @@ fn soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders() {
         !mesh_wgsl.contains("joint_mats") && !mesh_wgsl.contains("@binding(14)"),
         "MESH_SHADER_WGSL 不许被骨骼读取污染"
     );
+    assert!(
+        !shadow_std_wgsl.contains("joint_mats") && !shadow_std_wgsl.contains("@binding(14)"),
+        "SHADOW_VERTEX_SHADER_WGSL 不许被骨骼读取污染"
+    );
 
     let desc = include_str!("descriptors.rs");
     assert!(
         desc.contains(".binding(SOLDIER_JOINT_BINDING)")
-            && desc.contains("let storage_desc_count = (max_frames * 3) as u32;"),
-        "descriptors.rs 必须同步声明 binding 14 与 max_frames * 3 个 STORAGE_BUFFER"
+            && desc.contains("let storage_desc_count = (max_frames * 4) as u32;"),
+        "descriptors.rs 必须同步声明 binding 14 与 max_frames * 4 个 STORAGE_BUFFER"
     );
 }
 
@@ -3487,4 +3492,151 @@ fn soldier_joint_buffer_matches_cpu_anim_at_t0_and_t05() {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0, f32::max);
     assert!(diff_0_05 > 0.1, "t=0 与 t=0.5 关节矩阵应明显不同，实际 {diff_0_05}");
+}
+
+/// 🔴 第 8 批任务 1（顶点精度 + 投影联动）：`SKIN_SHADOW_VERTEX_SHADER_WGSL` 与主 pass
+/// `SKIN_VERTEX_SHADER_WGSL` 使用完全相同的绑定槽、顶点属性输入与混合矩阵公式，在姿势 `t=0.0`、
+/// `t=0.5`、`t=1.042` 下两通道世界位置差 `< 1e-5`，且投影 UV 随骨骼摆动明显位移。
+#[test]
+fn shadow_skin_vertex_shader_matches_main_skin_positions_across_poses() {
+    let build = std::fs::read_to_string("build.rs").expect("读 build.rs 失败");
+    fn body<'a>(src: &'a str, marker: &str) -> &'a str {
+        let s = src.find(marker).expect("找不到着色器常量");
+        let r = &src[s + marker.len()..];
+        let e = r.find("\"#;").expect("着色器常量未闭合");
+        &r[..e]
+    }
+    let main_wgsl = body(&build, "const SKIN_VERTEX_SHADER_WGSL: &str = r#\"");
+    let shadow_wgsl = body(&build, "const SKIN_SHADOW_VERTEX_SHADER_WGSL: &str = r#\"");
+
+    fn collect_spirv_bindings(words: &[u32]) -> (Vec<u32>, Vec<u32>) {
+        assert!(
+            words.len() >= 5 && words[0] == 0x0723_0203,
+            "SPIR-V 魔数非法"
+        );
+        let mut bindings = Vec::new();
+        let mut locations = Vec::new();
+        let mut i = 5usize;
+        while i < words.len() {
+            let wc = (words[i] >> 16) as usize;
+            let op = words[i] & 0xFFFF;
+            assert!(wc >= 1 && i + wc <= words.len(), "SPIR-V 指令越界");
+            if op == 71 && wc >= 4 {
+                // OpDecorate: [hdr, target_id, decoration, value...]
+                match words[i + 2] {
+                    33 => bindings.push(words[i + 3]),  // Decoration::Binding
+                    30 => locations.push(words[i + 3]), // Decoration::Location
+                    _ => {}
+                }
+            }
+            i += wc;
+        }
+        bindings.sort_unstable();
+        bindings.dedup();
+        locations.sort_unstable();
+        locations.dedup();
+        (bindings, locations)
+    }
+
+    let (main_binds, _) = collect_spirv_bindings(crate::shaders::SKIN_VS_SPIRV);
+    let (shadow_binds, shadow_locs) = collect_spirv_bindings(crate::shaders::SKIN_SHADOW_VS_SPIRV);
+    for b in [0, 2, SOLDIER_JOINT_BINDING] {
+        assert!(main_binds.contains(&b), "主骨骼 SPIR-V 缺绑定 {b}: {main_binds:?}");
+        assert!(shadow_binds.contains(&b), "阴影骨骼 SPIR-V 缺绑定 {b}: {shadow_binds:?}");
+    }
+    assert_eq!(
+        shadow_locs,
+        vec![0, 4, 5],
+        "阴影骨骼 SPIR-V 顶点属性 location 必须匹配 Vertex + SoldierSkinAttr"
+    );
+    assert!(
+        main_wgsl.contains("SOLDIER_SKIN_BASE: u32 = 83011u")
+            && shadow_wgsl.contains("SOLDIER_SKIN_BASE: u32 = 83011u")
+            && shadow_wgsl.contains("MAX_SOLDIER_JOINTS: u32 = 64u")
+            && shadow_wgsl.contains("shadow_vp.view_proj * inst.model * vec4<f32>(skinned_pos, 1.0)"),
+        "阴影骨骼 WGSL 公式或常量不同步"
+    );
+
+    let bytes = std::fs::read("tools/fixtures/skinned_bar.glb").expect("读取 skinned_bar.glb 失败");
+    let asset = crate::app_assets::parse_soldier_glb_bytes(&bytes).expect("解析资产失败");
+    let sd = asset.skin_data.as_ref().expect("必须带骨骼");
+    let clip = sd.default_clip_name();
+    let attrs = sd.skin_attrs();
+    let light_vp = crate::engine::lighting::shadow_view_proj(
+        glam::Vec3::new(0.6, 0.7, 0.35).normalize(),
+        glam::Vec3::ZERO,
+        80.0,
+        1.0,
+        160.0,
+    );
+
+    let mut uv_v2 = Vec::new();
+    for t in [0.0f32, 0.5f32, 1.042f32] {
+        let mats = sd.pose_matrices_for(clip, t);
+        let cpu_verts = sd.posed_vertices_at_clip(&asset.verts, &asset.indices, clip, t);
+        let mut worst_err = 0.0f32;
+        for (i, attr) in attrs.iter().enumerate() {
+            let gpu_pos = crate::engine::skin::shader_reference_skin(
+                sd.base_positions[i],
+                attr.joints,
+                attr.weights,
+                &mats,
+            );
+            let cpu_pos = glam::Vec3::new(cpu_verts[i][0], cpu_verts[i][1], cpu_verts[i][2]);
+            worst_err = worst_err.max((gpu_pos - cpu_pos).length());
+            if i == 2 {
+                let p = light_vp * glam::Vec4::new(gpu_pos.x, gpu_pos.y, gpu_pos.z, 1.0);
+                uv_v2.push(glam::Vec2::new(p.x * 0.5 + 0.5, 1.0 - (p.y * 0.5 + 0.5)));
+            }
+        }
+        assert!(
+            worst_err < 1e-5,
+            "t={t} 主骨骼与阴影骨骼顶点位置误差={worst_err} >= 1e-5"
+        );
+    }
+    let uv_shift_ab = (uv_v2[1] - uv_v2[0]).length();
+    let uv_shift_bc = (uv_v2[2] - uv_v2[1]).length();
+    assert!(
+        uv_shift_ab > 1e-3 && uv_shift_bc > 1e-3,
+        "骨骼动作必须带动阴影图投影 UV 位移：A->B={uv_shift_ab}, B->C={uv_shift_bc}"
+    );
+}
+
+/// 🔴 第 8 批任务 1（阴影 pass 骨骼开关守卫）：`shadow.rs` 必须把 `@binding(14)` 接入阴影描述符集、
+/// 创建 `shadow_skin_pipeline` 并在 `record_shadow_pass` 里用它画骨骼士兵（画完立即切回 `shadow_pipeline`）。
+///
+/// 反向验证：在 `shadow.rs` 的 `record_shadow_pass` 中把 `let use_skin = self.gpu_skin_enabled` 改成
+/// `let use_skin = false && self.gpu_skin_enabled` ⇒ 阴影仍读未变形缓冲，本判据红。
+#[test]
+fn shadow_pass_binds_skinned_pipeline_and_joint_buffer_for_soldiers() {
+    let prod = include_str!("shadow.rs").split("#[cfg(test)]").next().unwrap_or("");
+    let code: String = prod
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            !(t.starts_with("//") || t.starts_with("*") || t.starts_with("/*"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        code.contains("binding(SOLDIER_JOINT_BINDING)")
+            && code.contains("self.soldier_joint_buffers[i]"),
+        "shadow_descriptor_set_layout 必须绑定士兵骨骼 SSBO"
+    );
+    let rec_start = code.find("fn record_shadow_pass").expect("缺少 record_shadow_pass");
+    let rec = &code[rec_start..];
+    let use_pos = rec
+        .find("let use_skin = self.gpu_skin_enabled")
+        .expect("record_shadow_pass 缺少 use_skin 门控（仍读未变形缓冲）");
+    let after_use = &rec[use_pos..];
+    let bind_skin_pos = after_use
+        .find("self.shadow_skin_pipeline")
+        .expect("use_skin 分支必须绑定 shadow_skin_pipeline");
+    let skin_vb_pos = after_use[bind_skin_pos..]
+        .find("self.soldier_skin_buffer")
+        .expect("绑定 shadow_skin_pipeline 后必须绑定 soldier_skin_buffer");
+    let restore_pos = after_use[bind_skin_pos + skin_vb_pos..]
+        .find("self.shadow_pipeline")
+        .expect("画完骨骼士兵必须切回 shadow_pipeline");
+    let _ = restore_pos;
 }

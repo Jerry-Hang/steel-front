@@ -220,7 +220,7 @@ impl Renderer {
         }
 
         // ---- 3. 创建 Descriptor Pool ----
-        let storage_desc_count = (max_frames * 3) as u32;
+        let storage_desc_count = (max_frames * 4) as u32;
         let pool_sizes = [
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::UNIFORM_BUFFER)
@@ -234,7 +234,7 @@ impl Renderer {
                 .descriptor_count((max_frames * 8) as u32),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
-                // 主集 binding 2（实例）+ binding 14（士兵骨骼）+ 阴影集 binding 1 = max_frames * 3
+                // 主集 binding 2（实例）+ binding 14（士兵骨骼）+ 阴影集 binding 2+14 = max_frames * 4
                 .descriptor_count(storage_desc_count),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::SAMPLER)

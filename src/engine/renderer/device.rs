@@ -712,6 +712,7 @@ impl Renderer {
             shadow_dyn_framebuffer: vk::Framebuffer::null(),
             shadow_pipeline_layout: vk::PipelineLayout::null(),
             shadow_pipeline: vk::Pipeline::null(),
+            shadow_skin_pipeline: vk::Pipeline::null(),
             shadow_ubo_buffers: Vec::new(),
             shadow_ubo_memory: Vec::new(),
             shadow_ubo_mapped: Vec::new(),

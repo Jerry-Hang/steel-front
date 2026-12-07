@@ -70,6 +70,8 @@ pub enum SceneError {
 pub const DEFAULT_TINT: [f32; 3] = [0.35, 0.85, 1.0];
 /// 资产实例化默认材质颜色（白，保留 GLB 原材质/顶点色，避免被蓝青染色）。
 pub const DEFAULT_PROP_TINT: [f32; 3] = [1.0, 1.0, 1.0];
+/// 空工程默认太阳角 `(azim_deg, elev_deg)`。
+pub const DEFAULT_PROJECT_SUN: (f32, f32) = (220.0, 45.0);
 
 /// 实体的骨骼动画播放状态（仅在有值时参与存盘、转储与运行期时间步进）。
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +113,8 @@ pub struct Scene {
     alive: usize,
     /// 全局太阳角 `(azim_deg, elev_deg)`；`None` = 使用关卡默认值或环境变量。
     sun: Option<(f32, f32)>,
+    /// 工程名称（`project.new [name]` 写入，存盘随工程头持久化）。
+    project_name: Option<String>,
 }
 
 impl Default for Scene {
@@ -125,6 +129,7 @@ impl Scene {
             slots: Vec::new(),
             alive: 0,
             sun: None,
+            project_name: None,
         }
     }
 
@@ -141,6 +146,16 @@ impl Scene {
     /// 设置全局太阳角 `(方位角, 高度角)`（度）；传 `None` 恢复默认。
     pub fn set_sun(&mut self, sun: Option<(f32, f32)>) {
         self.sun = sun;
+    }
+
+    /// 工程名称（无名或未新建空工程时为 `None`）。
+    pub fn project_name(&self) -> Option<&str> {
+        self.project_name.as_deref()
+    }
+
+    /// 设置工程名称。
+    pub fn set_project_name(&mut self, name: Option<String>) {
+        self.project_name = name;
     }
 
     /// 清空所有实体（读回场景文件前用）。
@@ -160,6 +175,7 @@ impl Scene {
         }
         self.alive = 0;
         self.sun = None;
+        self.project_name = None;
     }
 
     /// 该实体是否只读（镜像实体）。

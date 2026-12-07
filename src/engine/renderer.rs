@@ -877,6 +877,8 @@ pub struct Renderer {
     /// SHADER_READ_ONLY_OPTIMAL —— 拆分后它可能隔着几十帧才重画，中间一直被主 pass 采样）。
     shadow_pipeline_layout: vk::PipelineLayout,
     shadow_pipeline: vk::Pipeline,
+    /// 士兵骨骼阴影 depth-only 管线（绑定 `SKIN_SHADOW_VS_SPIRV` + Binding 1 `SoldierSkinAttr` + `@binding(14)` 关节矩阵）。
+    shadow_skin_pipeline: vk::Pipeline,
     /// 阴影 UBO（每帧 slot 一份 64B mat4，避免 in-flight 竞态）
     shadow_ubo_buffers: Vec<vk::Buffer>,
     shadow_ubo_memory: Vec<vk::DeviceMemory>,

@@ -308,6 +308,29 @@ impl PropSet {
         self.meshes.is_empty()
     }
 
+    /// 动态补充通过 `asset.import` 引入的仓库内非骨骼 GLB（仅按精确路径名注册一次）。
+    pub(crate) fn ensure_imported_mesh(&mut self, path: &str) -> bool {
+        if self.index_of(path).is_some() {
+            return true;
+        }
+        let stem = Self::asset_stem(path);
+        if self.index_of(stem).is_some() {
+            return true;
+        }
+        let Ok(bytes) = crate::engine::asset_source::global().read(path) else {
+            return false;
+        };
+        let Ok(mut m) = crate::engine::assets::parse_glb(&bytes) else {
+            return false;
+        };
+        if m.verts.is_empty() || m.indices.is_empty() {
+            return false;
+        }
+        ensure_smooth_normals(&mut m.verts, &m.indices);
+        self.meshes.push(PropMesh::from_imported(path, &m));
+        true
+    }
+
     pub fn get(&self, i: usize) -> Option<&PropMesh> {
         self.meshes.get(i)
     }

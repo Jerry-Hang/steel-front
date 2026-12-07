@@ -7763,3 +7763,51 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
   - **改后（`AFTER`，5 轮中位 `11.30 fps`，区间 `[11.25, 11.40]`，噪声底 `1.33%`）**：`11.40 / 11.30 / 11.25 / 11.30 / 11.30`（`perf_20261206_234250..234403.log`）
   - **差值**：`-0.10 fps (-0.88%)`，完全落在改前 `[11.20, 11.40]` 噪声底（`1.75%`）内，对默认玩法路径零性能回归。
 - **门禁与资产完整性**：7 个 `assets/*.spv` 全部 `sha256sum` 与基线逐字节一致；`AGENTS.md` 更新为 `48` 条生产命令（`grep -c add_command = 51`）与 `claim_coverage 207 / 209`；**本机验证层不可用 ⇒ VUID 项不适用**。
+
+---
+
+### 2026-12-07 · 第 8 批（引擎线）收尾：阴影 pass GPU 蒙皮闭环 / 外部资产导入 / 空工程新建
+
+⚠ 环境限制说明：本机（Arch Linux）未安装 `vulkan-validation-layers` 包且无 root 权限，**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。
+
+#### 1. 阴影 pass GPU 蒙皮闭环（方案 a：专用 `shadow_skin_pipeline`）
+- **方案选型与理由**：采用 **方案 (a)** 新建 `shadow_skin_pipeline` 与构建期 `SKIN_SHADOW_VERTEX_SHADER_WGSL`（[build.rs](file:///home/jerry/Work/steel-front/build.rs)），直接复用主 pass 已上传的 `@binding(14)` `soldier_joint_buffers[i]` 与 `SoldierSkinAttr` 顶点绑定 1；相比方案 (b) 无需每帧 CPU 蒙皮回写与带围栏同步的动态顶点缓冲上传，也不修改任何仓库内 `assets/*.spv`。`RV3D_NO_GPU_SKIN=1` 回退继续走既有 `shadow_pipeline`，与 GPU 路径保持同构投影。
+- **改动**：
+  - [build.rs](file:///home/jerry/Work/steel-front/build.rs)：新增 `SKIN_SHADOW_VERTEX_SHADER_WGSL`（读取骨骼索引/权重与 `@binding(14)` `soldier_joints`，对权重和 `> 1e-4` 顶点按主 pass 同款 LBS 计算蒙皮位置与世界变换并投影到光空间；同步声明 `binding 2` 与 `binding 14` 与 `shadow_descriptor_set_layout` 一致）及生成 `SKIN_SHADOW_VS_SPIRV`。
+  - [renderer.rs](file:///home/jerry/Work/steel-front/src/engine/renderer.rs) / [device.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/device.rs) / [drop.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/drop.rs) / [descriptors.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/descriptors.rs) / [shadow.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/shadow.rs)：新增并销毁 `shadow_skin_pipeline`；描述符池 `STORAGE_BUFFER` 配额从 `max_frames * 3` 扩至 `max_frames * 4`（覆盖主 pass + 阴影 pass 的 `binding 2 + binding 14`）；将 `SOLDIER_JOINT_BINDING`（`14`）绑定入 `shadow_descriptor_set_layout` / `shadow_descriptor_sets`；`shadow_skin_pipeline` 启用双顶点输入（`Vertex` + `SoldierSkinAttr`）并在 `record_shadow_pass` 绘制蒙皮士兵时切换绑定，绘毕切回 `shadow_pipeline`；`RV3D_NO_GPU_SKIN=1` 自动走 `shadow_pipeline`。
+- **验证**：
+  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs) `shadow_skin_vertex_shader_matches_main_skin_positions_across_poses`（零依赖 SPIR-V `OpDecorate` 字节码扫描核验 `SKIN_SHADOW_VS_SPIRV` 的 `binding 2/14` 与 `location 0/4/5` 接口，并在 `t=0.0`/`t=0.5`/`t=1.042` 核对光空间裁剪位置与 CPU 蒙皮 + `shadow_view_proj` 误差 `< 1e-5`）及 `shadow_pass_binds_skinned_pipeline_and_joint_buffer_for_soldiers`（源码结构与缓冲同源校验），同步更新 `soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders` 配额断言（`* 4`）。
+  - 两条能红判据（`shadow_pass_binds_skinned_pipeline_and_joint_buffer_for_soldiers` 退回只用 `shadow_pipeline`、`soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders` 池配额改小）均已记账并用 `inject_check.py --only` 实测 **RED**。
+  - 无头 iGPU 阴影视觉取证（`1280x720`, `tools/fixtures/skinned_bar.glb` @(18,0,24), `RV3D_EDIT=1 RV3D_NO_HUD=1 RV3D_NO_SHADOW_ADAPT=1 RV3D_SHADOW_EVERY=1`, `RV3D_SHADOW_EXTENT=60`, `RV3D_SUN_AZIM=225`, `RV3D_SUN_ELEV=15`, `RV3D_CAM=fly:18.0,2.8,20.0:185,28`）：
+    - `t=1.042` GPU vs `RV3D_NO_GPU_SKIN=1` CPU 全屏对照：**`0 / 921,600 px (0.0000%)`**、`MAD = 0.0000`（`5fa6697` 遗留的地面阴影 `32 px` 差异彻底消零）；
+    - `t=0.0` vs `t=1.042`：总变化 `12,171 / 921,600 px (1.3206%)`；纯地面投影 `0 → 1,424 px`（`bbox=(488..773, 263..424)`），本体变化 `10,747 px`（`bbox=(652..783, 261..425)`），区域外 **`0 / 909,411 px (0.0000%)`**；
+    - 姿态 A（`t=0.5`）vs 姿态 B（`t=1.042`）：总变化 `12,303 / 921,600 px (1.3350%)`；投影 A=`935 px`（`bbox=(442..753, 221..424)`）→ B=`1,424 px`（`bbox=(488..773, 263..424)`），**纯投影区变化 `908 px`（`bbox=(442..773, 221..423)`）**、本体变化 `11,395 px`（`bbox=(652..783, 217..425)`），区域外 **`0 / 906,681 px (0.0000%)`**。
+
+#### 2. 外部 3D 资产导入（`asset.import`）
+- **改动**：
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `MAX_IMPORT_VERTS`（524,288）、`MAX_IMPORT_INDICES`、`GlbInspectReport`、`normalize_repo_asset_path_with_root` / `normalize_repo_asset_path`、`validate_imported_mesh`、`validate_and_inspect_glb_bytes` / `validate_and_inspect_glb_asset`（统一校验文件存在、GLB 头/JSON、顶点上限、非零三角面 `faces > 0` 与仓库内相对路径化），并重用同一校验更新 `validate_glb_asset`。
+  - [props.rs](file:///home/jerry/Work/steel-front/src/engine/props.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：在统一命令表注册 `asset.import <path> [x y z] [yaw]`（进 `UndoStack`），返回并日志记录顶点数 / 索引数 / 面数 / AABB（与 `tools/glb_probe.py` 一致）；新增 `PropSet::ensure_imported_mesh` 与前置按实体注册，使自定义工程下不在 `assets/props/` 目录中的静态 GLB 也能实时进渲染分桶（不改 `assets/props/` 道具套件签名）。
+- **验证**：
+  - `asset_import_validation_rejects_zero_faces_oversized_verts_and_outside_paths`（0 面/超限顶点数/绝对越界路径全部返回 `Err`）、`asset_import_rejects_invalid_inputs_without_mutating_scene`（拒接错误输入且 `dump_lines` 哈希不变）、`asset_import_relativizes_path_matches_glb_probe_and_roundtrips_exact`（绝对路径归一成 `assets/props/barrel_metal.glb`、统计 `verts=654/indices=2205/faces=735` 与 `bounds=[-0.3,0,-0.302]..[0.3,0.881,0.302]` 同构 `tools/glb_probe.py`，经 `to_toml` → `from_toml` 逐项恢复且单步可撤销）。
+  - 两条能红判据（`asset_import` 跳过校验直接落库、`normalize_repo_asset_path` 跳过相对化原样返回）均已记账并用 `inject_check.py --only` 实测 **RED**。
+  - 无头 iGPU 视觉取证（`1280x720`, `RV3D_EDIT=1 RV3D_NO_HUD=1`, `fly:0,1.6,-3.5:180,15`）：空工程导入 `assets/props/barrel_metal.glb @(0,0,0) yaw=0.4` 前后差异 **`18,548 / 921,600 px (2.0126%)`**（`bbox=(566..712, 315..463)`），包围盒外 **`0 / 899,697 px (0.0000%)`**。
+
+#### 3. 新建空工程（`project.new`）
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `DEFAULT_PROJECT_SUN = (220.0, 45.0)` 与 `Scene::project_name` 字段；TOML 与 `dump_lines` 读写工程名（`name = "..."` / `#global project=v1 name=...`）；在统一命令表注册 `project.new [name]`（进 `UndoStack`），清空场景至 `0` 实体、写入 `project_name` 与 `DEFAULT_PROJECT_SUN`、清除选区并置 `ctx.project_loaded = true` 使 `custom_project_active = true` 关闭程序化城市/NPC/标牌/区块/枪模，并修正 `scene.dump` 动态输出 `entities={}`（此前误用硬编码空字符串）。
+  - 地面参考网格线说明：本次未额外侵入静态地面缓冲或新增网格线绘制 pass，`project.new` 直接清出干净的空工作室地面 + 远景地形与天空背景以保持默认渲染路径零改动。
+- **验证**：
+  - `project_new_clears_to_header_only_roundtrips_and_disables_procedural_city`：验证清理后实体为 `0`、保存/加载仅保留工程头字段、`custom_project_active` 切换为真且可单步撤销；能红判据（`project.new` 未置 `project_loaded = true` 仍画程序化城市）已记账并实测 **RED**。
+  - 无头 iGPU 视觉取证（`1280x720`, `RV3D_NO_HUD=1`, `fly:-97,1.7,62:0,0`）：程序化城市 vs `project.new studio_empty` 差异 **`854,389 / 921,600 px (92.7071%)`**、`MAD = 36.18`（空工程均值 RGB `[120.6, 124.6, 134.0]`）。
+  - `RV3D_EDIT_PROOF=1` 帧级自证（骨骼工程 `anim_speed=1.0` vs Play 态正对照）：Edit 态第 60/120 帧哈希冻结 **`14331c88f14bf1aa`**，Play 态递进 **`c12b2944bc713b1d` → `ff69a1df0966252d`**。
+
+#### 4. 基线像素零差异、5 轮性能与全套门禁
+- **基线零退化对照**（最终代码修改后实跑，对照 `5fa6697` 基线）：
+  - 默认城市 `900x560`：`0 / 504,000 (0.0000%)`，`MAD = 0.0000`，`max_abs = 0`；
+  - 默认静态士兵 GPU vs 基线 `900x560`：`0 / 504,000 (0.0000%)`，`MAD = 0.0000`，`max_abs = 0`；
+  - 默认静态士兵 GPU vs `RV3D_NO_GPU_SKIN=1` CPU `900x560`：`0 / 504,000 (0.0000%)`，`MAD = 0.0000`，`max_abs = 0`。
+- **5 轮 iGPU 无头吞吐对照**（`scripts/perf_run.sh -Secs 12 -Extra "RV3D_GPU=igpu,RV3D_HEADLESS=1"`，`t >= 3.0s` 稳态）：
+  - **改前（`BEFORE`，5 轮中位 `11.30 fps`，区间 `[11.10, 11.30]`，噪声底 `1.77%`，每轮 `n=8`）**：`11.10 / 11.20 / 11.30 / 11.30 / 11.30`（`perf_20261207_002152..002305.log`）；
+  - **改后（`AFTER`，5 轮中位 `11.60 fps`，区间 `[11.50, 11.60]`，噪声底 `0.86%`，`n=9/9/9/8/9`）**：`11.60 / 11.60 / 11.60 / 11.50 / 11.60`（`perf_20261207_010151..010307.log`）；
+  - **差值**：`+0.30 fps (+2.65%)`，无性能回归。
+- **门禁与资产完整性**：7 个 `assets/*.spv` 全部未修改且 `sha256sum` 完整一致；`AGENTS.md` 更新为 `50` 条生产命令（`grep -c add_command = 53`）与 `claim_coverage 211 / 213`；全套复验 `cargo test --release` 实测 **1124 passed（lib 1123 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。

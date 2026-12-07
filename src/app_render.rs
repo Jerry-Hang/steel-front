@@ -176,7 +176,7 @@ impl GameApp {
             };
             let world = scene.world_transform(id).unwrap_or(local);
             let stem = engine::props::PropSet::asset_stem(&path);
-            match set.index_of(stem) {
+            match set.index_of(&path).or_else(|| set.index_of(stem)) {
                 Some(mesh) => {
                     let yaw = world.rotation.to_euler(glam::EulerRot::YXZ).0;
                     // 🔴 缩放必须搬进摆放：`PropPlacement.scale` 是**等比**的，
@@ -972,6 +972,39 @@ crate::engine::ray_tracer::PtParams {
         } else {
             None
         };
+        if self.game.custom_project_active {
+            let extra_meshes: Vec<String> = self
+                .game
+                .scene
+                .iter_alive()
+                .filter(|(id, _)| {
+                    self.game.scene.is_visible(*id)
+                        && !self.game.scene.is_readonly(*id)
+                        && self.game.scene.anim_of(*id).ok().flatten().is_none()
+                })
+                .filter_map(|(id, _)| self.game.scene.mesh_of(id))
+                .collect();
+            let mut unskinned = Vec::new();
+            for path in extra_meshes {
+                let already = self.prop_set.as_ref().is_some_and(|set| {
+                    set.index_of(&path).is_some()
+                        || set.index_of(engine::props::PropSet::asset_stem(&path)).is_some()
+                });
+                if !already && self.cached_skinned_asset(&path).is_none() {
+                    unskinned.push(path);
+                }
+            }
+            if !unskinned.is_empty() && self.prop_set.is_none() {
+                self.prop_set = Some(
+                    engine::props::PropSet::load_dir("assets/props").unwrap_or_default(),
+                );
+            }
+            if let Some(set) = self.prop_set.as_mut() {
+                for path in unskinned {
+                    set.ensure_imported_mesh(&path);
+                }
+            }
+        }
         if let Some(renderer) = &mut self.renderer {
             // 投影宽高比取实际窗口尺寸（16:10 等非 16:9 分辨率下不拉伸）
             let aspect = self
@@ -1203,6 +1236,7 @@ crate::engine::ray_tracer::PtParams {
             let editor_changed = editor_sig != self.editor_prop_sig;
             self.editor_prop_frames = self.editor_prop_frames.wrapping_add(1);
             let throttle_ok = self.editor_prop_frames % Self::EDITOR_PROP_REBUILD_EVERY == 0;
+            let custom_project = self.game.custom_project_active;
             if map_gen != self.prop_map_gen
                 || custom_project != self.prop_custom_project
                 || (editor_changed && throttle_ok)
@@ -1211,7 +1245,7 @@ crate::engine::ray_tracer::PtParams {
                 self.prop_custom_project = custom_project;
                 self.editor_prop_sig = editor_sig;
                 if let Some(set) = self.prop_set.as_ref() {
-                    if !set.is_empty() {
+                    if !set.is_empty() || custom_project {
                         if custom_project {
                             renderer.set_city_chunks(&engine::props::ChunkSet { meshes: Vec::new() });
                         } else if Self::city_chunks_enabled() {

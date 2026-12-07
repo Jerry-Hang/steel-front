@@ -186,7 +186,7 @@ bad_asset_in_project_reports_explicit_error_and_skips_only_broken_entity | src/e
 
 soldier_skin_wgsl_matches_cpu_posed_positions_within_1e5 | src/app_assets.rs |                 w * ib |                 w * glam::Mat4::IDENTITY
 
-soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders | src/engine/renderer/descriptors.rs |         let storage_desc_count = (max_frames * 3) as u32; |         let storage_desc_count = (max_frames * 2) as u32;
+soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders | src/engine/renderer/descriptors.rs |         let storage_desc_count = (max_frames * 4) as u32; |         let storage_desc_count = (max_frames * 3) as u32;
 
 parent_world_transform_propagates_translation_rotation_and_scale_to_props | src/app_render.rs |             let world = scene.world_transform(id).unwrap_or(local); |             let world = local;
 
@@ -195,3 +195,11 @@ set_parent_command_rejects_cycles_and_preserves_dump_hash | src/engine/scene.rs 
 multi_select_nudge_and_tint_many_appear_in_dump_and_undo_atomically | src/engine/scene_io.rs |     for &(old, new) in map.iter() { |     for &(old, new) in map.iter().take(1) {
 
 anim_playback_steps_in_play_and_freezes_in_edit_with_roundtrip | src/engine/scene.rs |                     anim.time += dt * anim.speed; |                     anim.time += 0.0;
+
+shadow_pass_binds_skinned_pipeline_and_joint_buffer_for_soldiers | src/engine/renderer/shadow.rs |             let use_skin = self.gpu_skin_enabled |             let use_skin = false && self.gpu_skin_enabled
+
+asset_import_rejects_invalid_inputs_without_mutating_scene | src/engine/plugin.rs |             let info = crate::engine::scene_io::validate_and_inspect_glb_asset(args[0])?; |             let info = crate::engine::scene_io::GlbInspectReport { rel_path: args[0].into(), vertices: 0, indices: 0, faces: 0, bounds_min: [0.0; 3], bounds_max: [0.0; 3] };
+
+asset_import_relativizes_path_matches_glb_probe_and_roundtrips_exact | src/engine/scene_io.rs |     normalize_repo_asset_path_with_root(raw, &root) |     Ok(raw.to_string())
+
+project_new_clears_to_header_only_roundtrips_and_disables_procedural_city | src/engine/plugin.rs |             ctx.set_single_selection(None); ctx.project_loaded = true; |             ctx.set_single_selection(None); ctx.project_loaded = false;
