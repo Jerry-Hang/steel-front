@@ -30,6 +30,22 @@ impl GameApp {
         }
     }
 
+    fn snapshot_npc_anim_inputs(
+        game: &crate::engine::game::Game,
+    ) -> (Vec<(usize, crate::engine::ai::NpcState)>, Vec<String>) {
+        let npc_states = game
+            .npcs
+            .iter()
+            .map(|n| (n.id, n.state_machine.state()))
+            .collect();
+        let soldier_clips =
+            Self::load_soldier_asset_with_base(game.scene.project_base_dir())
+                .and_then(|a| a.skin_data)
+                .map(|sd| sd.clips.into_iter().map(|c| c.name).collect())
+                .unwrap_or_default();
+        (npc_states, soldier_clips)
+    }
+
     /// 更新逻辑（每帧调用）
     /// 当前相机视角快照（取点命令要用）。抽成一个函数：三处 ctx 构造都必须同源，
     /// 少填一处就会出现"某个入口取点不准"。
@@ -137,6 +153,8 @@ impl GameApp {
             let wave_now = self.game.wave_info();
             let active_map = self.game.map_path().map(str::to_string);
             let selections = self.selections.clone();
+            let (npc_states, soldier_clips) = Self::snapshot_npc_anim_inputs(&self.game);
+            let anim_clock = self.anim_clock;
             let mut ctx = crate::engine::plugin::PluginCtx::new(&mut self.game.scene, &mut self.undo, time, dt);
             ctx.selection = self.selection;
             ctx.selections = selections;
@@ -148,6 +166,9 @@ impl GameApp {
             ctx.edit_mode = edit_mode;
             ctx.sim = self.sim;
             ctx.active_map = active_map;
+            ctx.npc_states = npc_states;
+            ctx.soldier_clips = soldier_clips;
+            ctx.anim_clock = anim_clock;
             ctx.live_stats_offset = if !self.game.custom_project_active {
                 Some(self.city_stats_offset)
             } else {
@@ -212,6 +233,8 @@ impl GameApp {
                 let wave_now = self.game.wave_info();
                 let active_map = self.game.map_path().map(str::to_string);
                 let selections = self.selections.clone();
+                let (npc_states, soldier_clips) = Self::snapshot_npc_anim_inputs(&self.game);
+                let anim_clock = self.anim_clock;
                 let mut ctx =
                     crate::engine::plugin::PluginCtx::new(&mut self.game.scene, &mut self.undo, time, dt);
                 ctx.selection = self.selection;
@@ -224,6 +247,9 @@ impl GameApp {
                 ctx.edit_mode = self.mode.is_edit();
                 ctx.sim = self.sim;
                 ctx.active_map = active_map;
+                ctx.npc_states = npc_states;
+                ctx.soldier_clips = soldier_clips;
+                ctx.anim_clock = anim_clock;
                 for one in cmd.split(';') {
                     let mut it = one.split_whitespace();
                     let name = it.next().unwrap_or("");

@@ -234,6 +234,30 @@ pub fn read_with_strict_project_base(
     read_with_project_base(base_dir, rel_path)
 }
 
+/// 判断资产是否存在：优先检查自包含工程目录，再回退全局 [`AssetSource`]。
+pub fn exists_with_project_base(
+    base_dir: Option<&std::path::Path>,
+    rel_path: &str,
+) -> bool {
+    if let Some(dir) = base_dir.filter(|d| !d.as_os_str().is_empty()) {
+        if dir.join(rel_path).is_file() {
+            return true;
+        }
+    }
+    global().exists(rel_path)
+}
+
+/// 若工程目录自带 `rel_dir` 子目录则返回其路径字符串，否则返回原始 `rel_dir`。
+pub fn project_dir_or_default(base_dir: Option<&std::path::Path>, rel_dir: &str) -> String {
+    if let Some(dir) = base_dir.filter(|d| !d.as_os_str().is_empty()) {
+        let cand = dir.join(rel_dir);
+        if cand.is_dir() {
+            return cand.to_string_lossy().into_owned();
+        }
+    }
+    rel_dir.to_string()
+}
+
 /// Android 资产来源：包在 `AAssetManager` 上（APK 内的 `assets/`）。
 ///
 /// 路径约定：引擎传的是相对路径 `assets/foo`，而 `AAssetManager` 的路径相对

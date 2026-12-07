@@ -7,19 +7,49 @@ use super::*;
 ///
 /// 引擎的 marker（墙/沙袋/护栏）走**皮肤贴图 + 顶点色 tint**：贴图必须是 sRGB 编码的 RGB，
 /// 尺寸等于 `SKIN_TEXTURE_SIZE`（512）。读不到就返回 None ⇒ 调用方回退程序化皮肤。
-fn load_marker_skin_texture(size: u32) -> Option<Vec<u8>> {
+fn open_image_bundle_optional(
+    base_dir: Option<&std::path::Path>,
+    rel_path: &str,
+) -> Option<image::DynamicImage> {
+    if let Some(dir) = base_dir.filter(|d| !d.as_os_str().is_empty()) {
+        // 自定义工程 / 独立交付包启用时，可选城市皮肤/地面细节只认包内自带资产，
+        // 不得在不同工作目录之间混用全局仓库的城市贴图。
+        if dir.join(rel_path).is_file() {
+            return open_image_with_base(Some(dir), rel_path).ok();
+        }
+        return None;
+    }
+    open_image_with_base(None, rel_path).ok()
+}
+
+fn open_image_with_base(
+    base_dir: Option<&std::path::Path>,
+    rel_path: &str,
+) -> Result<image::DynamicImage, String> {
+    let bytes = crate::engine::asset_source::read_with_project_base(base_dir, rel_path)?;
+    image::load_from_memory(&bytes).map_err(|e| format!("解码图片失败 '{rel_path}': {e}"))
+}
+
+fn load_marker_skin_texture(size: u32, base_dir: Option<&std::path::Path>) -> Option<Vec<u8>> {
     // 生成式贴图（2026-11-27）：本地 qwen-image-2.1-turbo 出的无缝砖墙；
     // 工具链见 tools/make_seamless.py + docs/GENERATED-TEXTURES.md。
     // RV3D_GEN_TEX_OFF=1 回退 ambientCG 那张（A/B 对照用）。
     let gen = "assets/textures/marker_skin_bricks_generated.png";
-    let path = if !crate::syscfg::flag("RV3D_GEN_TEX_OFF")
-        && std::path::Path::new(gen).exists()
+    let path = if base_dir.is_some() {
+        let dir = base_dir?;
+        if !crate::syscfg::flag("RV3D_GEN_TEX_OFF") && dir.join(gen).is_file() {
+            gen
+        } else {
+            "assets/textures/marker_skin_bricks.png"
+        }
+    } else if !crate::syscfg::flag("RV3D_GEN_TEX_OFF")
+        && crate::engine::asset_source::exists_with_project_base(None, gen)
     {
         gen
     } else {
         "assets/textures/marker_skin_bricks.png"
     };
-    let img = image::open(path).ok()?.to_rgba8();
+    let img = open_image_bundle_optional(base_dir, path)?.to_rgba8();
     let rgba = if img.width() == size && img.height() == size {
         img
     } else {
@@ -37,11 +67,11 @@ fn load_marker_skin_texture(size: u32) -> Option<Vec<u8>> {
 ///
 /// 返回 `(rgba8, w, h)`。读不到时回退 **1×1 中灰**（等价于"没有立面贴图"，
 /// 片元里 `0.45 + 1.35*0.5 = 1.13` 略有提亮，不会把楼刷黑）。
-fn load_wall_texture() -> (Vec<u8>, u32, u32) {
+fn load_wall_texture(base_dir: Option<&std::path::Path>) -> (Vec<u8>, u32, u32) {
     // 图集：三个 1024x896 的 band 上下排列（0=预制板 / 1=抹灰老城 / 2=厂房），
     // 着色器按街区哈希选 band，band 内按各自的米制 tile 平铺。
     let path = "assets/textures/facade_atlas_generated.png";
-    if let Ok(img) = image::open(path) {
+    if let Some(img) = open_image_bundle_optional(base_dir, path) {
         let rgba = img.to_rgba8();
         let (w, h) = (rgba.width(), rgba.height());
         if w > 0 && h > 0 {
@@ -49,11 +79,13 @@ fn load_wall_texture() -> (Vec<u8>, u32, u32) {
             return (rgba.into_raw(), w, h);
         }
     }
-    log::info!("建筑立面贴图缺失，回退 1×1 中灰（等价于不贴）");
+    if base_dir.is_none() {
+        log::info!("建筑立面贴图缺失，回退 1×1 中灰（等价于不贴）");
+    }
     (vec![128, 128, 128, 255], 1, 1)
 }
 
-fn load_ground_detail_texture() -> Option<Vec<u8>> {
+fn load_ground_detail_texture(base_dir: Option<&std::path::Path>) -> Option<Vec<u8>> {
     // 三通道细节图：R=沥青(ambientCG Asphalt033) / G=混凝土(Concrete034) / B=土草(Ground037)，
     // 全部 CC0。片元按地面分区取权重混合（路面/人行道/腹地各有自己的质感），仍是一张 256² 图。
     // 🔴 2026-12-04 修正：这里曾指向**单张生成的沥青**，等于把"R=沥青 / G=混凝土 /
@@ -62,16 +94,29 @@ fn load_ground_detail_texture() -> Option<Vec<u8>> {
     let gen3 = "assets/textures/ground_detail_3way_generated.png";
     let gen = "assets/textures/ground_detail_asphalt_generated.png";
     let use_gen = !crate::syscfg::flag("RV3D_GEN_TEX_OFF");
-    let path = if use_gen && std::path::Path::new(gen3).exists() {
+    let path = if let Some(dir) = base_dir.filter(|d| !d.as_os_str().is_empty()) {
+        if use_gen && dir.join(gen3).is_file() {
+            gen3
+        } else if use_gen && dir.join(gen).is_file() {
+            gen
+        } else if dir.join("assets/textures/ground_detail_3way.png").is_file() {
+            "assets/textures/ground_detail_3way.png"
+        } else {
+            "assets/textures/ground_detail_asphalt.png"
+        }
+    } else if use_gen && crate::engine::asset_source::exists_with_project_base(None, gen3) {
         gen3
-    } else if use_gen && std::path::Path::new(gen).exists() {
+    } else if use_gen && crate::engine::asset_source::exists_with_project_base(None, gen) {
         gen
-    } else if std::path::Path::new("assets/textures/ground_detail_3way.png").exists() {
+    } else if crate::engine::asset_source::exists_with_project_base(
+        None,
+        "assets/textures/ground_detail_3way.png",
+    ) {
         "assets/textures/ground_detail_3way.png"
     } else {
         "assets/textures/ground_detail_asphalt.png"
     };
-    let img = image::open(path).ok()?.to_rgba8();
+    let img = open_image_bundle_optional(base_dir, path)?.to_rgba8();
     let want = super::procedural::GROUND_DETAIL_SIZE;
     let rgba = if img.width() == want && img.height() == want {
         img
@@ -439,8 +484,7 @@ impl Renderer {
             )
         } else {
             let texture_path = "assets/textures/test.png";
-            let img = image::open(texture_path)
-                .map_err(|e| format!("加载纹理图片失败 '{}': {}", texture_path, e))?
+            let img = open_image_with_base(self.project_base.as_deref(), texture_path)?
                 .to_rgba8();
             (img.width(), img.height(), img.as_raw().clone())
         };
@@ -814,7 +858,7 @@ impl Renderer {
         // 纹理恒创建（shader 静态引用 binding 7/8，descriptor 必须有效），仅门控采样路径。
         let skin_size = super::procedural::SKIN_TEXTURE_SIZE;
         let (img, mem, view) = self.create_sampled_image(
-            &load_marker_skin_texture(skin_size)
+            &load_marker_skin_texture(skin_size, self.project_base.as_deref())
                 .unwrap_or_else(super::procedural::generate_default_marker_skin_texture),
             skin_size,
             skin_size,
@@ -835,7 +879,7 @@ impl Renderer {
         // ---- 建筑立面贴图（binding 13；生成式立面，见 docs/GENERATED-TEXTURES.md）----
         // 🔴 恒创建、恒绑定：片元静态引用 binding 13，缺这个描述符不会报错、只会采到 0，
         // 于是整片楼地被乘成纯黑（与 binding 9 那次黑地事故同形）。
-        let (wall_px, wall_w, wall_h) = load_wall_texture();
+        let (wall_px, wall_w, wall_h) = load_wall_texture(self.project_base.as_deref());
         let (img, mem, view) = self.create_sampled_image(
             &wall_px,
             wall_w,
@@ -868,8 +912,12 @@ impl Renderer {
         let detail_pixels = if crate::syscfg::flag("RV3D_PROC_DETAIL") {
             super::procedural::generate_default_ground_detail_texture()
         } else {
-            load_ground_detail_texture().unwrap_or_else(|| {
-                log::warn!("assets/textures/ground_detail_asphalt.png 读取失败 ⇒ 回退程序化细节");
+            load_ground_detail_texture(self.project_base.as_deref()).unwrap_or_else(|| {
+                if self.project_base.is_some() {
+                    log::info!("地面细节图未随自定义工程包附带，使用程序化地面细节");
+                } else {
+                    log::warn!("assets/textures/ground_detail_asphalt.png 读取失败 ⇒ 回退程序化细节");
+                }
                 super::procedural::generate_default_ground_detail_texture()
             })
         };
@@ -894,17 +942,18 @@ impl Renderer {
             "assets/textures/prop_atlas.png"
         };
         log::info!("道具图集：{}", atlas_path);
-        let (atlas_w, atlas_h, atlas_px) = match image::open(atlas_path) {
-            Ok(im) => {
-                let im = im.to_rgba8();
-                log::info!("道具 albedo 图集已加载：{}x{}（binding 12）", im.width(), im.height());
-                (im.width(), im.height(), im.into_raw())
-            }
-            Err(_) => {
-                log::info!("道具 albedo 图集缺省（1x1 白，binding 12）");
-                (1u32, 1u32, vec![255u8, 255, 255, 255])
-            }
-        };
+        let (atlas_w, atlas_h, atlas_px) =
+            match open_image_with_base(self.project_base.as_deref(), atlas_path) {
+                Ok(im) => {
+                    let im = im.to_rgba8();
+                    log::info!("道具 albedo 图集已加载：{}x{}（binding 12）", im.width(), im.height());
+                    (im.width(), im.height(), im.into_raw())
+                }
+                Err(_) => {
+                    log::info!("道具 albedo 图集缺省（1x1 白，binding 12）");
+                    (1u32, 1u32, vec![255u8, 255, 255, 255])
+                }
+            };
         let (img, mem, view) = self.create_sampled_image(
             &atlas_px,
             atlas_w,
@@ -914,7 +963,6 @@ impl Renderer {
         self.prop_atlas_image = img;
         self.prop_atlas_memory = mem;
         self.prop_atlas_image_view = view;
-        log::info!("道具 albedo 图集占位（1x1 白，binding 12）");
         log::info!(
             "地面微细节层初始化完成: {}x{} 覆盖 {}m（{} 纹素/米，UNORM 线性，绑定 binding {}）",
             detail_size,

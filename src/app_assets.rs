@@ -25,6 +25,10 @@ impl SoldierSkinData {
             .fold(0.0f32, f32::max)
     }
 
+    pub(crate) fn clip_names(&self) -> Vec<&str> {
+        self.clips.iter().map(|c| c.name.as_str()).collect()
+    }
+
     pub(crate) fn default_clip_name(&self) -> &str {
         self.clips
             .first()
@@ -238,19 +242,23 @@ pub(crate) fn parse_soldier_glb_bytes(bytes: &[u8]) -> Result<LoadedSoldierAsset
 }
 
 impl GameApp {
+    #[cfg(test)]
     pub(crate) fn load_soldier_asset() -> Option<LoadedSoldierAsset> {
+        Self::load_soldier_asset_with_base(None)
+    }
+
+    pub(crate) fn load_soldier_asset_with_base(
+        base_dir: Option<&std::path::Path>,
+    ) -> Option<LoadedSoldierAsset> {
         static CACHE: std::sync::OnceLock<Option<LoadedSoldierAsset>> =
             std::sync::OnceLock::new();
         if let Some(cached) = CACHE.get() {
             return cached.clone();
         }
-        let loaded = Self::load_soldier_asset_uncached();
+        let path = Self::default_soldier_path();
+        let loaded = Self::load_soldier_asset_from_path_with_base(&path, base_dir);
         let _ = CACHE.set(loaded.clone());
         loaded
-    }
-
-    pub(crate) fn load_soldier_asset_from_path(path: &str) -> Option<LoadedSoldierAsset> {
-        Self::load_soldier_asset_from_path_with_base(path, None)
     }
 
     pub(crate) fn load_soldier_asset_from_path_with_base(
@@ -294,11 +302,58 @@ impl GameApp {
         }
         self.skinned_assets.get(path).and_then(|opt| opt.as_ref())
     }
+}
 
-    pub(crate) fn load_soldier_asset_uncached() -> Option<LoadedSoldierAsset> {
-        let path = Self::default_soldier_path();
-        Self::load_soldier_asset_from_path(&path)
+/// 单帧 AI 状态骨骼求值上限：最多 4 种状态（Idle / Patrol / Chase / Attack），不随 NPC 数增长。
+pub(crate) const MAX_NPC_POSE_EVALS_PER_FRAME: usize = 4;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct NpcPoseEvalStats {
+    pub(crate) fk_evals: usize,
+    pub(crate) uploaded_instances: usize,
+    pub(crate) used_joint_bytes: usize,
+}
+
+/// 有界求值：每帧至多对当前出现的不同 `NpcState` 做 `<= 4` 次 FK 采样，并截断至 `MAX_SOLDIER_INSTANCES`。
+pub(crate) fn evaluate_npc_state_poses(
+    skin: &SoldierSkinData,
+    states: &[crate::engine::ai::NpcState],
+    anim_clock: f32,
+    play: bool,
+    override_t: Option<f32>,
+) -> (Vec<Vec<glam::Mat4>>, NpcPoseEvalStats) {
+    let cap = (crate::engine::renderer::MAX_SOLDIER_INSTANCES as usize).min(states.len());
+    let clip_names = skin.clip_names();
+    let mut cached: [Option<Vec<glam::Mat4>>; MAX_NPC_POSE_EVALS_PER_FRAME] =
+        [None, None, None, None];
+    let mut poses = Vec::with_capacity(cap);
+    let mut fk_evals = 0usize;
+    for &st in states.iter().take(cap) {
+        let slot = (st as usize).min(MAX_NPC_POSE_EVALS_PER_FRAME - 1);
+        let mats = if let Some(ref hit) = cached[slot] {
+            hit.clone()
+        } else {
+            let (clip, fallback) = crate::engine::anim::select_npc_clip_for_state(st, &clip_names);
+            if fallback && !skin.clips.is_empty() {
+                crate::engine::anim::log_npc_clip_fallback_once(st, clip);
+            }
+            let (_, dur) = skin.clip_channels(clip);
+            let eval_t = override_t
+                .unwrap_or_else(|| if !play { 0.0 } else { SoldierSkinData::eval_time(anim_clock, 1.0, dur) });
+            let computed = skin.pose_matrices_for(clip, eval_t);
+            fk_evals += 1;
+            cached[slot] = Some(computed.clone());
+            computed
+        };
+        poses.push(mats);
     }
+    let active_joints = skin.skin.joint_count().min(crate::engine::renderer::MAX_SOLDIER_JOINTS as usize);
+    let stats = NpcPoseEvalStats {
+        fk_evals,
+        uploaded_instances: poses.len(),
+        used_joint_bytes: poses.len() * active_joints * crate::engine::renderer::SOLDIER_JOINT_MAT_BYTES,
+    };
+    (poses, stats)
 }
 
 #[cfg(test)]
@@ -504,5 +559,76 @@ mod tests {
         let err = parse_soldier_glb_bytes(&bad_glb)
             .expect_err("错位的 inverseBindMatrices 必须被绑定误差守卫拒绝");
         assert!(err.contains("绑定姿势误差过大"), "实际错误: {err}");
+    }
+
+    #[test]
+    fn evaluate_npc_state_poses_is_bounded_and_matches_pause_step() {
+        use crate::engine::ai::NpcState;
+        use crate::engine::renderer::Renderer;
+        let bytes = std::fs::read("tools/fixtures/skinned_bar.glb").expect("fixture exists");
+        let parsed = parse_soldier_glb_bytes(&bytes).expect("parse fixture");
+        let sd = parsed.skin_data.expect("skinned_bar has skin");
+
+        // 50 个混杂状态的 NPC，单帧 FK 求值必须严格封顶在 4 种状态以内，实例亦不得越过上限
+        let states: Vec<NpcState> = (0..50)
+            .map(|i| match i % 4 {
+                0 => NpcState::Idle,
+                1 => NpcState::Patrol,
+                2 => NpcState::Chase,
+                _ => NpcState::Attack,
+            })
+            .collect();
+        let (poses, stats) = evaluate_npc_state_poses(&sd, &states, 0.25, true, None);
+        assert!(
+            stats.fk_evals <= MAX_NPC_POSE_EVALS_PER_FRAME,
+            "单帧 FK 求值不可随 NPC 数膨胀：{}",
+            stats.fk_evals
+        );
+        assert_eq!(stats.uploaded_instances, 50);
+        assert!(
+            stats.used_joint_bytes <= crate::engine::renderer::SOLDIER_JOINT_BUF_BYTES as usize
+        );
+
+        let over_cap = vec![NpcState::Chase; 900];
+        let (over_poses, over_stats) = evaluate_npc_state_poses(&sd, &over_cap, 0.25, true, None);
+        assert_eq!(
+            over_poses.len(),
+            crate::engine::renderer::MAX_SOLDIER_INSTANCES as usize
+        );
+        assert_eq!(over_stats.fk_evals, 1);
+
+        // sim.pause 连续两帧关节缓冲逐字节完全不变；sim.step 精确前进 1/60s 后缓冲变化
+        let mut buf_a = vec![0u8; crate::engine::renderer::SOLDIER_JOINT_BUF_BYTES as usize];
+        let mut buf_b = vec![0u8; crate::engine::renderer::SOLDIER_JOINT_BUF_BYTES as usize];
+        Renderer::init_joint_buffer_identity(&mut buf_a);
+        Renderer::init_joint_buffer_identity(&mut buf_b);
+
+        let mut sim = crate::engine::mode::SimControl::new();
+        sim.paused = true;
+        let mut anim_clock = 0.20f32;
+        let (adv1, dt1) = sim.next_step(crate::engine::mode::Mode::Play, 0.05);
+        assert!(!adv1 && dt1 == 0.0);
+        let one_chase = [NpcState::Chase];
+        let (p1, _) = evaluate_npc_state_poses(&sd, &one_chase, anim_clock, true, None);
+        let r1: Vec<&[glam::Mat4]> = p1.iter().map(Vec::as_slice).collect();
+        Renderer::write_soldier_joints_frame(&mut buf_a, &r1, 0);
+
+        let (adv2, dt2) = sim.next_step(crate::engine::mode::Mode::Play, 0.05);
+        assert!(!adv2 && dt2 == 0.0);
+        let (p2, _) = evaluate_npc_state_poses(&sd, &one_chase, anim_clock, true, None);
+        let r2: Vec<&[glam::Mat4]> = p2.iter().map(Vec::as_slice).collect();
+        Renderer::write_soldier_joints_frame(&mut buf_b, &r2, 1);
+        assert_eq!(buf_a, buf_b, "sim.pause 下连续两帧骨骼缓冲必须逐字节一致");
+
+        sim.pending_steps = 1;
+        let (adv3, dt3) = sim.next_step(crate::engine::mode::Mode::Play, 0.5);
+        assert!(adv3);
+        assert!((dt3 - crate::engine::mode::FIXED_STEP_DT).abs() < 1e-6);
+        anim_clock += dt3;
+        let (p3, _) = evaluate_npc_state_poses(&sd, &one_chase, anim_clock, true, None);
+        let r3: Vec<&[glam::Mat4]> = p3.iter().map(Vec::as_slice).collect();
+        Renderer::write_soldier_joints_frame(&mut buf_b, &r3, 1);
+        assert_ne!(buf_a, buf_b, "sim.step 前进 1/60s 后骨骼缓冲必须变化");
+        let _ = poses;
     }
 }

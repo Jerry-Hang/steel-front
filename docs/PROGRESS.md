@@ -8071,3 +8071,51 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 - **3 对交替 iGPU 无头性能 A/B**（`scripts/ab_pair.sh -Pairs 3 -Secs 12 -ExtraA/B "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：
   - **`after` 中位 `10.70 fps`**（极差 `3.8%`） vs **`base (9e02176)` 中位 `10.80 fps`**（极差 `9.3%`），配对差中位数 **`+0.20 fps (+1.87% of after)`**（落在基准臂内波幅内，无渲染性能退化）。
 - **门禁与收尾状态**：`AGENTS.md` 更新为 **69** 条生产命令（`grep -c add_command = 72`）与 `claim_coverage 236 / 238`；全套校验与 `cargo test --release` 实测 **1152 passed（lib 1151 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。
+
+---
+
+### 2026-12-07 · 第 15 批（引擎线 + 展示成果）：NPC 状态驱动骨骼动画 / 动画预览 / 黑盒端到端交付
+- **基线与分工**：起自 `1d181cb`（干净，1152 passed，69 条生产命令，`claim_coverage 236/238`）；按要求仅出改动与结论，**未执行 `git commit` / `git push`**。
+- **环境说明**：本机（Arch Linux）未安装 `vulkan-validation-layers` 且无 root 权限 ⇒ **本机验证层不可用，涉及 VUID 的验收项为「该项不适用」**。
+
+#### 1. NPC 士兵按 AI 状态播放骨骼动画 + `npc.dump`
+- **改动**：
+  - [anim.rs](file:///home/jerry/Work/steel-front/src/engine/anim.rs)：新增 `select_npc_clip_for_state`（`# npc_clip_state_switch`：`Idle -> "idle"`、`Patrol|Chase -> "walk"/"run"`、`Attack -> "aim"`，缺 clip 时由 `log_npc_clip_fallback_once` 单次告警回退首个 clip，永不崩）。
+  - [app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs)：新增 `evaluate_npc_state_poses`（单帧 FK 求值严格有界：`<= MAX_NPC_POSE_EVALS_PER_FRAME = 4`，实例数截断 `<= MAX_SOLDIER_INSTANCES = 768`、关节缓冲 `SOLDIER_JOINT_BUF_BYTES = 3,145,728 B`，不随 NPC 数量线性膨胀）与 `load_soldier_asset_with_base`。
+  - [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs)：`build_npc_visuals` 同步返回逐 NPC `NpcState`；`!custom_project` 士兵分支按 `anim_clock`（受 `SimControl` 门控）与 `evaluate_npc_state_poses` 上传关节矩阵，且 `RV3D_NO_GPU_SKIN=1` 动态重烘 CPU 蒙皮顶点并置 `skin_attrs=None`。
+  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs)：新增命令 `npc.dump`（`PluginCtx` 同步只读 `npc_states`/`soldier_clips`/`anim_clock`）。
+- **验证**：
+  - 单测 + 反向验证 **RED**：`npc_state_switches_animation_clip_and_freezes_on_pause`（`Idle->idle` / `Patrol|Chase->walk|run` / `Attack->aim`、`skinned_bar.glb` 回退不崩、`npc.dump` 在 `Idle -> Chase` 后 `clip=` 切换、`sim.pause` 冻结、`sim.step` 精确步进 `FIXED_STEP_DT = 1/60s`）与 `evaluate_npc_state_poses_is_bounded_and_matches_pause_step`（50 混杂状态 FK 仅 4 次、900 实例截断 768、`write_soldier_joints_frame` 在 `sim.pause` 两帧逐字节相同且 `sim.step` 后变化）。
+  - 无头 iGPU 活进程取证（`900x560`, `RV3D_NO_HUD=1`, `RV3D_SOLDIER_GLB=tools/fixtures/skinned_bar.glb`, `RV3D_CAM=fly:62.0,1.2,-138.0:180,8`, `RV3D_AUTOSTART=1 RV3D_PLUGIN_CMD="sim.pause"`）：
+    - `t=0.5` 与 `t=1.0` 下 GPU 蒙皮 vs `RV3D_NO_GPU_SKIN=1`（含阴影 pass）：均 **`0 / 504,000 (0.0000%)`**；
+    - 同一 NPC `#8` 在 `t=0.0` vs `t=1.0`：**`6,427 / 504,000`**, `max_channel=136`, 全部落在 NPC 包围盒 **`(430, 188, 515, 339)`** 内，区域外 **`0 / 491,165 (0.000%)`**；
+    - 活进程 AIPC `sim.pause` 后两次 `scene.dump` / `npc.dump` 逐字节相等（`t=0.0000`），`sim.step` 后 `npc.dump` 为 `t=0.0167`（实测 `live_sim_step_dt = 0.016700s`，`state=Idle -> Chase` 同时观测到）。
+
+#### 2. 动画预览：`anim.list`、检视面板 `anim` 行、`ANIM+` 与 `T±`
+- **改动**：
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `list_glb_clips_with_base` 并注册 `anim.list <path|asset>`（输出 clip 名/时长/通道数；缺失或损坏 GLB 返回 `Err` 不污染场景）。
+  - [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs)：检视面板第 15 行（索引 `14`）展示 `anim <clip> <t> x<speed>`（无则为 `anim -`）；`ANIM+` 通过 `next_clip_name`（`# anim_plus_cycle_clip`）按 GLB clip 表循环切换；底排新增 `T-` / `T+`（`±0.1s`）按钮，全部经同一 `scene.set_anim` 命令表并进入撤销栈。
+- **验证**：
+  - 单测 + 反向验证 **RED**：`inspector_anim_list_and_anim_plus_cycle_undo`（`soldier.glb` -> `0 clips`、`skinned_bar.glb` -> `rigAction 1.0417s ch=6`、缺失/损坏 GLB `Err` 且场景哈希不变、`ANIM+`/`T+`/`T-` 改变 `dump_lines` 及面板第 14 行并连续 `scene.undo` 精确还原）。
+  - 无头 iGPU 活进程取证：`anim.list assets/soldier/soldier.glb` ⇒ `clips=0 | -`；`anim.list tools/fixtures/skinned_bar.glb` ⇒ `clips=1 | rigAction 1.0417s ch=6`；`anim.list assets/props/missing_999.glb` ⇒ `ERR`；`RV3D_EDIT=1` 截图验证检视面板实显 `anim rigAction 0.65 x1.00` 及 `ANIM+`/`T-`/`T+`。
+
+#### 3. 端到端黑盒交付演练（`/tmp/sf_deliver_<pid>`）
+- **改动**：
+  - [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs) / [helpers.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/helpers.rs)：增加随二进制同源的 `embedded_spirv` 兜底，磁盘 `.spv` 存在时优先读盘、独立交付目录无源码 `.spv` 时无缝兜底。
+  - [asset_source.rs](file:///home/jerry/Work/steel-front/src/engine/asset_source.rs) / [renderer.rs](file:///home/jerry/Work/steel-front/src/engine/renderer.rs) / [device.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/device.rs) / [pipelines.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/pipelines.rs) / [shadow.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/shadow.rs) / [textures.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/textures.rs) / [app_gun.rs](file:///home/jerry/Work/steel-front/src/app_gun.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：传递 `project_base_dir` 给着色器、图集、枪模、士兵、道具与编辑器资产浏览器，使仅携带 `steel-front` + 导出包的外部目录无需任何仓库路径即可自洽运行，并对可选城市皮肤/地面细节隔离宿主目录（防工作目录差异污染交付对比）。
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：`validate_glb_asset_with_base` 启用 `read_with_strict_project_base`（`# delivery_asset_fail_closed`），确保包内资产缺损或改名时不静默回退宿主仓库、显式拒载且不崩溃。
+- **验证**：
+  - 单测 + 反向验证 **RED**：`exported_bundle_fails_closed_on_missing_asset_without_panic`（导包后改名 `bundle/assets/props/barrel_metal.glb` ⇒ `rejected_assets=1`、保留 5 有效实体且错误点名 `barrel_metal.glb`）。
+  - 仓库外黑盒实测（`/tmp/sf_deliver_<pid>` 仅含 `steel-front` 副本 + `--with-game` 导出包 `bundle/`，设 `RV3D_PROJECT=bundle/project.toml`，无任何仓库内路径）：
+    - **导出包清单（10 文件 / 总计 `19,629,938 B`，启动渲染截图总耗时 `1.354s`, `rc=0`）**：`assets/guns/ak12.glb (2310592 B)`、`assets/maps/street_fight.toml (2291 B)`、`assets/props/barrel_metal.glb (23752 B)`、`assets/props/crate_military.glb (275876 B)`、`assets/soldier/soldier.glb (51292 B)`、`assets/textures/prop_atlas.png (16963465 B)`、`manifest.toml (1366 B)`、`project.toml (968 B)`、`run.bat (149 B)`、`run.sh (187 B)`；
+    - 启动日志 **0 条缺资产告警/错误**；黑屏检测 `shape=(560,900,3)` **`mean=177.0824`**, **`var=4039.9217`**；与源工程截图逐像素差异 **`0 / 504,000`**；
+    - 包内改名 `bundle/assets/props/barrel_metal.glb` 后重启：`rc=0` 不崩溃，日志显式报错 `工程资产拒绝 #5: assets/props/barrel_metal.glb（缺少工程目录资产：assets/props/barrel_metal.glb）`（共 3 条拒载汇总错误）。
+
+#### 4. 基线零差异、交替性能 A/B 与门禁汇总
+- **基线零退化对照**（`logs/ab/old (1d181cb)` vs 改后，`RV3D_GPU=igpu RV3D_HEADLESS=1 RV3D_HEADLESS_SIZE=900x560 RV3D_NO_HUD=1`）：
+  - 默认城市（`RV3D_CAM=fly:0,1.6,0:0,0`, `sim.pause`）：**`0 / 504,000 (0.0000%)`**, `max_channel=0`；
+  - 默认士兵 GPU（`RV3D_NPC_CAM=0`, `RV3D_SKIN_POSE_T=0.0`）：**`0 / 504,000 (0.0000%)`**, `max_channel=0`；士兵 GPU vs CPU 回退：**`0 / 504,000 (0.0000%)`**。
+- **3 对 A/A 底噪与 5 对交替 iGPU 无头性能 A/B**（`scripts/ab_pair.sh -Secs 12 -ExtraA/B "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：
+  - 3 对 `A/A`（`new` vs `new`）：`newA=11.70 fps (极差 0.9%)`, `newB=11.50 fps (极差 0.9%)`，配对差中位数 **`-0.10 fps (-0.85%)`**；
+  - 5 对 `A/B`（`base_1d181cb` vs `after`）：**`after` 中位 `11.60 fps`**（`[11.50, 11.40, 11.70, 11.70, 11.60]`，极差 `2.6%`） vs **`base (1d181cb)` 中位 `11.60 fps`**（`[11.60, 11.60, 11.60, 11.60, 11.70]`，极差 `0.9%`），配对差中位数 **`-0.10 fps (-0.86% of base)`**（`2/5` 对偏向 after，与 A/A 底噪绝对值相同，零性能退化）。
+- **门禁与收尾状态**：`AGENTS.md` 更新为 **71** 条生产命令（`grep -c add_command = 74`、`57,686 B`）与 `claim_coverage 239 / 241`；`cargo build --release` **0 警告**、`cargo test --release` 实测 **1156 passed（lib 1155 + rdv 1）、0 failed、4 pre-existing ignored**；`cjk_cover_check` / `commit_guard --scan .` / `judge_audit`（含 `--self-test`）/ `inject_check --self-test` / `spv_check`（含 `--self-test`）/ `repo_consistency`（含 `--self-test`）/ `audit_vk_resources` 全通过（0 新增未跟踪文件，未执行 `git commit` / `git push`）；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「本机不适用」**。

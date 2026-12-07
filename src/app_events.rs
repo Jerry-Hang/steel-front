@@ -213,7 +213,7 @@ impl GameApp {
         );
 
         // ---- 初始化 Vulkan 渲染器 ----
-        match Renderer::new(&window) {
+        match Renderer::new_with_base(&window, self.game.scene.project_base_dir()) {
             Ok(mut renderer) => {
                 log::info!("Vulkan 渲染器初始化成功");
                 // 🪖 士兵 GLB（2026-09-13）：**在这里上传，只做一次**。
@@ -231,10 +231,11 @@ impl GameApp {
                 // ⚠️ 顶点**不做任何归一化**：`soldier.glb` 是按铁律 D 的约定导出的
                 // （1 单位 = 1 米、原点在底面中心、`export_yup=True`），本来就是引擎要的尺度与朝向；
                 // 枪模那套"缩放到 0.94m + 居中 + 长轴对齐 +Z"是针对 Sketchfab 抠件的，**不要照抄**。
-                if let Some(soldier) = Self::load_soldier_asset() {
+                if let Some(soldier) = Self::load_soldier_asset_with_base(self.game.scene.project_base_dir()) {
                     let skin_attrs = soldier.skin_data.as_ref().map(|sd| sd.skin_attrs());
                     let fallback_t = crate::syscfg::parse::<f32>("RV3D_SKIN_POSE_T").unwrap_or(0.0);
-                    let verts_to_upload = match (&soldier.skin_data, crate::syscfg::flag("RV3D_NO_GPU_SKIN")) {
+                    let cpu_fallback = crate::syscfg::flag("RV3D_NO_GPU_SKIN");
+                    let verts_to_upload = match (&soldier.skin_data, cpu_fallback) {
                         (Some(sd), true) if !sd.channels.is_empty() => {
                             sd.posed_vertices_at(&soldier.verts, &soldier.indices, fallback_t)
                         }
@@ -245,7 +246,15 @@ impl GameApp {
                         &soldier.indices,
                         skin_attrs.as_deref(),
                     );
-                    self.soldier_mesh_uploaded = Some(Self::default_soldier_path());
+                    self.soldier_mesh_uploaded = match (&soldier.skin_data, cpu_fallback) {
+                        (Some(sd), true) => Some(format!(
+                            "{}#cpu@{}@{:.4}",
+                            Self::default_soldier_path(),
+                            sd.default_clip_name(),
+                            fallback_t
+                        )),
+                        _ => Some(Self::default_soldier_path()),
+                    };
                     let tex_desc = soldier
                         .albedo_tex
                         .as_ref()

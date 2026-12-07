@@ -709,6 +709,10 @@ pub fn inspector_lines_with_edit(
         Some(ed) => format!("field {} (NUM+/-)", ed.field.label()),
         None => "field X (NUM+/-)".to_string(),
     };
+    let anim_line = match scene.anim_of(id) {
+        Ok(Some(a)) => format!("anim {} {:.2} x{:.2}", a.clip, a.time, a.speed),
+        _ => "anim -".to_string(),
+    };
     vec![
         format!("#{}", scene.index_of(id)),
         format!("pos {:.3} {:.3} {:.3}", t.x, t.y, t.z),
@@ -739,6 +743,7 @@ pub fn inspector_lines_with_edit(
         snap_line,
         edit_line,
         beh_line,
+        anim_line,
     ]
 }
 
@@ -919,6 +924,61 @@ pub enum InspectorButton {
     StepFieldDown,
     StepFieldUp,
     CycleBehavior,
+    AnimTimeDown,
+    AnimTimeUp,
+}
+
+/// 检视面板 `ANIM+` 切换下一 clip（按 GLB 剪辑表循环）。
+pub fn next_clip_name(cur: Option<&str>, available: &[&str]) -> String {
+    if true { // anim_plus_cycle_clip
+        if available.is_empty() {
+            return cur.unwrap_or("rigAction").to_string();
+        }
+        if let Some(c) = cur {
+            if let Some(pos) = available.iter().position(|&n| n == c) {
+                return available[(pos + 1) % available.len()].to_string();
+            }
+        }
+        available[0].to_string()
+    } else {
+        cur.unwrap_or(available.first().copied().unwrap_or("rigAction"))
+            .to_string()
+    }
+}
+
+/// 生成 `ANIM+` 按钮提交给 `scene.set_anim` 的 4 个参数 `[id, clip, time, speed]`。
+pub fn inspector_anim_plus_args(
+    scene: &Scene,
+    id: EntityId,
+    available_clips: &[&str],
+) -> [String; 4] {
+    let idx_s = scene.index_of(id).to_string();
+    let cur = scene.anim_of(id).ok().flatten();
+    let next_clip = next_clip_name(cur.as_ref().map(|a| a.clip.as_str()), available_clips);
+    let time_s = cur.as_ref().map(|a| a.time).unwrap_or(0.0).to_string();
+    let speed_s = cur.as_ref().map(|a| a.speed).unwrap_or(1.0).to_string();
+    [idx_s, next_clip, time_s, speed_s]
+}
+
+/// 生成 `T+` / `T-` 按钮提交给 `scene.set_anim` 的 4 个参数 `[id, clip, time, speed]`。
+pub fn inspector_anim_time_args(
+    scene: &Scene,
+    id: EntityId,
+    delta: f32,
+    default_clip: &str,
+) -> [String; 4] {
+    let idx_s = scene.index_of(id).to_string();
+    let cur = scene.anim_of(id).ok().flatten();
+    let clip = cur
+        .as_ref()
+        .map(|a| a.clip.clone())
+        .unwrap_or_else(|| default_clip.to_string());
+    let next_t = cur
+        .as_ref()
+        .map(|a| (a.time + delta).max(0.0))
+        .unwrap_or_else(|| delta.max(0.0));
+    let speed = cur.as_ref().map(|a| a.speed).unwrap_or(1.0);
+    [idx_s, clip, format!("{next_t:.3}"), speed.to_string()]
 }
 
 /// 检视面板与 `scene.set_behavior` 共用的行为预设循环表。
@@ -1003,7 +1063,7 @@ pub fn inspector_buttons_layout(
     screen_w: f32,
     screen_h: f32,
     ui_scale: f32,
-) -> [(InspectorButton, Rect, &'static str); 16] {
+) -> [(InspectorButton, Rect, &'static str); 18] {
     let s = ui_scale;
     let w = PANEL_W * s;
     let x = (screen_w - w).max(0.0);
@@ -1086,6 +1146,16 @@ pub fn inspector_buttons_layout(
             "NUM+",
         ),
         (InspectorButton::CycleBehavior, Rect::new(x + PAD * s, y5, bw, bh), "BEH+"),
+        (
+            InspectorButton::AnimTimeDown,
+            Rect::new(x + PAD * s + (bw + gap), y5, bw, bh),
+            "T-",
+        ),
+        (
+            InspectorButton::AnimTimeUp,
+            Rect::new(x + PAD * s + (bw + gap) * 2.0, y5, bw, bh),
+            "T+",
+        ),
     ]
 }
 
@@ -1511,7 +1581,7 @@ mod tests {
             Transform::from_translation(Vec3::new(1.5, -2.0, 3.25)),
         );
         let lines = inspector_lines(&s, Some(e));
-        assert_eq!(lines.len(), 14, "行数固定为 14，面板高度才稳定：{lines:?}");
+        assert_eq!(lines.len(), 15, "行数固定为 15，面板高度才稳定：{lines:?}");
         assert_eq!(lines[0], format!("#{}", s.index_of(e)));
         assert_eq!(lines[1], "pos 1.500 -2.000 3.250");
         assert_eq!(lines[2], format!("parent #{}", s.index_of(root)));
@@ -1520,6 +1590,7 @@ mod tests {
         assert_eq!(lines[11], "snap 0m 0deg");
         assert_eq!(lines[12], "field X (NUM+/-)");
         assert_eq!(lines[13], "beh -");
+        assert_eq!(lines[14], "anim -");
         assert_eq!(lines[3], "visible on");
         assert_eq!(lines[4], "tint 0.35 0.85 1.00");
         assert_eq!(lines[5], "emissive 0.00");
@@ -1554,6 +1625,16 @@ mod tests {
         assert_eq!(inspector_lines(&s, Some(e))[9], "atlas 1,2 x2.50");
         s.set_behavior(e, Some("spin".to_string()), 1.5).unwrap();
         assert_eq!(inspector_lines(&s, Some(e))[13], "beh spin x1.50");
+        s.set_anim(
+            e,
+            Some(crate::engine::scene::AnimState {
+                clip: "rigAction".to_string(),
+                time: 0.25,
+                speed: 1.5,
+            }),
+        )
+        .unwrap();
+        assert_eq!(inspector_lines(&s, Some(e))[14], "anim rigAction 0.25 x1.50");
     }
 
     #[test]

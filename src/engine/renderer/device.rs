@@ -31,8 +31,12 @@ impl Drop for CmdBufferGuard<'_> {
 }
 
 impl Renderer {
-    pub(crate) fn new(window: &Window) -> Result<Self, String> {
+    pub(crate) fn new_with_base(
+        window: &Window,
+        project_base: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
         let mut renderer = Self::init_instance(window)?;
+        renderer.project_base = project_base.map(std::path::Path::to_path_buf);
         renderer.init_swapchain()?;
         renderer.init_render_pass()?;
         renderer.init_command_pool()?;
@@ -883,6 +887,7 @@ impl Renderer {
             screenshot_buffers: Vec::new(),
             screenshot_buffers_memory: Vec::new(),
             screenshot_fences: Vec::new(),
+            project_base: None,
         })
     }
     pub(crate) fn create_shader_module(&self, spirv: &[u32]) -> Result<vk::ShaderModule, String> {

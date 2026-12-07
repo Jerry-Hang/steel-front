@@ -360,8 +360,8 @@ impl Renderer {
     pub(crate) fn init_shadow_pipeline(&mut self) -> Result<(), String> {
         let map_size = crate::engine::lighting::shadow_map_size();
 
-        let vs_spirv = load_spirv("assets/shadow.vert.spv")?;
-        let fs_spirv = load_spirv("assets/shadow.frag.spv")?;
+        let vs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/shadow.vert.spv")?;
+        let fs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/shadow.frag.spv")?;
         let vs_module = self.create_shader_module(&vs_spirv)?;
         let fs_module = self.create_shader_module(&fs_spirv)?;
 

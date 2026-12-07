@@ -2079,7 +2079,11 @@ pub fn generate_city() -> LevelMap {
             s
         }
         Err(e) => {
-            log::info!("props: 未载入（{e}），城市回退纯程序化几何");
+            if crate::syscfg::cfg("RV3D_PROJECT").is_some() {
+                log::debug!("props: 自定义工程启动跳过默认 props（{e}）");
+            } else {
+                log::info!("props: 未载入（{e}），城市回退纯程序化几何");
+            }
             PropSet::default()
         }
     };

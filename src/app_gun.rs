@@ -362,17 +362,12 @@ impl GameApp {
                 .unwrap_or_else(|| self.game.active_weapon_key().to_string()),
             None => self.game.active_weapon_key().to_string(),
         };
-        let load = |k: &String| Self::load_gun_glb(k);
-        // 只在某把枪**首次**入缓存时打一次几何探针，避免每帧刷屏。
-        // 用途：把"枪到底朝屏幕深处还是朝右"从肉眼判断变成一个数——把枪身局部包围盒
-        // 的顶点经真实 fp_gun_matrix 变到世界后，分别投影到相机前向与相机右向，
-        // 跨度大的那个才是枪身实际躺着的方向。肉眼已三次给出互相矛盾的结论。
+        let base_dir = self.game.scene.project_base_dir();
         let first_load = !self.gun_glbs.contains_key(&gkey);
-        // 先 clone 出来结束对 self.gun_glbs 的可变借用，否则下面没法再 &self 取矩阵/相机
         let loaded = self
             .gun_glbs
             .entry(gkey.clone())
-            .or_insert_with(|| load(&gkey))
+            .or_insert_with(|| Self::load_gun_glb_with_base(&gkey, base_dir))
             .clone();
         if first_load {
             if let Some((verts, _)) = &loaded {
@@ -507,7 +502,15 @@ impl GameApp {
         (gun.verts.clone(), gun.indices.clone())
     }
 
+    #[cfg(test)]
     pub(crate) fn load_gun_glb(key: &str) -> Option<(Vec<crate::engine::meshgen::GVertex>, Vec<u32>)> {
+        Self::load_gun_glb_with_base(key, None)
+    }
+
+    pub(crate) fn load_gun_glb_with_base(
+        key: &str,
+        base_dir: Option<&std::path::Path>,
+    ) -> Option<(Vec<crate::engine::meshgen::GVertex>, Vec<u32>)> {
         // 🔬 A/B 开关（2026-10-18）：`RV3D_NO_GUN_GLB=1` 强制走**程序化枪模**。
         // 存在理由：第一人称一直只验过 GLB 枪模（AK-12M 等 16 把），而**无 GLB 的 19 把**
         // 走的是 `meshgen` 程序化图元 + `gun_pipeline`（`cull_mode = BACK` + 无深度）——
@@ -522,10 +525,9 @@ impl GameApp {
         // 而这 35 把枪在 `engine::guns` 里**本来就有各自的程序化模型**（`has_procedural_mesh`
         // 不建网格即可判定），所以这里返回 `None`，让调用方走那条路。
         let stem = Self::gun_glb_stem(key);
-        let path = if crate::engine::asset_source::global()
-            .exists(&format!("assets/guns/{stem}.glb"))
-        {
-            format!("assets/guns/{stem}.glb")
+        let gun_rel = format!("assets/guns/{stem}.glb");
+        let path = if crate::engine::asset_source::exists_with_project_base(base_dir, &gun_rel) {
+            gun_rel
         } else if crate::engine::guns::has_procedural_mesh(key) {
             log::info!("assets: {key} 无 GLB ⇒ 使用本键程序化枪模（不再借用 ak12）");
             return None;
@@ -544,7 +546,7 @@ impl GameApp {
         //
         // 仓库里另外两处是对的（`map.rs::load_map` 走 `read_to_string`、
         // `renderer/helpers.rs::load_spirv` 走 `read`）—— **只有这一处只改了一半**。
-        let bytes = match crate::engine::asset_source::global().read(path) {
+        let bytes = match crate::engine::asset_source::read_with_project_base(base_dir, path) {
             Ok(b) => b,
             Err(e) => {
                 log::info!("assets: 未发现 {path}（{e}），使用程序化枪模");

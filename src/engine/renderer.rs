@@ -1157,6 +1157,8 @@ pub struct Renderer {
     screenshot_buffers_memory: Vec<vk::DeviceMemory>,
     /// 截图读回 fence（每帧 slot 一个，提交拷贝后等待）
     screenshot_fences: Vec<vk::Fence>,
+    /// 可选的自包含工程基准目录（仅 `RV3D_PROJECT` 启动时用于优先定位包内资产）。
+    project_base: Option<std::path::PathBuf>,
 }
 
 

@@ -49,6 +49,20 @@
 /// 构建期内嵌着色器（build.rs 生成 OUT_DIR/shaders.rs）
 pub mod shaders {
     include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
+
+    /// 若磁盘 `.spv` 缺失（如独立黑盒交付目录运行导出包），回退到随二进制同源编译的 SPIR-V 常量。
+    pub fn embedded_spirv(path: &str) -> Option<&'static [u32]> {
+        match path.replace('\\', "/").as_str() {
+            "assets/triangle.vert.spv" => Some(VS_SPIRV),
+            "assets/triangle.frag.spv" => Some(FS_SPIRV),
+            "assets/mesh.spv" => Some(MESH_SPIRV),
+            "assets/hud.vert.spv" => Some(HUD_VS_SPIRV),
+            "assets/hud.frag.spv" => Some(HUD_FS_SPIRV),
+            "assets/shadow.vert.spv" => Some(SHADOW_VS_SPIRV),
+            "assets/shadow.frag.spv" => Some(SHADOW_FS_SPIRV),
+            _ => None,
+        }
+    }
 }
 
 mod engine;

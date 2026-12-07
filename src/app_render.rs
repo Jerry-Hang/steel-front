@@ -719,7 +719,7 @@ impl GameApp {
         last_snapshot: &mut std::collections::HashMap<usize, ([f32; 3], f32, [f32; 4])>,
         corpses: &mut Vec<([f32; 3], f32, [f32; 4], f32)>,
         anim_clock: f32,
-    ) -> Vec<engine::renderer::NpcVisual> {
+    ) -> (Vec<engine::renderer::NpcVisual>, Vec<crate::engine::ai::NpcState>) {
     // NPC 士兵可视化：每个 NPC 由 renderer 展开为 7 段积木人（头/躯干/四肢/枪），
     // 按朝向旋转，阵营配色（红=敌军、蓝=友军/玩家阵营）；
     // 动画字段：移动中摆臂摆腿（步态）、攻击态枪身后坐脉冲
@@ -765,38 +765,49 @@ impl GameApp {
     // 它虽然被上一行的 `is_some()` 守着、**当前不可达**，但那是「同一个字段读两遍」
     // ——中间一旦有人插一行改动字段，就变成 panic。`if let` 把判空与取值合成一次操作，
     // 顺带把扫描基线清干净（**工具常报 1 条已知项 ⇒ 以后没人读它**）。
-    let npc_visuals: Vec<engine::renderer::NpcVisual> = if let Some(client) =
+    let (npc_visuals, npc_states): (
+        Vec<engine::renderer::NpcVisual>,
+        Vec<crate::engine::ai::NpcState>,
+    ) = if let Some(client) =
         game.net_client.as_ref()
     {
-        client
+        let mut visuals = Vec::new();
+        let mut states = Vec::new();
+        for (id, e) in client
             .entities()
             .iter()
             .filter(|(id, e)| **id >= net::NET_PLAYER_BASE || **id == 0 || e.hp > 0.0)
-            .map(|(id, e)| {
-                // 阵营直接取自快照（服务器权威；NpcSnapshot.team 0=Red 1=Blue）
-                let tint = if e.hp > 0.0 {
-                    if e.team == 1 { [0.08, 0.35, 0.98, 1.0] } else { [0.95, 0.12, 0.08, 1.0] }
-                } else {
-                    [0.32, 0.32, 0.32, 1.0]
-                };
-                // 🔴 2026-09-26：这里以前直接用 `e.state.curr`（最新**收到**的那帧），
-                // 于是远端实体按快照频率一顿一顿地跳、包抖动时更明显 ——
-                // `RemotePlayer::delay` 一直是 0，插值器等于没接线。
-                // 现按 `entity_state_at`（客户端内部用"now - 快照间隔"取值）取平滑位置；
-                // 取不到时退回 curr（不改变任何极端情况下的行为）。
-                let st = client
-                    .entity_state_at(*id, client.now())
-                    .unwrap_or(e.state.curr);
-                engine::renderer::NpcVisual {
-                    pos: st.pos,
-                    yaw: st.rot,
-                    tint,
-                    phase: anim_clock,
-                    moving: true,
-                    firing: e.firing,
-                }
-            })
-            .collect()
+        {
+            // 阵营直接取自快照（服务器权威；NpcSnapshot.team 0=Red 1=Blue）
+            let tint = if e.hp > 0.0 {
+                if e.team == 1 { [0.08, 0.35, 0.98, 1.0] } else { [0.95, 0.12, 0.08, 1.0] }
+            } else {
+                [0.32, 0.32, 0.32, 1.0]
+            };
+            // 🔴 2026-09-26：这里以前直接用 `e.state.curr`（最新**收到**的那帧），
+            // 于是远端实体按快照频率一顿一顿地跳、包抖动时更明显 ——
+            // `RemotePlayer::delay` 一直是 0，插值器等于没接线。
+            // 现按 `entity_state_at`（客户端内部用"now - 快照间隔"取值）取平滑位置；
+            // 取不到时退回 curr（不改变任何极端情况下的行为）。
+            let st = client
+                .entity_state_at(*id, client.now())
+                .unwrap_or(e.state.curr);
+            visuals.push(engine::renderer::NpcVisual {
+                pos: st.pos,
+                yaw: st.rot,
+                tint,
+                phase: anim_clock,
+                moving: true,
+                firing: e.firing,
+            });
+            let ai_st = if e.firing {
+                crate::engine::ai::NpcState::Attack
+            } else {
+                crate::engine::ai::NpcState::Chase
+            };
+            states.push(ai_st);
+        }
+        (visuals, states)
     } else {
         // RV3D_NO_NPC_CULL=1：跳过"玩家看不到就不画"的剔除。
         //
@@ -807,13 +818,15 @@ impl GameApp {
         //（`npcvis: 收到 16 个 NPC`，段数 144+128=272），这正是取景一路扑空的真因。
         // 关掉剔除后调试机位才看得到目标。
         let cull = !crate::syscfg::is_set("RV3D_NO_NPC_CULL");
-        game
-        .npcs
-        .iter()
-        .enumerate()
-        // 隔墙透视修复：被障碍物完全遮挡的 NPC 不渲染（`vis[i]` 即该判定）
-        .filter(|(i, _)| !cull || vis.get(*i).copied().unwrap_or(true))
-        .map(|(_, n)| {
+        let mut visuals = Vec::new();
+        let mut states = Vec::new();
+        for (_, n) in game
+            .npcs
+            .iter()
+            .enumerate()
+            // 隔墙透视修复：被障碍物完全遮挡的 NPC 不渲染（`vis[i]` 即该判定）
+            .filter(|(i, _)| !cull || vis.get(*i).copied().unwrap_or(true))
+        {
             let base = last_snapshot
                 .get(&n.id)
                 .map(|(_, _, t)| *t)
@@ -834,24 +847,26 @@ impl GameApp {
             } else {
                 base
             };
-            engine::renderer::NpcVisual {
+            let ai_st = n.state_machine.state();
+            visuals.push(engine::renderer::NpcVisual {
                 pos: n.position,
                 yaw: n.facing,
                 tint,
                 phase: anim_clock,
                 moving: n.speed > 0.5
                     && matches!(
-                        n.state_machine.state(),
+                        ai_st,
                         crate::engine::ai::NpcState::Patrol
                             | crate::engine::ai::NpcState::Chase
                     ),
-                firing: n.state_machine.state() == crate::engine::ai::NpcState::Attack,
-            }
-        })
-        .collect()
+                firing: ai_st == crate::engine::ai::NpcState::Attack,
+            });
+            states.push(ai_st);
+        }
+        (visuals, states)
     };
     // （士兵 GLB 的上传已移到 `Renderer::new` 之后，见那里的注释：
-        npc_visuals
+        (npc_visuals, npc_states)
     }
 
     /// 尸体可视化：每具尸体一份 `NpcVisual`（躺倒姿态，与活体共用 NPC 槽位区）。
@@ -1092,8 +1107,12 @@ crate::engine::ray_tracer::PtParams {
                 }
             }
             if !unskinned.is_empty() && self.prop_set.is_none() {
+                let props_dir = engine::asset_source::project_dir_or_default(
+                    self.game.scene.project_base_dir(),
+                    "assets/props",
+                );
                 self.prop_set = Some(
-                    engine::props::PropSet::load_dir("assets/props")
+                    engine::props::PropSet::load_dir(&props_dir)
                         .map(|mut ps| {
                             ps.sanitize_degenerate_uv();
                             ps
@@ -1155,13 +1174,14 @@ crate::engine::ray_tracer::PtParams {
                 // 列表**懒扫描一次**：目录列举要读盘，不能每帧做。
                 // 扫描失败要留下明确状态（`None` + 一行提示），不能安静显示空列表。
                 if self.asset_browser.is_none() {
-                    self.asset_browser = crate::engine::asset_browser::AssetBrowser::scan(
+                    let props_dir = engine::asset_source::project_dir_or_default(
+                        self.game.scene.project_base_dir(),
                         "assets/props",
-                        8,
-                    )
-                    .ok();
+                    );
+                    self.asset_browser =
+                        crate::engine::asset_browser::AssetBrowser::scan(&props_dir, 8).ok();
                     if self.asset_browser.is_none() {
-                        log::warn!("editable: 资产目录扫描失败（assets/props 不可读）");
+                        log::warn!("editable: 资产目录扫描失败（{props_dir} 不可读）");
                     }
                 }
                 let scale = self.game.hud.ui_scale();
@@ -1323,7 +1343,21 @@ crate::engine::ray_tracer::PtParams {
             // 时重传：一次合并是百万级顶点的 CPU 拷贝，绝不能进每帧路径。
             // 读不到 assets/props 只意味着城市退回纯程序化外观，不是错误。
             if self.prop_set.is_none() {
-                self.prop_set = Some(match engine::props::PropSet::load_dir("assets/props").map(|mut ps| {
+                let props_dir = engine::asset_source::project_dir_or_default(
+                    self.game.scene.project_base_dir(),
+                    "assets/props",
+                );
+                if self.game.custom_project_active {
+                    self.prop_set = Some(
+                        engine::props::PropSet::load_dir(&props_dir)
+                            .map(|mut ps| {
+                                ps.sanitize_degenerate_uv();
+                                ps
+                            })
+                            .unwrap_or_default(),
+                    );
+                } else {
+                self.prop_set = Some(match engine::props::PropSet::load_dir(&props_dir).map(|mut ps| {
             let n = ps.sanitize_degenerate_uv();
             if n > 0 {
                 log::info!("props: {n} 件退化 UV 已清零（整片采样同一格会串到别的贴图）");
@@ -1343,6 +1377,7 @@ crate::engine::ray_tracer::PtParams {
                         Default::default()
                     }
                 });
+                }
             }
             let map_gen = self.game.map_generation();
             // 引擎化 P3j：编辑器实例也走道具渲染路径，于是能看到**真实模型**而不是方块代理。
@@ -1492,27 +1527,67 @@ crate::engine::ray_tracer::PtParams {
                     renderer.set_soldier_joint_poses(Vec::new());
                 }
             } else {
-                let npc_visuals = Self::build_npc_visuals(
+                let (npc_visuals, npc_states) = Self::build_npc_visuals(
                     &mut self.game,
                     &mut self.last_npc_snapshot,
                     &mut self.corpses,
                     self.anim_clock,
                 );
                 renderer.set_npc_visuals(&npc_visuals);
-                let poses = match Self::load_soldier_asset()
+                let cpu_fallback = crate::syscfg::flag("RV3D_NO_GPU_SKIN");
+                let override_t = crate::syscfg::parse::<f32>("RV3D_SKIN_POSE_T");
+                let asset_opt =
+                    Self::load_soldier_asset_with_base(self.game.scene.project_base_dir());
+                let poses = match asset_opt
                     .as_ref()
-                    .and_then(|a| a.skin_data.as_ref())
+                    .and_then(|a| a.skin_data.as_ref().map(|sd| (a, sd)))
                 {
-                    Some(skin) => {
-                        let t = crate::syscfg::parse::<f32>("RV3D_SKIN_POSE_T").unwrap_or_else(|| {
-                            if !self.mode.is_play() {
-                                return 0.0;
+                    Some((asset, skin)) => {
+                        if cpu_fallback {
+                            let primary_state = npc_states
+                                .first()
+                                .copied()
+                                .unwrap_or(crate::engine::ai::NpcState::Idle);
+                            let clip_names = skin.clip_names();
+                            let (clip, _) =
+                                engine::anim::select_npc_clip_for_state(primary_state, &clip_names);
+                            let (_, dur) = skin.clip_channels(clip);
+                            let eval_t = override_t.unwrap_or_else(|| {
+                                if !self.mode.is_play() {
+                                    0.0
+                                } else {
+                                    crate::app_assets::SoldierSkinData::eval_time(
+                                        self.anim_clock,
+                                        1.0,
+                                        dur,
+                                    )
+                                }
+                            });
+                            let upload_key = format!(
+                                "{}#cpu@{clip}@{eval_t:.4}",
+                                Self::default_soldier_path()
+                            );
+                            if self.soldier_mesh_uploaded.as_deref() != Some(upload_key.as_str()) {
+                                let verts = skin.posed_vertices_at_clip(
+                                    &asset.verts,
+                                    &asset.indices,
+                                    clip,
+                                    eval_t,
+                                );
+                                renderer.replace_soldier_mesh(&verts, &asset.indices, None);
+                                self.soldier_mesh_uploaded = Some(upload_key);
                             }
-                            let dur = skin.anim_duration();
-                            if dur > 1e-6 { self.anim_clock.rem_euclid(dur) } else { 0.0 }
-                        });
-                        let mats = skin.pose_matrices_for(skin.default_clip_name(), t);
-                        vec![mats; npc_visuals.len()]
+                            Vec::new()
+                        } else {
+                            let (poses, _stats) = crate::app_assets::evaluate_npc_state_poses(
+                                skin,
+                                &npc_states,
+                                self.anim_clock,
+                                self.mode.is_play(),
+                                override_t,
+                            );
+                            poses
+                        }
                     }
                     None => Vec::new(),
                 };

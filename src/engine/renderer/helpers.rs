@@ -765,13 +765,25 @@ pub(crate) fn terrain_height_at(x: f32, z: f32) -> f32 {
 // ============================================================
 // 渲染器
 // ============================================================
-pub(crate) fn load_spirv(path: &str) -> Result<Vec<u32>, String> {
+pub(crate) fn load_spirv_with_base(
+    base_dir: Option<&std::path::Path>,
+    path: &str,
+) -> Result<Vec<u32>, String> {
     // 2026-10-09：改走资产抽象层（Android 侧将换 AAssetManager，见 engine/asset_source.rs）。
-    let bytes = crate::engine::asset_source::global()
-        .read(path)
-        .map_err(|e| format!("打开着色器文件失败 '{}': {}", path, e))?;
-    let mut cur = std::io::Cursor::new(bytes);
-    util::read_spv(&mut cur).map_err(|e| format!("读取 SPIR-V 文件失败 '{}': {}", path, e))
+    match crate::engine::asset_source::read_with_project_base(base_dir, path) {
+        Ok(bytes) => {
+            let mut cur = std::io::Cursor::new(bytes);
+            util::read_spv(&mut cur).map_err(|e| format!("读取 SPIR-V 文件失败 '{}': {}", path, e))
+        }
+        Err(e) => {
+            if let Some(words) = crate::shaders::embedded_spirv(path) {
+                log::info!("shader: 磁盘未见 '{path}'，改用二进制内嵌同源 SPIR-V（{} words）", words.len());
+                Ok(words.to_vec())
+            } else {
+                Err(format!("打开着色器文件失败 '{}': {}", path, e))
+            }
+        }
+    }
 }
 /// POD → &[u8]（push constants 上传，零外部依赖）
 #[inline]

@@ -460,15 +460,13 @@ impl GameApp {
             }
             crate::engine::editor::InspectorButton::StepAnim => {
                 let sc = self.game.scene();
-                let idx_s = sc.index_of(id).to_string();
-                let cur = sc.anim_of(id).ok().flatten();
-                let clip = cur
-                    .as_ref()
-                    .map(|a| a.clip.clone())
-                    .unwrap_or_else(|| "rigAction".to_string());
-                let next_t = cur.as_ref().map(|a| a.time + 0.25).unwrap_or(0.0).to_string();
-                let speed = cur.as_ref().map(|a| a.speed).unwrap_or(1.0).to_string();
-                self.run_editor_command("scene.set_anim", &[&idx_s, &clip, &next_t, &speed]);
+                let clip_names = Self::entity_glb_clips(sc, id);
+                let refs: Vec<&str> = clip_names.iter().map(String::as_str).collect();
+                let args = crate::engine::editor::inspector_anim_plus_args(sc, id, &refs);
+                self.run_editor_command(
+                    "scene.set_anim",
+                    &[&args[0], &args[1], &args[2], &args[3]],
+                );
             }
             crate::engine::editor::InspectorButton::CycleAtlas => {
                 let sc = self.game.scene();
@@ -567,8 +565,41 @@ impl GameApp {
                 let rate_s = next_rate.to_string();
                 self.run_editor_command("scene.set_behavior", &[&idx_s, next_beh, &rate_s]);
             }
+            crate::engine::editor::InspectorButton::AnimTimeDown => {
+                self.step_inspector_anim_time(id, -0.1);
+            }
+            crate::engine::editor::InspectorButton::AnimTimeUp => {
+                self.step_inspector_anim_time(id, 0.1);
+            }
         }
         true
+    }
+
+    fn entity_glb_clips(
+        scene: &crate::engine::scene::Scene,
+        id: crate::engine::scene::EntityId,
+    ) -> Vec<String> {
+        scene
+            .mesh_of(id)
+            .and_then(|m| {
+                crate::engine::scene_io::list_glb_clips_with_base(scene.project_base_dir(), &m)
+                    .ok()
+            })
+            .map(|(_, list)| list.into_iter().map(|c| c.name).collect())
+            .unwrap_or_default()
+    }
+
+    fn step_inspector_anim_time(&mut self, id: crate::engine::scene::EntityId, delta: f32) {
+        let sc = self.game.scene();
+        let def_clip = Self::entity_glb_clips(sc, id)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "rigAction".to_string());
+        let args = crate::engine::editor::inspector_anim_time_args(sc, id, delta, &def_clip);
+        self.run_editor_command(
+            "scene.set_anim",
+            &[&args[0], &args[1], &args[2], &args[3]],
+        );
     }
 
     /// 编辑态左键：落在**场景树**上就选中那一行，返回是否吃掉点击。

@@ -234,6 +234,57 @@ pub struct AnimationClip {
     pub duration: f32,
 }
 
+/// 按 NPC AI 状态机挑选骨骼动画 clip 名；无对应 clip 时回退首个 clip 并标记 `fallback=true`。
+///
+/// 状态映射：`Idle -> "idle"`、`Patrol|Chase -> "walk"`（或 `"run"`）、`Attack -> "aim"`。
+pub fn select_npc_clip_for_state<'a>(
+    state: crate::engine::ai::NpcState,
+    clip_names: &[&'a str],
+) -> (&'a str, bool) {
+    let preferred: &[&str] = if true { // npc_clip_state_switch
+        match state {
+            crate::engine::ai::NpcState::Idle => &["idle"],
+            crate::engine::ai::NpcState::Patrol | crate::engine::ai::NpcState::Chase => {
+                &["walk", "run"]
+            }
+            crate::engine::ai::NpcState::Attack => &["aim"],
+        }
+    } else {
+        &["idle"]
+    };
+    for &want in preferred {
+        if let Some(&exact) = clip_names.iter().find(|&&name| name == want) {
+            return (exact, false);
+        }
+    }
+    for &want in preferred {
+        if let Some(&ci) = clip_names.iter().find(|&&name| name.eq_ignore_ascii_case(want)) {
+            return (ci, false);
+        }
+    }
+    if let Some(&first) = clip_names.first() {
+        return (first, true);
+    }
+    ("default", true)
+}
+
+/// 同一个 `(NpcState, fallback_clip)` 缺 clip 回退只打印一次日志，避免刷屏。
+pub fn log_npc_clip_fallback_once(state: crate::engine::ai::NpcState, chosen: &str) {
+    use std::sync::{Mutex, OnceLock};
+    static LOGGED: OnceLock<Mutex<std::collections::HashSet<(u8, String)>>> = OnceLock::new();
+    let key = (state as u8, chosen.to_string());
+    let set = LOGGED.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    if let Ok(mut guard) = set.lock() {
+        if guard.insert(key) {
+            log::info!(
+                "npc_anim: 士兵 GLB 缺少状态 {:?} 对应 clip，回退首个 clip '{}'",
+                state,
+                chosen
+            );
+        }
+    }
+}
+
 /// 从 GLB 读全部动画剪辑（按 clip 分组保留名字；无 `animations` 返回空 vec，非错误）。
 pub fn parse_glb_clips(bytes: &[u8]) -> Result<Vec<AnimationClip>, String> {
     if bytes.len() < 20 || &bytes[0..4] != b"glTF" {

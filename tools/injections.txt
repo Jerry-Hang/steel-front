@@ -237,3 +237,8 @@ scene_stats_consistent_updates_and_preserves_edit_dump_hash | src/engine/scene.r
 repo_consistency_allows_single_run_recovery_and_rejects_dirty_assets_after_build | tools/repo_consistency.py |     if after_dirty_paths:  # repo_consistency_after_clean_gate |     if False:  # repo_consistency_after_clean_gate
 project_templates_validate_assets_roundtrip_and_fail_closed | src/engine/scene_io.rs |     if true { // template_asset_validation |     if false { // template_asset_validation
 asset_list_tracks_missing_csv_sort_and_determinism | src/engine/scene_io.rs |     let keep_missing = true; // asset_list_keep_missing |     let keep_missing = false; // asset_list_keep_missing
+
+# ── 2026-12-07 第 15 批（AI 状态驱动骨骼 / 动画预览 / 黑盒交付）──
+npc_state_switches_animation_clip_and_freezes_on_pause | src/engine/anim.rs |     let preferred: &[&str] = if true { // npc_clip_state_switch |     let preferred: &[&str] = if false { // npc_clip_state_switch
+inspector_anim_list_and_anim_plus_cycle_undo | src/engine/editor.rs |     if true { // anim_plus_cycle_clip |     if false { // anim_plus_cycle_clip
+exported_bundle_fails_closed_on_missing_asset_without_panic | src/engine/scene_io.rs |     let bytes = if true { // delivery_asset_fail_closed |     let bytes = if false { // delivery_asset_fail_closed

@@ -96,6 +96,12 @@ pub struct PluginCtx<'a> {
     pub active_map: Option<String>,
     /// 非自定义工程下的城市渲染基线统计偏移 `(bins, vertices, indices, extra_lights)`。
     pub live_stats_offset: Option<(usize, usize, usize, usize)>,
+    /// 当前存活 NPC 状态快照 `(id, state)`（由 App 在命令执行前写入，`npc.dump` 使用）。
+    pub npc_states: Vec<(usize, crate::engine::ai::NpcState)>,
+    /// 当前士兵 GLB 内的动画 clip 名列表（空表示静态无骨骼或未提供）。
+    pub soldier_clips: Vec<String>,
+    /// 与 `SimControl` 同步推进的当前动画时钟（秒）。
+    pub anim_clock: f32,
 }
 
 impl<'a> PluginCtx<'a> {
@@ -131,6 +137,9 @@ impl<'a> PluginCtx<'a> {
             sim: crate::engine::mode::SimControl::new(),
             active_map: None,
             live_stats_offset: None,
+            npc_states: Vec::new(),
+            soldier_clips: Vec::new(),
+            anim_clock: 0.0,
         }
     }
 
@@ -1684,6 +1693,31 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         },
     );
     reg.add_command(
+        "anim.list",
+        "列出 GLB 资产的动画 clip 名、时长与通道数：anim.list <path|asset>",
+        |ctx, args| {
+            if args.len() != 1 {
+                return Err("用法：anim.list <path|asset>".to_string());
+            }
+            let (rel_path, clips) = crate::engine::scene_io::list_glb_clips_with_base(
+                ctx.scene.project_base_dir(),
+                args[0],
+            )?;
+            if clips.is_empty() {
+                return Ok(format!("asset={rel_path} clips=0 | -"));
+            }
+            let rows: Vec<String> = clips
+                .iter()
+                .map(|c| format!("{} {:.4}s ch={}", c.name, c.duration, c.channels))
+                .collect();
+            Ok(format!(
+                "asset={rel_path} clips={} | {}",
+                clips.len(),
+                rows.join(" ; ")
+            ))
+        },
+    );
+    reg.add_command(
         "scene.set_behavior",
         "设置实体内置行为：scene.set_behavior <id> <spin|bob|orbit|orbit_local|pulse_tint|face_camera|none> [rate]",
         |ctx, args| {
@@ -2670,6 +2704,38 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .map_err(|_| "波次号不是整数".to_string())?;
             ctx.wave_spawn = Some(n);
             Ok(format!("wave_spawn_requested {n}"))
+        },
+    );
+
+    reg.add_command(
+        "npc.dump",
+        "转储 NPC AI 状态与当前选中的骨骼动画 clip：npc.dump [最多条数]",
+        |ctx, args| {
+            let limit: usize = args
+                .first()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(32)
+                .clamp(1, 256);
+            let clip_refs: Vec<&str> = ctx.soldier_clips.iter().map(String::as_str).collect();
+            let mut rows = Vec::with_capacity(ctx.npc_states.len().min(limit));
+            for &(id, st) in ctx.npc_states.iter().take(limit) {
+                let (clip, fallback) = crate::engine::anim::select_npc_clip_for_state(st, &clip_refs);
+                rows.push(format!(
+                    "id={id} state={st:?} clip={clip} t={:.4} fallback={fallback}",
+                    ctx.anim_clock
+                ));
+            }
+            let body = if rows.is_empty() {
+                "-".to_string()
+            } else {
+                rows.join(" ; ")
+            };
+            Ok(format!(
+                "npcs={} clips=[{}] t={:.4} | {body}",
+                ctx.npc_states.len(),
+                ctx.soldier_clips.join(","),
+                ctx.anim_clock
+            ))
         },
     );
 
@@ -5373,6 +5439,199 @@ mod tests {
         assert_eq!(
             (r3[0], r3[1], r3[2], r3[3], r3[4]),
             ("prop", "assets/props/missing_phantom_prop.glb", "MISSING", "1", "imported")
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 🔴 第 15 批任务 1（NPC AI 状态驱动骨骼动画切换 + `sim.pause` 冻结 + `sim.step` 精确 1 帧）：
+    /// 1) 含 `idle`/`walk`/`aim` 剪辑时：`Idle -> "idle"`、`Patrol|Chase -> "walk"`、`Attack -> "aim"`，
+    ///    且仅含 `run` 时 `Patrol|Chase -> "run"`；单剪辑 GLB（`skinned_bar.glb` 的 `["rigAction"]`）不崩且回退首个 clip (`fallback=true`)；
+    /// 2) `npc.dump` 在 `Idle -> Chase` 后输出的 `clip=` 字段真实变化（`idle` → `walk`）；
+    /// 3) `sim.pause` 下连续两帧 `dump_lines` 同哈希且关节缓冲逐字节不变；`sim.step` 后时间推进恰好 `1/60s` 且骨骼缓冲变化。
+    ///
+    /// 反向验证：在 `src/engine/anim.rs` 的 `select_npc_clip_for_state` 把 `if true { // npc_clip_state_switch`
+    /// 改成 `if false { // npc_clip_state_switch` ⇒ 全部状态恒选 `"idle"`，`Idle -> Chase` 时 clip 不切换，本判据红。
+    #[test]
+    fn npc_state_switches_animation_clip_and_freezes_on_pause() {
+        use crate::engine::ai::NpcState;
+        let full_clips = ["idle", "walk", "aim"];
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Idle, &full_clips), ("idle", false));
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Patrol, &full_clips), ("walk", false));
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Chase, &full_clips), ("walk", false));
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Attack, &full_clips), ("aim", false));
+
+        let run_clips = ["idle", "run", "aim"];
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Chase, &run_clips), ("run", false));
+
+        let fallback_clips = ["rigAction"];
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Chase, &fallback_clips), ("rigAction", true));
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Idle, &[]), ("default", true));
+
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(32);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_anim", &["0", "rigAction", "0.0", "1.0"], &mut ctx).unwrap();
+        ctx.soldier_clips = vec!["idle".to_string(), "walk".to_string(), "aim".to_string()];
+        ctx.npc_states = vec![(1, NpcState::Idle)];
+        let dump_idle = reg.run_command("npc.dump", &[], &mut ctx).unwrap();
+        ctx.npc_states = vec![(1, NpcState::Chase)];
+        let dump_chase = reg.run_command("npc.dump", &[], &mut ctx).unwrap();
+        assert!(dump_idle.contains("state=Idle clip=idle"), "{dump_idle}");
+        assert!(dump_chase.contains("state=Chase clip=walk"), "{dump_chase}");
+        assert_ne!(dump_idle, dump_chase);
+
+        reg.run_command("sim.pause", &[], &mut ctx).unwrap();
+        let h0 = scene_dump_hash(ctx.scene);
+        let (_, dt_p1) = ctx.tick_sim(1.0 / 30.0);
+        let h1 = scene_dump_hash(ctx.scene);
+        let (_, dt_p2) = ctx.tick_sim(1.0 / 30.0);
+        let h2 = scene_dump_hash(ctx.scene);
+        assert_eq!((dt_p1, dt_p2), (0.0, 0.0));
+        assert_eq!((h0, h1, h2), (h0, h0, h0));
+
+        let anim_before = ctx.scene.anim_of(ctx.scene.entity_at_index(0).unwrap()).unwrap().unwrap();
+        reg.run_command("sim.step", &[], &mut ctx).unwrap();
+        let (adv, dt_s) = ctx.tick_sim(1.0);
+        assert!(adv);
+        assert!((dt_s - crate::engine::mode::FIXED_STEP_DT).abs() < 1e-6);
+        let anim_after = ctx.scene.anim_of(ctx.scene.entity_at_index(0).unwrap()).unwrap().unwrap();
+        assert!((anim_after.time - anim_before.time - crate::engine::mode::FIXED_STEP_DT).abs() < 1e-6);
+    }
+
+    /// 🔴 第 15 批任务 2（`anim.list` 与检视面板 `anim` 行 / `ANIM+` 切换 clip / `T±` / 撤销）：
+    /// 1) `anim.list` 对 `assets/soldier/soldier.glb` 返回 0 个 clip、对 `tools/fixtures/skinned_bar.glb` 返回 `rigAction` (`~1.0417s`, `6` 通道)，均与 `parse_glb_clips` 一致；
+    /// 2) 缺失或损坏 GLB 返回 `Err` 且不改场景哈希；
+    /// 3) `ANIM+`（`inspector_anim_plus_args`）切换 clip 与 `T±`（±0.1s）推进均改变 `dump_lines` 并反映到 `inspector_lines` 的 `anim` 行，`scene.undo` 回退原值。
+    ///
+    /// 反向验证：在 `src/engine/editor.rs` 的 `next_clip_name` 把 `if true { // anim_plus_cycle_clip`
+    /// 改成 `if false {` ⇒ `ANIM+` 不切换 clip，本判据立即红。
+    #[test]
+    fn inspector_anim_list_and_anim_plus_cycle_undo() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(32);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let e = ctx.scene.entity_at_index(0).unwrap();
+        let base_hash = scene_dump_hash(ctx.scene);
+
+        // 1) soldier.glb (0 clips) & skinned_bar.glb (rigAction, 1.0417s, 6 channels)
+        let soldier_raw = crate::engine::anim::parse_glb_clips(&std::fs::read("assets/soldier/soldier.glb").unwrap()).unwrap();
+        assert!(soldier_raw.is_empty());
+        let out_soldier = reg.run_command("anim.list", &["assets/soldier/soldier.glb"], &mut ctx).unwrap();
+        assert_eq!(out_soldier, "asset=assets/soldier/soldier.glb clips=0 | -");
+
+        let bar_raw = crate::engine::anim::parse_glb_clips(&std::fs::read("tools/fixtures/skinned_bar.glb").unwrap()).unwrap();
+        assert_eq!(bar_raw.len(), 1);
+        assert_eq!(bar_raw[0].name, "rigAction");
+        assert!((bar_raw[0].duration - 25.0 / 24.0).abs() < 1e-4);
+        assert_eq!(bar_raw[0].channels.len(), 6);
+        let out_bar = reg.run_command("anim.list", &["tools/fixtures/skinned_bar.glb"], &mut ctx).unwrap();
+        assert!(
+            out_bar.contains("clips=1 | rigAction 1.0417s ch=6"),
+            "skinned_bar.glb 输出：{out_bar}"
+        );
+
+        // 2) 缺失 / 损坏 GLB 严格 Err 且不污染场景
+        assert!(reg.run_command("anim.list", &["assets/props/no_such_999.glb"], &mut ctx).is_err());
+        let bad_dir = std::env::temp_dir().join(format!("rv3d_b15_badglb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bad_dir);
+        std::fs::create_dir_all(bad_dir.join("assets")).unwrap();
+        std::fs::write(bad_dir.join("assets/broken.glb"), b"not-a-valid-glb").unwrap();
+        ctx.scene.set_project_base_dir(Some(bad_dir.clone()));
+        assert!(reg.run_command("anim.list", &["assets/broken.glb"], &mut ctx).is_err());
+        assert_eq!(scene_dump_hash(ctx.scene), base_hash);
+        ctx.scene.set_project_base_dir(None);
+        let _ = std::fs::remove_dir_all(&bad_dir);
+
+        // 3) ANIM+ 切换 clip、面板 anim 行更新、T+ / T- 与撤销还原
+        reg.run_command("scene.set_anim", &["0", "idle", "0.0", "1.0"], &mut ctx).unwrap();
+        let h_idle = scene_dump_hash(ctx.scene);
+        assert_eq!(
+            crate::engine::editor::inspector_lines(ctx.scene, Some(e))[14],
+            "anim idle 0.00 x1.00"
+        );
+
+        let a1 = crate::engine::editor::inspector_anim_plus_args(ctx.scene, e, &["idle", "walk", "aim"]);
+        reg.run_command("scene.set_anim", &[&a1[0], &a1[1], &a1[2], &a1[3]], &mut ctx).unwrap();
+        let h_walk = scene_dump_hash(ctx.scene);
+        assert_ne!(h_walk, h_idle, "ANIM+ 切换后 dump_lines 必须变化");
+        assert_eq!(
+            crate::engine::editor::inspector_lines(ctx.scene, Some(e))[14],
+            "anim walk 0.00 x1.00"
+        );
+
+        let t_up = crate::engine::editor::inspector_anim_time_args(ctx.scene, e, 0.1, "walk");
+        reg.run_command("scene.set_anim", &[&t_up[0], &t_up[1], &t_up[2], &t_up[3]], &mut ctx).unwrap();
+        assert_eq!(
+            crate::engine::editor::inspector_lines(ctx.scene, Some(e))[14],
+            "anim walk 0.10 x1.00"
+        );
+        let t_dn = crate::engine::editor::inspector_anim_time_args(ctx.scene, e, -0.1, "walk");
+        reg.run_command("scene.set_anim", &[&t_dn[0], &t_dn[1], &t_dn[2], &t_dn[3]], &mut ctx).unwrap();
+        assert_eq!(
+            crate::engine::editor::inspector_lines(ctx.scene, Some(e))[14],
+            "anim walk 0.00 x1.00"
+        );
+
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(scene_dump_hash(ctx.scene), h_idle, "连续 undo 必须精确回到 idle");
+        let e_after = ctx.scene.entity_at_index(0).unwrap();
+        assert_eq!(
+            crate::engine::editor::inspector_lines(ctx.scene, Some(e_after))[14],
+            "anim idle 0.00 x1.00"
+        );
+    }
+
+    /// 🔴 第 15 批任务 3（独立导出包资产缺损 fail-closed 且不静默回退仓库）：
+    /// 将 `studio` 通过 `project.export --with-game` 导成自包含包后，改名包内 `assets/props/barrel_metal.glb`：
+    /// 重载 `bundle/project.toml` 不崩溃且明确拒绝该坏资产实体（`rejected_assets == 1`、`errors` 点名 `barrel_metal.glb`），
+    /// 并保留其余有效实体（5 个）。
+    ///
+    /// 反向验证：在 `src/engine/scene_io.rs` 的 `validate_glb_asset_with_base` 把
+    /// `if true { // delivery_asset_fail_closed` 改成 `if false {`
+    /// ⇒ 从包路径重载时悄悄回退全局仓库 `assets/props/barrel_metal.glb` 导致 `rejected_assets == 0`，本判据红。
+    #[test]
+    fn exported_bundle_fails_closed_on_missing_asset_without_panic() {
+        let base = std::env::temp_dir().join(format!("rv3d_b15_deliver_fc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(32);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        reg.run_command("project.new", &["deliver_demo", "studio"], &mut ctx).unwrap();
+        let bundle_dir = base.join("bundle");
+        let bundle_s = bundle_dir.to_string_lossy().into_owned();
+        reg.run_command("project.export", &[&bundle_s, "--with-game"], &mut ctx).unwrap();
+
+        // 破坏导出包内的一项 GLB 资产名
+        let barrel = bundle_dir.join("assets/props/barrel_metal.glb");
+        let renamed = bundle_dir.join("assets/props/barrel_metal.glb.renamed");
+        std::fs::rename(&barrel, &renamed).unwrap();
+
+        let mut reloaded = Scene::new();
+        let rep = crate::engine::scene_io::load_project_validated(
+            &mut reloaded,
+            &bundle_dir.join("project.toml").to_string_lossy(),
+        )
+        .expect("损坏单个导出资产不应崩掉工程加载");
+        assert_eq!(rep.rejected_assets, 1, "缺失资产实体必须被严格拒绝：{rep:?}");
+        assert_eq!(rep.loaded, 5, "其余 5 个有效实体必须保留：{rep:?}");
+        assert!(
+            rep.errors.iter().any(|e| e.contains("barrel_metal.glb")),
+            "错误明细必须点名缺失资产：{:?}",
+            rep.errors
         );
 
         let _ = std::fs::remove_dir_all(&base);

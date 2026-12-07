@@ -904,12 +904,22 @@ pub fn resolve_project_asset_bytes(
     Ok((rel_path, bytes))
 }
 
-/// 校验磁盘/资源包内的真实 GLB 资产是否存在且可解析出顶点与面片（优先工程目录）。
+/// 校验磁盘/资源包内的真实 GLB 资产是否存在且可解析出顶点与面片（自包含包内严禁静默回退全局资产）。
 pub fn validate_glb_asset_with_base(
     base_dir: Option<&std::path::Path>,
     path: &str,
 ) -> Result<(), String> {
-    let (rel_path, bytes) = resolve_project_asset_bytes(base_dir, path)?;
+    let rel_path = if let Some(dir) = base_dir.filter(|d| !d.as_os_str().is_empty()) {
+        normalize_repo_asset_path_with_root(path, dir)
+            .or_else(|_| normalize_repo_asset_path(path))?
+    } else {
+        normalize_repo_asset_path(path)?
+    };
+    let bytes = if true { // delivery_asset_fail_closed
+        crate::engine::asset_source::read_with_strict_project_base(base_dir, &rel_path)?
+    } else {
+        crate::engine::asset_source::read_with_project_base(base_dir, &rel_path)?
+    };
     validate_and_inspect_glb_bytes(rel_path, &bytes).map(|_| ())
 }
 
@@ -2335,6 +2345,71 @@ pub fn asset_dependencies_to_csv(report: &AssetDepReport) -> String {
         ));
     }
     out
+}
+
+/// GLB 内单个动画剪辑的只读摘要（供 `anim.list` 与编辑器 `ANIM+` 共用）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlbClipSummary {
+    pub name: String,
+    pub duration: f32,
+    pub channels: usize,
+}
+
+/// 读取并校验 GLB 内的动画剪辑列表（缺失或损坏严格返回 `Err`，不污染任何状态）。
+pub fn list_glb_clips_with_base(
+    base_dir: Option<&std::path::Path>,
+    raw: &str,
+) -> Result<(String, Vec<GlbClipSummary>), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("用法：anim.list <path|asset>".to_string());
+    }
+    let candidates: Vec<String> =
+        if trimmed.contains('/') || trimmed.contains('\\') || trimmed.ends_with(".glb") {
+            vec![trimmed.to_string()]
+        } else {
+            vec![
+                format!("assets/soldier/{trimmed}.glb"),
+                format!("assets/props/{trimmed}.glb"),
+                format!("assets/guns/{trimmed}.glb"),
+                format!("tools/fixtures/{trimmed}.glb"),
+            ]
+        };
+    let mut last_err = format!("找不到 GLB 资产：{trimmed}");
+    for cand in candidates {
+        let rel = if let Some(dir) = base_dir.filter(|d| !d.as_os_str().is_empty()) {
+            normalize_repo_asset_path_with_root(&cand, dir)
+                .or_else(|_| normalize_repo_asset_path(&cand))
+        } else {
+            normalize_repo_asset_path(&cand)
+        };
+        let rel_path = match rel {
+            Ok(p) => p,
+            Err(e) => {
+                last_err = e;
+                continue;
+            }
+        };
+        match crate::engine::asset_source::read_with_strict_project_base(base_dir, &rel_path) {
+            Ok(bytes) => {
+                crate::engine::assets::parse_glb(&bytes)?;
+                let clips = crate::engine::anim::parse_glb_clips(&bytes)?;
+                let out = clips
+                    .into_iter()
+                    .map(|c| GlbClipSummary {
+                        name: c.name,
+                        duration: c.duration,
+                        channels: c.channels.len(),
+                    })
+                    .collect();
+                return Ok((rel_path, out));
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+    }
+    Err(last_err)
 }
 
 

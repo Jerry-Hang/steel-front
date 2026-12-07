@@ -916,8 +916,9 @@ impl Renderer {
             "网格着色器 maxMeshWorkGroupCount[0] = {}（地面场 65536 按此分块）",
             self.mesh_max_wg_x
         );
-        let mesh_spirv = load_spirv("assets/mesh.spv")?;
-        let fs_spirv = load_spirv("assets/triangle.frag.spv")?;
+        let mesh_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/mesh.spv")?;
+        let fs_spirv =
+            load_spirv_with_base(self.project_base.as_deref(), "assets/triangle.frag.spv")?;
         let mesh_module = self.create_shader_module(&mesh_spirv)?;
         let fs_module = self.create_shader_module(&fs_spirv)?;
 
@@ -1031,8 +1032,8 @@ impl Renderer {
     }
     /// 初始化 HUD 覆盖层：自包含 pipeline（无描述符、depth off、alpha 混合）+ 独立 HOST_VISIBLE 顶点缓冲
     pub(crate) fn init_hud(&mut self) -> Result<(), String> {
-        let vs_spirv = load_spirv("assets/hud.vert.spv")?;
-        let fs_spirv = load_spirv("assets/hud.frag.spv")?;
+        let vs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/hud.vert.spv")?;
+        let fs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/hud.frag.spv")?;
         let vs_module = self.create_shader_module(&vs_spirv)?;
         let fs_module = self.create_shader_module(&fs_spirv)?;
 
@@ -1238,8 +1239,8 @@ impl Renderer {
     /// 逐项兼容，复用主 pass 的管线就是 `VUID-vkCmdDraw-renderPass-02684`（UB）。
     /// 只借用 `hud_pipeline_layout`（同一套着色器 ⇒ 同一套布局，空描述符集 + 空 push constant）。
     pub(crate) fn create_hud_overlay_pipeline(&mut self) -> Result<(), String> {
-        let vs_spirv = load_spirv("assets/hud.vert.spv")?;
-        let fs_spirv = load_spirv("assets/hud.frag.spv")?;
+        let vs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/hud.vert.spv")?;
+        let fs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/hud.frag.spv")?;
         let vs_module = self.create_shader_module(&vs_spirv)?;
         let fs_module = self.create_shader_module(&fs_spirv)?;
         let vs_stage = vk::PipelineShaderStageCreateInfo::default()
