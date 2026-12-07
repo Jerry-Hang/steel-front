@@ -7993,3 +7993,40 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 - **3 对交替 iGPU 无头性能 A/B**（`scripts/ab_pair.sh -Pairs 3 -Secs 12 -ExtraA/B "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：
   - **`after` 中位 `11.40 fps`**（`[11.40, 11.45]`，极差 `0.4%`） vs **`base (be5a474)` 中位 `11.50 fps`**（`[11.25, 11.50]`，极差 `2.2%`），配对差中位数 **`+0.05 fps (+0.44%)`**（落在 ~1% 底噪内，零性能退化）。
 - **门禁与收尾状态**：`AGENTS.md` 更新为 **67** 条生产命令（`grep -c add_command = 70`）与 `claim_coverage 229 / 231`；全套校验与 `cargo test --release` 实测 **1145 passed（lib 1144 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。
+
+---
+
+### 2026-12-07 · 第 13 批（引擎线）收尾：提交自洽闸门 / 局部可组合行为与 `face_camera` / 场景统计（`scene.stats`）
+- **基线与分工**：起自 `439d537`（干净，1145 passed，67 条生产命令，`claim_coverage 229/231`）；按要求仅出改动与结论，**未执行 `git commit` / `git push`**。
+- **环境说明**：本机（Arch Linux）未安装 `vulkan-validation-layers` 且无 root 权限 ⇒ **本机验证层不可用，涉及 VUID 的验收项为「该项不适用」**。
+
+#### 0. 工具闸门：`tools/repo_consistency.py`
+- **改动**：
+  - [repo_consistency.py](file:///home/jerry/Work/steel-front/tools/repo_consistency.py)：实现三步校验（绝不删除 `.spv`：1) `touch build.rs` / `build_spv_rt.rs` + 计时 `cargo build --release`；2) 比对构建前后 `git status --porcelain -- assets/` 与磁盘哈希；3) 调用 `spv_check.check_manifest`）与严格三态退出（`0`=自洽、`1`=不自洽并打印 `<spv> <- <源> [原因]: expect=... actual=...`、`2`=缺 `cargo`/清单等没跑成）；内置 `--self-test` 模拟 0/1/2（含仅靠 Step 2 抓脏的 `# repo_consistency_assets_gate`）。
+  - [commit_guard.py](file:///home/jerry/Work/steel-front/tools/commit_guard.py) / [judge_audit.py](file:///home/jerry/Work/steel-front/tools/judge_audit.py) / [SteelFront.sh](file:///home/jerry/Work/steel-front/SteelFront.sh) / [SteelFront.bat](file:///home/jerry/Work/steel-front/SteelFront.bat) / [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs)：`commit_guard --staged` 在触达 `build.rs` / `build_spv_rt.rs` / `.glsl` / `.spv` / `spv_manifest.txt` 时自动执行（也支持 `--consistency`）；`judge_audit --consistency` 接入同源检查（`# repo_consistency_gate_rc2`）；启动脚本同步补充自洽校验说明（`.bat` 保持纯 ASCII）；新增单测 `repo_consistency_detects_spv_drift_and_missing_cargo`。
+- **验证**：
+  - 干净工作树 `python3 tools/repo_consistency.py` ⇒ **`rc=0`**（`cargo build --release` 耗时 `11.67s`，`before=0 条 after=0 条 build_changed=0`，8 个 `.spv` 匹配）；
+  - 临时在 `build.rs::VERTEX_SHADER_WGSL` 改 1 行未重编 ⇒ **`rc=1`**，准确点名 `assets/triangle.vert.spv <- build.rs::VERTEX_SHADER_WGSL [build_changed+manifest_drift]` 及期望/实际哈希；恢复后重新实测 **`rc=0`**（`11.98s`）；
+  - `python3 tools/inject_check.py --only repo_consistency_detects_spv_drift_and_missing_cargo` ⇒ **RED**；`--self-test` 与缺 `Cargo.toml` 临时仓实测 `rc=2`。
+
+#### 1. 局部可组合行为扩展：`orbit_local` 与 `face_camera`
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_view.rs](file:///home/jerry/Work/steel-front/src/engine/scene_view.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：`BUILTIN_BEHAVIORS` 扩至 6 项，明确行为作用于 `Slot.local`（`# behavior_local_transform`）再经层级矩阵合成世界变换；`orbit_local` 有上层时绕上层局部 Y 轴公转、无上层时与 `orbit` 等价；`face_camera` 仅绕 Y 轴朝向相机（编辑态由 `SceneView::extract_for_camera` 与 `editor_prop_placements_for_camera` 在渲染提取期视觉随动，通过 `# face_camera_no_edit_writeback` 严禁写回场景数据，播放态由 `sync_face_camera` 同步且静止相机连续帧稳定）；`next_behavior_preset` 与 `scene.set_behavior` 用法同步更新。
+- **验证**：
+  - 双单测 + `inject_check.py` 实测双 **RED**：`composable_local_behaviors_follow_parent_transform`（上层 yaw 90° 下 `orbit_local` 世界位移随转、roll 90° 下 `bob` 沿 `-X`、无上层与 `orbit` 等价）与 `face_camera_orients_visually_without_mutating_edit_dump_and_is_stable_in_play`（编辑态多方位 `dump_lines` 哈希逐位不动而提取期 Y 朝向随相机变、播放态静止相机连续 5 帧 Y 朝向稳定一致）。
+  - 无头 iGPU 视觉取证（`1280x720`, `RV3D_NO_HUD=1`, `orbit_local rate=1.0`, `sim.step × 15`）：上层 yaw `0°`（子世界 `(-0.000000,0.000000,-2.200000)`）vs yaw `90°`（子世界 `(-2.199999,0.000000,0.000000)`），逐像素差异 **`34,552 / 921,600 (3.749%)`**, `diff_bbox=(423, 192, 875, 390)`, `max_channel=205`。
+
+#### 2. 场景只读统计：`scene.stats` / `#stats` / 检视面板底端 2 行
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [renderer/frame.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/frame.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs) / [app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs)：新增 `SceneStats`（`entities`、`prop_buckets`、`vertices`、`indices`、`material_variants`、`lights`，含 GLB 顶点/索引缓存与 `# scene_stats_sync`）；注册 `scene.stats` 命令（`68` 条生产命令）并在 `scene.dump` 追加 `#stats ...`（保持 `scene_io::dump_lines` 精确行集与 `RV3D_EDIT_PROOF` 语义不变）；检视面板底端新增 2 行紧凑统计 `inspector_stats_lines` / `panel_quads_with_stats`（每行 ≤24 字符，16px 行距置于按钮行上方）；城市模式经 `city_stats_offset` 叠加渲染器实测桶/顶点/索引与点光源计数，自定义工程直接从 `Scene` 即时计算。
+- **验证**：
+  - 单测 + `inject_check.py` 实测 **RED**：`scene_stats_consistent_updates_and_preserves_edit_dump_hash`。
+  - 无头 iGPU 活进程取证（`1280x720`）：自定义工程 AIPC 实测 `entities=2 prop_buckets=2 vertices=8673 indices=27345 material_variants=2 lights=2`（间隔 0.5s 重查逐字符相同、`scene.dump` 含 `#stats`），城市模式实测 `entities=2 prop_buckets=367 vertices=1092148 indices=3229062 material_variants=0 lights=4`；`RV3D_EDIT_PROOF=1` 连续 180 帧编辑态刷面板期间 `frame=60/120/180` 全部冻结在 `bytes=475 hash=50fe9a134ad9ee93`；HUD 截图实测两行统计显示清晰不重叠。
+
+#### 3. 基线零差异、交替性能 A/B 与门禁汇总
+- **基线零退化对照**（`439d537` vs 改后，`RV3D_GPU=igpu RV3D_HEADLESS=1 RV3D_NO_HUD=1`, `1280x720`）：
+  - 默认城市（`RV3D_CAM=fly:0,1.6,0:0,0`）：**`0 / 921,600 (0.000%)`**, `max_channel=0`；
+  - 默认士兵 GPU（`RV3D_NPC_CAM=0`, `RV3D_SKIN_POSE_T=0.0`）：**`0 / 921,600 (0.000%)`**；士兵 GPU vs CPU 回退：**`0 / 921,600 (0.000%)`**。
+- **3 对交替 iGPU 无头性能 A/B**（`scripts/ab_pair.sh -Pairs 3 -Secs 12 -ExtraA/B "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：
+  - **`after` 中位 `10.80 fps`**（极差 `3.3%`） vs **`base (439d537)` 中位 `10.90 fps`**（极差 `8.1%`），配对差中位数 **`+0.10 fps (+0.93% of after)`**（落在 ~1% 底噪内，无渲染性能退化）。
+- **门禁与收尾状态**：`AGENTS.md` 更新为 **68** 条生产命令（`grep -c add_command = 71`）与 `claim_coverage 233 / 235`；全套校验与 `cargo test --release` 实测 **1149 passed（lib 1148 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。

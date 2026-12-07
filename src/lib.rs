@@ -292,6 +292,8 @@ struct GameApp {
     /// 待处理的 GLB 热重载请求队列与立即重传标志（道具套件就绪后原位替换并刷新缓冲）。
     reload_queue: Vec<String>,
     prop_force_rebuild: bool,
+    /// 非自定义工程下的城市渲染统计基线（bins, vertices, indices, extra_lights）。
+    city_stats_offset: (usize, usize, usize, usize),
     /// 场景树过滤口径（全部 / 只看可编辑）。默认只看可编辑：编辑器的工作对象。
     tree_filter: crate::engine::editor::TreeFilter,
     /// 场景树滚动起点（行下标）。窗口函数会夹紧，所以这里可以放心加减。

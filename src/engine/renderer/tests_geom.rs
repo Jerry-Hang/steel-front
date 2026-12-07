@@ -3839,3 +3839,67 @@ fn spv_check_detects_manifest_drift_and_missing_manifest_as_distinct_states() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// 🔴 第 13 批任务 0（反向验证：把 `tools/judge_audit.py` 里 `# repo_consistency_gate_rc2`
+/// 的 `if rc == 2:` 改为 `if False:` ⇒ 本判据立即红；`repo_consistency.py` 内部另含
+/// `--self-test` 对 `# repo_consistency_assets_gate` 验证）：
+/// `repo_consistency.py --self-test` 必须在隔离临时仓内验证 0（自洽）/ 1（构建修改 assets 或清单漂移）/
+/// 2（缺 cargo 或缺清单）三种退出态，且 `judge_audit --consistency` 面对缺失 `Cargo.toml` 目录返回 2。
+#[test]
+fn repo_consistency_detects_spv_drift_and_missing_cargo() {
+    let out = std::process::Command::new("python3")
+        .args(["tools/repo_consistency.py", "--self-test"])
+        .output()
+        .expect("运行 repo_consistency.py --self-test 失败");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "repo_consistency --self-test 应返回 0：\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let tmp = std::env::temp_dir().join(format!("rc_missing_root_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("src")).unwrap();
+    std::fs::create_dir_all(tmp.join("assets/rt")).unwrap();
+    std::fs::create_dir_all(tmp.join("tools")).unwrap();
+    std::fs::write(tmp.join("src/dummy.rs"), "#[test]\nfn ok() { assert_eq!(2, 2); }\n").unwrap();
+    for entry in std::fs::read_dir("assets").unwrap() {
+        let p = entry.unwrap().path();
+        if p.extension().and_then(|e| e.to_str()) == Some("spv") {
+            std::fs::copy(&p, tmp.join("assets").join(p.file_name().unwrap())).unwrap();
+        }
+    }
+    if let Ok(rt_dir) = std::fs::read_dir("assets/rt") {
+        for entry in rt_dir {
+            let p = entry.unwrap().path();
+            if p.extension().and_then(|e| e.to_str()) == Some("spv") {
+                std::fs::copy(&p, tmp.join("assets/rt").join(p.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    std::fs::copy("tools/spv_manifest.txt", tmp.join("tools/spv_manifest.txt")).unwrap();
+    let miss = std::process::Command::new("python3")
+        .arg("tools/repo_consistency.py")
+        .env("REPO_CONSISTENCY_ROOT", &tmp)
+        .output()
+        .expect("运行 repo_consistency.py 失败");
+    assert_eq!(
+        miss.status.code(),
+        Some(2),
+        "缺少 Cargo.toml 时 repo_consistency 必须退出 2：\n{}",
+        String::from_utf8_lossy(&miss.stdout)
+    );
+    let judge_miss = std::process::Command::new("python3")
+        .args(["tools/judge_audit.py", "--consistency"])
+        .env("JUDGE_AUDIT_ROOT", &tmp)
+        .output()
+        .expect("运行 judge_audit.py --consistency 失败");
+    assert_eq!(
+        judge_miss.status.code(),
+        Some(2),
+        "缺少 Cargo.toml 时 judge_audit --consistency 必须返回 2（不能假通过）：\n{}",
+        String::from_utf8_lossy(&judge_miss.stdout)
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

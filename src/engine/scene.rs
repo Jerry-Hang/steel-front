@@ -131,7 +131,29 @@ pub struct AnimState {
 }
 
 /// 引擎内置行为列表（非解释器，最小确定性组件入口）。
-pub const BUILTIN_BEHAVIORS: [&str; 4] = ["spin", "bob", "orbit", "pulse_tint"];
+///
+/// 所有内置行为均**作用在局部变换（`Slot.local`）或局部材质**上，
+/// 再通过节点层级矩阵（`world_matrix = parent_world * local`）合成世界变换。
+pub const BUILTIN_BEHAVIORS: [&str; 6] = [
+    "spin",
+    "bob",
+    "orbit",
+    "orbit_local",
+    "pulse_tint",
+    "face_camera",
+];
+
+/// 计算仅绕 Y 轴朝向相机的偏航角（弧度），使局部 `+Z` 对准相机水平方位。
+#[inline]
+pub fn billboard_y_yaw(world_pos: Vec3, cam_pos: Vec3) -> Option<f32> {
+    let dx = cam_pos.x - world_pos.x;
+    let dz = cam_pos.z - world_pos.z;
+    if !dx.is_finite() || !dz.is_finite() || dx * dx + dz * dz <= 1e-8 {
+        None
+    } else {
+        Some(dx.atan2(dz))
+    }
+}
 
 /// 判断行为名是否为受支持的内置行为。
 pub fn is_valid_behavior(name: &str) -> bool {
@@ -641,7 +663,30 @@ impl Scene {
         }
     }
 
+    fn ancestor_world_rotation(&self, id: EntityId) -> Quat {
+        let mut chain = Vec::new();
+        let mut cur = self.slot(id).ok().and_then(|s| s.parent);
+        let mut guard = 0usize;
+        while let Some(p) = cur {
+            chain.push(p);
+            cur = self.slot(p).ok().and_then(|s| s.parent);
+            guard += 1;
+            if guard > self.slots.len() + 1 {
+                break;
+            }
+        }
+        let mut rot = Quat::IDENTITY;
+        for p in chain.iter().rev() {
+            if let Ok(s) = self.slot(*p) {
+                rot = (rot * s.local.rotation).normalize();
+            }
+        }
+        rot
+    }
+
     /// 播放态按 `dt` 推进场景内全部实体的内置行为（编辑态或暂停保持静止，与动画时间轴共用 sim 门控）。
+    ///
+    /// 所有内置行为严格作用在 `Slot.local`（局部变换），由层级矩阵合成世界位移与世界旋转。
     pub fn step_behaviors(&mut self, play: bool, dt: f32) {
         if !play { // behavior_edit_gate
             return;
@@ -649,21 +694,40 @@ impl Scene {
         if !dt.is_finite() || dt <= 0.0 {
             return;
         }
-        for slot in &mut self.slots {
-            if !slot.alive || slot.readonly {
+        let n = self.slots.len();
+        for idx in 0..n {
+            let (id, alive, readonly, beh_opt, rate_raw, t0, has_parent, local_pos) = {
+                let s = &self.slots[idx];
+                (
+                    EntityId {
+                        index: idx as u32,
+                        generation: s.generation,
+                    },
+                    s.alive,
+                    s.readonly,
+                    s.behavior.clone(),
+                    s.behavior_rate,
+                    s.behavior_time,
+                    s.parent.is_some(),
+                    s.local.translation,
+                )
+            };
+            if !alive || readonly {
                 continue;
             }
-            let Some(beh) = slot.behavior.as_deref() else {
+            let Some(beh) = beh_opt.as_deref() else {
                 continue;
             };
-            let rate = if slot.behavior_rate.is_finite() && slot.behavior_rate > 0.0 {
-                slot.behavior_rate
+            let rate = if rate_raw.is_finite() && rate_raw > 0.0 {
+                rate_raw
             } else {
                 1.0
             };
-            let t0 = slot.behavior_time;
             let t1 = t0 + dt;
             let tau_r = std::f32::consts::TAU * rate;
+            let _parent_rot = self.ancestor_world_rotation(id);
+            let beh_frame = Quat::IDENTITY; // behavior_local_transform
+            let slot = &mut self.slots[idx];
             match beh { // behavior_step_body
                 "spin" => {
                     let angle = tau_r * dt;
@@ -672,13 +736,23 @@ impl Scene {
                 }
                 "bob" => {
                     let dy = 0.35 * ((tau_r * t1).sin() - (tau_r * t0).sin());
-                    slot.local.translation.y += dy;
+                    slot.local.translation += beh_frame * Vec3::new(0.0, dy, 0.0);
                 }
                 "orbit" => {
                     let dx = 0.60 * ((tau_r * t1).cos() - (tau_r * t0).cos());
                     let dz = 0.60 * ((tau_r * t1).sin() - (tau_r * t0).sin());
-                    slot.local.translation.x += dx;
-                    slot.local.translation.z += dz;
+                    slot.local.translation += beh_frame * Vec3::new(dx, 0.0, dz);
+                }
+                "orbit_local" => {
+                    let delta = if has_parent && local_pos.x.hypot(local_pos.z) > 1e-4 {
+                        let angle = tau_r * dt;
+                        (glam::Quat::from_rotation_y(angle) * local_pos) - local_pos
+                    } else {
+                        let dx = 0.60 * ((tau_r * t1).cos() - (tau_r * t0).cos());
+                        let dz = 0.60 * ((tau_r * t1).sin() - (tau_r * t0).sin());
+                        Vec3::new(dx, 0.0, dz)
+                    };
+                    slot.local.translation += beh_frame * delta;
                 }
                 "pulse_tint" => {
                     let g0 = 0.6 + 0.4 * (tau_r * t0).cos();
@@ -688,9 +762,46 @@ impl Scene {
                         *c *= ratio;
                     }
                 }
+                "face_camera" => {
+                    // 仅绕 Y 轴朝向在播放态经 sync_face_camera 更新，在编辑态仅于渲染提取期计算。
+                }
                 _ => {}
             }
             slot.behavior_time = t1;
+        }
+    }
+
+    /// 播放态把 `face_camera` 实体的局部 Y 朝向同步到对准 `cam_pos`；编辑态严禁写回 `Slot.local`。
+    pub fn sync_face_camera(&mut self, play: bool, cam_pos: Vec3) {
+        if !play { // face_camera_no_edit_writeback
+            return;
+        }
+        let n = self.slots.len();
+        for idx in 0..n {
+            let (id, alive, readonly, is_face_cam) = {
+                let s = &self.slots[idx];
+                (
+                    EntityId {
+                        index: idx as u32,
+                        generation: s.generation,
+                    },
+                    s.alive,
+                    s.readonly,
+                    s.behavior.as_deref() == Some("face_camera"),
+                )
+            };
+            if !alive || readonly || !is_face_cam {
+                continue;
+            }
+            let Ok(world_pos) = self.world_matrix(id).map(|m| m.w_axis.truncate()) else {
+                continue;
+            };
+            let Some(yaw) = billboard_y_yaw(world_pos, cam_pos) else {
+                continue;
+            };
+            let parent_rot = self.ancestor_world_rotation(id);
+            let local_rot = (parent_rot.inverse() * glam::Quat::from_rotation_y(yaw)).normalize();
+            self.slots[idx].local.rotation = local_rot;
         }
     }
 
@@ -910,6 +1021,158 @@ impl Scene {
             rotation,
             scale,
         })
+    }
+
+    /// 渲染提取期使用的世界变换：对 `face_camera` 实体按当前相机位置仅绕 Y 轴朝向相机，
+    /// 不写回场景数据（保证编辑态下 `dump_lines` 哈希永不变动）。
+    pub fn world_transform_for_camera(
+        &self,
+        id: EntityId,
+        cam_pos: Option<Vec3>,
+    ) -> Result<Transform, SceneError> {
+        let mut wt = self.world_transform(id)?;
+        if let Some(cam) = cam_pos {
+            if self.behavior_of(id).ok().flatten().as_deref() == Some("face_camera") {
+                if let Some(yaw) = billboard_y_yaw(wt.translation, cam) {
+                    wt.rotation = Quat::from_rotation_y(yaw);
+                }
+            }
+        }
+        Ok(wt)
+    }
+
+    /// 渲染提取期使用的世界矩阵（见 `world_transform_for_camera`）。
+    pub fn world_matrix_for_camera(
+        &self,
+        id: EntityId,
+        cam_pos: Option<Vec3>,
+    ) -> Result<Mat4, SceneError> {
+        if let Some(cam) = cam_pos {
+            if self.behavior_of(id).ok().flatten().as_deref() == Some("face_camera") {
+                return Ok(self.world_transform_for_camera(id, Some(cam))?.matrix());
+            }
+        }
+        self.world_matrix(id)
+    }
+}
+
+fn cached_glb_geometry_counts(path: &str) -> Option<(usize, usize)> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<(usize, usize)>>>> = OnceLock::new();
+    let norm = path.trim().replace('\\', "/");
+    if norm.is_empty() {
+        return None;
+    }
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&norm) {
+            return *hit;
+        }
+    }
+    let counts = crate::engine::asset_source::global()
+        .read(&norm)
+        .ok()
+        .and_then(|raw| crate::engine::assets::parse_glb(&raw).ok())
+        .map(|m| (m.verts.len(), m.indices.len()));
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(norm, counts);
+    }
+    counts
+}
+
+/// 场景只读统计快照（供 `scene.stats`、`scene.dump` 与编辑器检视面板共用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SceneStats {
+    pub entities: usize,
+    pub prop_buckets: usize,
+    pub vertices: usize,
+    pub indices: usize,
+    pub material_variants: usize,
+    pub lights: usize,
+}
+
+impl SceneStats {
+    /// 按 `Scene` 当前状态计算确定性统计（`prop_buckets` 按 10m 空间格与 `atlas_cell` 去重分桶）。
+    pub fn from_scene(scene: &Scene) -> Self {
+        const BUCKET_CELL_M: f32 = 10.0;
+        let mut entities = 0usize;
+        let mut vertices = 0usize;
+        let mut indices = 0usize;
+        let mut lights = 1usize; // 太阳方向光始终存在（自定义或默认）
+        let mut buckets: std::collections::BTreeSet<(i32, i32, Option<(u8, u8)>, bool)> =
+            std::collections::BTreeSet::new();
+        let mut mats: std::collections::BTreeSet<Option<(u8, u8)>> =
+            std::collections::BTreeSet::new();
+        for (id, local) in scene.iter_alive() {
+            if true { // scene_stats_sync
+                entities += 1;
+                if !scene.is_visible(id) {
+                    continue;
+                }
+                if scene.emissive_of(id).unwrap_or(0.0) > 0.0 {
+                    lights += 1;
+                }
+                let ac = scene.atlas_cell_of(id).ok().flatten();
+                mats.insert(ac);
+                let mesh = scene.mesh_of(id);
+                let w = scene
+                    .world_matrix(id)
+                    .map(|m| m.w_axis.truncate())
+                    .unwrap_or(local.translation);
+                let cx = (w.x / BUCKET_CELL_M).floor() as i32;
+                let cz = (w.z / BUCKET_CELL_M).floor() as i32;
+                buckets.insert((cx, cz, ac, mesh.is_some()));
+                match mesh {
+                    Some(ref path) => {
+                        if let Some((vc, ic)) = cached_glb_geometry_counts(path) {
+                            vertices += vc;
+                            indices += ic;
+                        }
+                    }
+                    None => {
+                        // 未绑网格的可见实体走 SceneView 单位立方代理（24 顶点 / 36 索引）。
+                        vertices += 24;
+                        indices += 36;
+                    }
+                }
+            }
+        }
+        Self {
+            entities,
+            prop_buckets: buckets.len(),
+            vertices,
+            indices,
+            material_variants: mats.len(),
+            lights,
+        }
+    }
+
+    /// 叠加城市模式渲染器基线统计（仅非自定义工程时使用，避免重复计数）。
+    pub fn with_live_offset(
+        mut self,
+        prop_buckets: usize,
+        vertices: usize,
+        indices: usize,
+        extra_lights: usize,
+    ) -> Self {
+        self.prop_buckets += prop_buckets;
+        self.vertices += vertices;
+        self.indices += indices;
+        self.lights += extra_lights;
+        self
+    }
+
+    pub fn format_kv(&self) -> String {
+        format!(
+            "entities={} prop_buckets={} vertices={} indices={} material_variants={} lights={}",
+            self.entities,
+            self.prop_buckets,
+            self.vertices,
+            self.indices,
+            self.material_variants,
+            self.lights
+        )
     }
 }
 

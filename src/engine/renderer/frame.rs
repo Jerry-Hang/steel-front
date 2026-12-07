@@ -16,6 +16,14 @@ impl Renderer {
             self.last_terrain_lod_name,
         )
     }
+    /// 当前已上传道具缓冲的桶数、顶点数与索引数（供 `scene.stats` / 编辑器统计使用）。
+    pub(crate) fn prop_geo_counts(&self) -> (usize, usize, usize) {
+        (
+            self.prop_bins.len(),
+            self.prop_vertex_count as usize,
+            self.prop_index_count as usize,
+        )
+    }
     pub(crate) fn perf_snapshot(&self) -> PerfSnapshot {
         PerfSnapshot {
             frame_us: self.last_frame_us,

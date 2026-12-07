@@ -148,6 +148,11 @@ impl GameApp {
             ctx.edit_mode = edit_mode;
             ctx.sim = self.sim;
             ctx.active_map = active_map;
+            ctx.live_stats_offset = if !self.game.custom_project_active {
+                Some(self.city_stats_offset)
+            } else {
+                None
+            };
             aipc.pump(|name, args| {
                 let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
                 plugins.run_command(name, &argv, &mut ctx)
@@ -295,6 +300,9 @@ impl GameApp {
                 }
                 self.camera.pitch = pitch;
             }
+            self.game
+                .scene
+                .sync_face_camera(advance, self.camera.position());
             // 🔴 NPC 机位**必须放在 cam_override 之后**：否则同时给 `RV3D_CAM` 时，
             // 上面那段 fly: 会把它整个覆盖掉 —— 第 16 轮就是这么白跑一次的
             // （无告警、没报错，画面一直是 fly: 那个远景）。
@@ -782,6 +790,9 @@ impl GameApp {
         // 这种半推进状态，是编辑器里最难查的一类 bug。
         self.game.scene.step_animations(sim_advance, sim_dt);
         self.game.scene.step_behaviors(sim_advance, sim_dt);
+        self.game
+            .scene
+            .sync_face_camera(sim_advance, self.camera.position());
         if sim_advance {
             self.game.update(sim_dt, &self.camera);
         }

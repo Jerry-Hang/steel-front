@@ -102,6 +102,7 @@ pub fn panel_quads_multi(
 }
 
 /// 完整版场景树 + 检视面板 quad 生成（可附带数值直接输入状态）。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn panel_quads_with_edit(
     scene: &Scene,
@@ -112,6 +113,32 @@ pub fn panel_quads_with_edit(
     screen_h: f32,
     ui_scale: f32,
     num_edit: Option<&InspectorNumericEdit>,
+) -> Vec<Quad> {
+    panel_quads_with_stats(
+        scene,
+        selections,
+        filter,
+        scroll,
+        screen_w,
+        screen_h,
+        ui_scale,
+        num_edit,
+        None,
+    )
+}
+
+/// 完整版场景树 + 检视面板 quad 生成（支持传入含城市基线的实时 `SceneStats`）。
+#[allow(clippy::too_many_arguments)]
+pub fn panel_quads_with_stats(
+    scene: &Scene,
+    selections: &[EntityId],
+    filter: TreeFilter,
+    scroll: usize,
+    screen_w: f32,
+    screen_h: f32,
+    ui_scale: f32,
+    num_edit: Option<&InspectorNumericEdit>,
+    stats: Option<&crate::engine::scene::SceneStats>,
 ) -> Vec<Quad> {
     let primary = selections.first().copied();
     let mut q = Vec::new();
@@ -203,8 +230,12 @@ pub fn panel_quads_with_edit(
             &mut q,
         );
     }
-    // 底部：检视块（选中实体的坐标 / 层级 / 可见性 / 材质 / 变换与光照与层级按钮）
+    // 底部：检视块（选中实体的坐标 / 层级 / 可见性 / 材质 / 变换 + 2 行场景统计 + 层级按钮）
     let lines = inspector_lines_with_edit(scene, primary, num_edit);
+    let stats_val = stats
+        .copied()
+        .unwrap_or_else(|| crate::engine::scene::SceneStats::from_scene(scene));
+    let stat_lines = inspector_stats_lines(&stats_val);
     let can_edit_mat = primary
         .is_some_and(|id| scene.is_alive(id) && !scene.is_readonly(id));
     let btn_reserve = if can_edit_mat {
@@ -212,13 +243,26 @@ pub fn panel_quads_with_edit(
     } else {
         0.0
     };
-    let base_y = h - ROW_H * 1.5 * s - btn_reserve - (lines.len() as f32 - 1.0) * ROW_H * s;
+    let line_step = if primary.is_some() { 16.0 * s } else { ROW_H * s };
+    let total_lines = lines.len() + stat_lines.len();
+    let bottom_y = h - ROW_H * 1.5 * s - btn_reserve;
+    let base_y = bottom_y - total_lines.saturating_sub(1) as f32 * line_step;
     for (i, line) in lines.iter().enumerate() {
         crate::ui::render_text(
             line,
             x + PAD * s,
-            base_y + i as f32 * ROW_H * s,
+            base_y + i as f32 * line_step,
             if i == 0 { HEAD } else { BODY },
+            text_scale,
+            &mut q,
+        );
+    }
+    for (k, sline) in stat_lines.iter().enumerate() {
+        crate::ui::render_text(
+            sline,
+            x + PAD * s,
+            base_y + (lines.len() + k) as f32 * line_step,
+            HEAD,
             text_scale,
             &mut q,
         );
@@ -698,6 +742,31 @@ pub fn inspector_lines_with_edit(
     ]
 }
 
+fn fmt_compact_stat_count(n: usize) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 10_000 {
+        format!("{}k", n / 1_000)
+    } else {
+        n.to_string()
+    }
+}
+
+/// 检视面板底端 2 行场景统计文字（每行控制在 24 字符以内，适配 320px 面板宽度）。
+pub fn inspector_stats_lines(stats: &crate::engine::scene::SceneStats) -> [String; 2] {
+    [
+        format!(
+            "stat e{} b{} m{} l{}",
+            stats.entities, stats.prop_buckets, stats.material_variants, stats.lights
+        ),
+        format!(
+            "geo v{} i{}",
+            fmt_compact_stat_count(stats.vertices),
+            fmt_compact_stat_count(stats.indices)
+        ),
+    ]
+}
+
 /// 检视面板可直接数值编辑的变换字段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorField {
@@ -854,7 +923,15 @@ pub enum InspectorButton {
 
 /// 检视面板与 `scene.set_behavior` 共用的行为预设循环表。
 pub fn next_behavior_preset(cur: Option<&str>) -> (&'static str, f32) {
-    let presets: [&str; 5] = ["spin", "bob", "orbit", "pulse_tint", "none"];
+    let presets: [&str; 7] = [
+        "spin",
+        "bob",
+        "orbit",
+        "orbit_local",
+        "pulse_tint",
+        "face_camera",
+        "none",
+    ];
     let next = match cur {
         None => presets[0],
         Some(c) => {

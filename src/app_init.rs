@@ -101,6 +101,7 @@ impl GameApp {
             bake_queue: Vec::new(),
             reload_queue: Vec::new(),
             prop_force_rebuild: false,
+            city_stats_offset: (0, 0, 0, 0),
             tree_filter: crate::engine::editor::TreeFilter::Editable,
             tree_scroll: 0,
             undo: crate::engine::undo::UndoStack::new(64),

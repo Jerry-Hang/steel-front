@@ -226,3 +226,9 @@ scene_behavior_roundtrips_undoes_and_steps_play_vs_edit | src/engine/scene.rs | 
 scene_behavior_edit_mode_gate_guard | src/engine/scene.rs |         if !play { // behavior_edit_gate |         if false {
 prefab_save_instantiate_roundtrips_remaps_parent_translates_fails_closed_and_exports | src/engine/scene_io.rs |         if let Some(np) = mapped_parent.filter(|_| true) { // prefab_parent_remap |         if let Some(np) = mapped_parent.filter(|_| false) {
 project_export_with_game_bundles_four_game_categories_runner_and_checksums | src/engine/scene_io.rs |         if true { // export_with_game_atlas |         if false {
+
+# ── 2026-12-07 第 13 批（提交自洽闸门 / 局部可组合行为 / 场景统计）──
+repo_consistency_detects_spv_drift_and_missing_cargo | tools/judge_audit.py |         if rc == 2:  # repo_consistency_gate_rc2 |         if False:  # repo_consistency_gate_rc2
+composable_local_behaviors_follow_parent_transform | src/engine/scene.rs |             let beh_frame = Quat::IDENTITY; // behavior_local_transform |             let beh_frame = _parent_rot.inverse(); // behavior_local_transform
+face_camera_orients_visually_without_mutating_edit_dump_and_is_stable_in_play | src/engine/scene.rs |         if !play { // face_camera_no_edit_writeback |         if false { // face_camera_no_edit_writeback
+scene_stats_consistent_updates_and_preserves_edit_dump_hash | src/engine/scene.rs |             if true { // scene_stats_sync |             if false { // scene_stats_sync

@@ -94,6 +94,8 @@ pub struct PluginCtx<'a> {
     pub sim: crate::engine::mode::SimControl,
     /// 当前加载的关卡地图路径（`project.export --with-game` 使用）。
     pub active_map: Option<String>,
+    /// 非自定义工程下的城市渲染基线统计偏移 `(bins, vertices, indices, extra_lights)`。
+    pub live_stats_offset: Option<(usize, usize, usize, usize)>,
 }
 
 impl<'a> PluginCtx<'a> {
@@ -128,6 +130,7 @@ impl<'a> PluginCtx<'a> {
             reload_requests: Vec::new(),
             sim: crate::engine::mode::SimControl::new(),
             active_map: None,
+            live_stats_offset: None,
         }
     }
 
@@ -142,6 +145,13 @@ impl<'a> PluginCtx<'a> {
         let (adv, dt) = self.sim.next_step(mode, raw_dt);
         self.scene.step_animations(adv, dt);
         self.scene.step_behaviors(adv, dt);
+        (adv, dt)
+    }
+
+    #[cfg(test)]
+    pub fn tick_sim_with_camera(&mut self, raw_dt: f32, cam_pos: glam::Vec3) -> (bool, f32) {
+        let (adv, dt) = self.tick_sim(raw_dt);
+        self.scene.sync_face_camera(adv, cam_pos);
         (adv, dt)
     }
 
@@ -1675,11 +1685,11 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "scene.set_behavior",
-        "设置实体内置行为：scene.set_behavior <id> <spin|bob|orbit|pulse_tint|none> [rate]",
+        "设置实体内置行为：scene.set_behavior <id> <spin|bob|orbit|orbit_local|pulse_tint|face_camera|none> [rate]",
         |ctx, args| {
             if args.len() < 2 || args.len() > 3 {
                 return Err(
-                    "用法：scene.set_behavior <id> <spin|bob|orbit|pulse_tint|none> [rate]"
+                    "用法：scene.set_behavior <id> <spin|bob|orbit|orbit_local|pulse_tint|face_camera|none> [rate]"
                         .to_string(),
                 );
             }
@@ -2492,13 +2502,28 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         },
     );
 
+    // ---- 场景只读统计（与编辑器面板底端两行同源）----
+    fn ctx_scene_stats(ctx: &PluginCtx<'_>) -> crate::engine::scene::SceneStats {
+        let base = crate::engine::scene::SceneStats::from_scene(ctx.scene);
+        if let Some((b, v, i, l)) = ctx.live_stats_offset {
+            base.with_live_offset(b, v, i, l)
+        } else {
+            base
+        }
+    }
+    reg.add_command(
+        "scene.stats",
+        "查询场景只读统计：scene.stats",
+        |ctx, _args| Ok(ctx_scene_stats(ctx).format_kv()),
+    );
+
     // ---- AI 侧的结构化场景转储 ----
     //
     // 差异化的核心是"AI 能拿到实时数据"，而在此之前只有 `entities=N` 这种计数。
     // 这条命令把每个实体一行、字段顺序固定地吐出来，外部程序能**定位具体实体**。
     reg.add_command(
         "scene.dump",
-        "结构化转储场景（含多选列表，一行一个实体）：scene.dump [最多条数]",
+        "结构化转储场景（含多选列表与 #stats 摘要，一行一个实体）：scene.dump [最多条数]",
         |ctx, args| {
             let limit: usize = args
                 .first()
@@ -2515,11 +2540,16 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                     .collect::<Vec<_>>()
                     .join(",")
             };
+            let stats_line = format!("#stats {}", ctx_scene_stats(ctx).format_kv());
+            let body = if shown.is_empty() {
+                stats_line
+            } else {
+                format!("{} ; {stats_line}", shown.join(" ; "))
+            };
             Ok(format!(
-                "entities={} shown={} selected={sel_str} | {}",
+                "entities={} shown={} selected={sel_str} | {body}",
                 ctx.scene.len(),
-                shown.len(),
-                shown.join(" ; ")
+                shown.len()
             ))
         },
     );
@@ -4807,5 +4837,305 @@ mod tests {
         assert_eq!(scene_dump_hash(&reloaded), expected_hash);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 🔴 第 13 批任务 1a（局部可组合行为 + `orbit_local` 层级公转）：
+    /// 1) 上层旋转 90° 后子级 `bob` / `orbit_local` 均作用于 `Slot.local`，经 `parent_world * local` 合成为世界位移，
+    ///    实测世界位移向量与 `parent_rot * local_delta` 逐分量一致；
+    /// 2) `orbit_local` 有上层时绕上层局部原点旋转，无上层时与 `orbit` 等价；支持 `save`/`load` 往返与撤销。
+    ///
+    /// 反向验证：在 `src/engine/scene.rs` 把 `let beh_frame = Quat::IDENTITY; // behavior_local_transform`
+    /// 改成 `let beh_frame = _parent_rot.inverse(); // behavior_local_transform` ⇒ 行为被抵消回世界轴向，本判据红。
+    #[test]
+    fn composable_local_behaviors_follow_parent_transform() {
+        use std::f32::consts::FRAC_PI_2;
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        // #0: parent_yaw (偏航 90°)；#1: child orbit_local @ (1.5, 0.25, 0.0)
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let p_yaw = ctx.scene.entity_at_index(0).unwrap();
+        ctx.scene
+            .set_local(
+                p_yaw,
+                crate::engine::scene::Transform {
+                    translation: glam::Vec3::new(5.0, 0.0, 2.0),
+                    rotation: glam::Quat::from_rotation_y(FRAC_PI_2),
+                    scale: glam::Vec3::ONE,
+                },
+            )
+            .unwrap();
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_parent", &["1", "0"], &mut ctx).unwrap();
+        reg.run_command("scene.set_transform", &["1", "1.5", "0.25", "0.0", "0.0"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.set_behavior", &["1", "orbit_local", "1.0"], &mut ctx)
+            .unwrap();
+        let c_orbit = ctx.scene.entity_at_index(1).unwrap();
+
+        // #2: parent_roll (滚转 90°，+Y 局部轴转向 -X)；#3: child bob
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let p_tilt = ctx.scene.entity_at_index(2).unwrap();
+        ctx.scene
+            .set_local(
+                p_tilt,
+                crate::engine::scene::Transform {
+                    translation: glam::Vec3::new(0.0, 4.0, -3.0),
+                    rotation: glam::Quat::from_rotation_z(FRAC_PI_2),
+                    scale: glam::Vec3::ONE,
+                },
+            )
+            .unwrap();
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_parent", &["3", "2"], &mut ctx).unwrap();
+        reg.run_command("scene.set_transform", &["3", "0.0", "0.0", "0.5", "0.0"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.set_behavior", &["3", "bob", "1.0"], &mut ctx)
+            .unwrap();
+        let c_bob = ctx.scene.entity_at_index(3).unwrap();
+
+        // #4 / #5: 无上层时 orbit_local 与 orbit 等价
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_behavior", &["4", "orbit_local", "1.0"], &mut ctx)
+            .unwrap();
+        let solo_ol = ctx.scene.entity_at_index(4).unwrap();
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_behavior", &["5", "orbit", "1.0"], &mut ctx)
+            .unwrap();
+        let solo_ref = ctx.scene.entity_at_index(5).unwrap();
+
+        let l_orb0 = ctx.scene.local(c_orbit).unwrap().translation;
+        let w_orb0 = ctx.scene.world_matrix(c_orbit).unwrap().w_axis.truncate();
+        let w_bob0 = ctx.scene.world_matrix(c_bob).unwrap().w_axis.truncate();
+
+        ctx.edit_mode = false;
+        ctx.scene.step_behaviors(true, 0.25);
+
+        let l_orb1 = ctx.scene.local(c_orbit).unwrap().translation;
+        let w_orb1 = ctx.scene.world_matrix(c_orbit).unwrap().w_axis.truncate();
+        let w_bob1 = ctx.scene.world_matrix(c_bob).unwrap().w_axis.truncate();
+
+        // orbit_local 绕上层局部 Y 轴转 90°：(1.5, 0.25, 0) -> (0, 0.25, -1.5)
+        let expect_local = glam::Quat::from_rotation_y(FRAC_PI_2) * l_orb0;
+        assert!(
+            (l_orb1 - expect_local).length() < 1e-4,
+            "orbit_local 局部坐标应绕上层 Y 旋转：{l_orb1:?} vs {expect_local:?}"
+        );
+        let expect_w_orb_delta = glam::Quat::from_rotation_y(FRAC_PI_2) * (l_orb1 - l_orb0);
+        assert!(
+            ((w_orb1 - w_orb0) - expect_w_orb_delta).length() < 1e-4,
+            "orbit_local 世界位移必须随上层旋转：{:?} vs {:?}",
+            w_orb1 - w_orb0,
+            expect_w_orb_delta
+        );
+
+        // 滚转 90° 的上层 + bob：期望世界位移 (-0.35, 0, 0)
+        let expect_w_bob_delta = glam::Quat::from_rotation_z(FRAC_PI_2) * glam::Vec3::new(0.0, 0.35, 0.0);
+        assert!(
+            ((w_bob1 - w_bob0) - expect_w_bob_delta).length() < 1e-4,
+            "tilt 上层下 bob 世界位移必须沿 -X：{:?} vs {:?}",
+            w_bob1 - w_bob0,
+            expect_w_bob_delta
+        );
+
+        // 无上层时 orbit_local == orbit
+        assert!(
+            (ctx.scene.local(solo_ol).unwrap().translation - ctx.scene.local(solo_ref).unwrap().translation)
+                .length()
+                < 1e-5,
+            "无上层时 orbit_local 必须与 orbit 等价"
+        );
+    }
+
+    /// 🔴 第 13 批任务 1b（`face_camera` 仅绕 Y 轴朝向相机：编辑态视觉随动但绝不改写转储哈希，播放态静止稳定）：
+    ///
+    /// 反向验证：在 `src/engine/scene.rs` 的 `sync_face_camera` 把 `if !play { // face_camera_no_edit_writeback`
+    /// 改为 `if false { // face_camera_no_edit_writeback` ⇒ 编辑态把相机朝向写回 `Slot.local`，`dump_lines` 哈希变脏，本判据红。
+    #[test]
+    fn face_camera_orients_visually_without_mutating_edit_dump_and_is_stable_in_play() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        // #0：代理方块，(2, 0, -3) + face_camera
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_transform", &["0", "2.0", "0.0", "-3.0", "0.0"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.set_behavior", &["0", "face_camera", "1.0"], &mut ctx)
+            .unwrap();
+        let id0 = ctx.scene.entity_at_index(0).unwrap();
+
+        // #1：上层(1, 0, -1) 下的子实体 #2(-4, 0, 1) -> 世界(-3, 0, 0)
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_transform", &["1", "1.0", "0.0", "-1.0", "0.0"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_parent", &["2", "1"], &mut ctx).unwrap();
+        reg.run_command("scene.set_transform", &["2", "-4.0", "0.0", "1.0", "0.0"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.set_behavior", &["2", "face_camera", "1.0"], &mut ctx)
+            .unwrap();
+        let id2 = ctx.scene.entity_at_index(2).unwrap();
+
+        ctx.edit_mode = true;
+        let edit_dump0 = crate::engine::scene_io::dump_lines(ctx.scene);
+        let edit_hash0 = scene_dump_hash(ctx.scene);
+
+        let cams = [
+            glam::Vec3::new(10.0, 2.0, 0.0),
+            glam::Vec3::new(0.0, 2.5, 10.0),
+            glam::Vec3::new(-8.0, 3.0, -7.0),
+        ];
+        let mut seen_yaws = Vec::new();
+        for cam in cams {
+            let (adv, dt) = ctx.tick_sim_with_camera(0.05, cam);
+            assert!(!adv && dt == 0.0);
+            assert_eq!(
+                scene_dump_hash(ctx.scene),
+                edit_hash0,
+                "编辑态相机移动到 {cam:?} 不得改写 dump_lines 哈希"
+            );
+            assert_eq!(crate::engine::scene_io::dump_lines(ctx.scene), edit_dump0);
+
+            let view = crate::engine::scene_view::SceneView::extract_for_camera(ctx.scene, Some(cam));
+            let pos0 = glam::Vec3::new(2.0, 0.0, -3.0);
+            let item0 = view
+                .items
+                .iter()
+                .find(|it| (it.model.w_axis.truncate() - pos0).length() < 1e-4)
+                .expect("SceneView 应包含 #0");
+            let fwd_xz = glam::Vec3::new(item0.model.z_axis.x, 0.0, item0.model.z_axis.z).normalize();
+            let to_cam_xz = glam::Vec3::new(cam.x - pos0.x, 0.0, cam.z - pos0.z).normalize();
+            assert!(
+                fwd_xz.dot(to_cam_xz) > 0.9999,
+                "编辑态渲染提取期必须仅绕 Y 朝向相机：fwd={fwd_xz:?} want={to_cam_xz:?}"
+            );
+            seen_yaws.push(item0.model.z_axis.x.atan2(item0.model.z_axis.z));
+
+            let wt2 = ctx.scene.world_transform_for_camera(id2, Some(cam)).unwrap();
+            let pos2 = wt2.translation;
+            let expect_yaw2 = (cam.x - pos2.x).atan2(cam.z - pos2.z);
+            let fwd2 = wt2.rotation * glam::Vec3::Z;
+            assert!((fwd2.x - expect_yaw2.sin()).abs() < 1e-4 && (fwd2.z - expect_yaw2.cos()).abs() < 1e-4);
+            assert!(fwd2.y.abs() < 1e-5, "face_camera 仅绕 Y 轴：{fwd2:?}");
+        }
+        assert!(
+            (seen_yaws[0] - seen_yaws[1]).abs() > 0.2 && (seen_yaws[1] - seen_yaws[2]).abs() > 0.2,
+            "不同相机方位必须产生不同的视觉 Y 朝向：{seen_yaws:?}"
+        );
+
+        // 播放态静止相机：连续帧的 Y 朝向稳定保持一致
+        ctx.edit_mode = false;
+        let still_cam = glam::Vec3::new(6.0, 1.8, 4.0);
+        let mut play_yaws = Vec::new();
+        for _ in 0..5 {
+            let (adv, _) = ctx.tick_sim_with_camera(0.016, still_cam);
+            assert!(adv);
+            let fwd = ctx.scene.world_transform(id0).unwrap().rotation * glam::Vec3::Z;
+            play_yaws.push(fwd.x.atan2(fwd.z));
+        }
+        let expect_play = (still_cam.x - 2.0f32).atan2(still_cam.z - (-3.0f32));
+        for (k, y) in play_yaws.iter().enumerate() {
+            let diff = (*y - expect_play).sin().hypot((*y - expect_play).cos() - 1.0);
+            assert!(diff < 1e-4, "播放态第 {k} 帧应稳定朝向相机：{y} vs {expect_play}");
+            assert!((*y - play_yaws[0]).abs() < 1e-5, "静止相机连续帧必须一致");
+        }
+    }
+
+    /// 🔴 第 13 批任务 2（场景统计 `scene.stats`、`scene.dump` `#stats` 与面板 2 行统计）：
+    /// 1) 同场景连续两次 `scene.stats` 逐字节相等；
+    /// 2) 新增实体 / 绑定 GLB / 改 `atlas_cell` / 改自发光 ⇒ `entities`+1、桶数/顶点/索引/材质数/光源数同步更新；
+    /// 3) `scene.dump` 包含 `#stats ...`；编辑态刷面板前后 `dump_lines` 哈希保持冻结；
+    ///
+    /// 反向验证：在 `src/engine/scene.rs` 的 `SceneStats::from_scene` 把 `if true { // scene_stats_sync`
+    /// 改为 `if false { // scene_stats_sync` ⇒ 统计与实际实体/桶数脱节，本判据立即红。
+    #[test]
+    fn scene_stats_consistent_updates_and_preserves_edit_dump_hash() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        ctx.edit_mode = true;
+
+        let s_empty_1 = reg.run_command("scene.stats", &[], &mut ctx).unwrap();
+        let s_empty_2 = reg.run_command("scene.stats", &[], &mut ctx).unwrap();
+        assert_eq!(s_empty_1, s_empty_2, "同场景两次 scene.stats 必须完全一致");
+        assert_eq!(
+            s_empty_1,
+            "entities=0 prop_buckets=0 vertices=0 indices=0 material_variants=0 lights=1"
+        );
+
+        // #0：可见代理盒 @(0, 0, 0)
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let s1_a = reg.run_command("scene.stats", &[], &mut ctx).unwrap();
+        let s1_b = reg.run_command("scene.stats", &[], &mut ctx).unwrap();
+        assert_eq!(s1_a, s1_b, "同场景两次 scene.stats 必须逐字符相等");
+        assert_eq!(
+            s1_a,
+            "entities=1 prop_buckets=1 vertices=24 indices=36 material_variants=1 lights=1",
+            "新增 1 个代理盒后的统计：{s1_a}"
+        );
+
+        // #1：隔开 25m 的 GLB 实体 + 独立 atlas_cell + 自发光
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_transform", &["1", "25.0", "0.0", "0.0", "0.0"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.mesh", &["assets/props/barrel_metal.glb"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.set_atlas", &["1", "2", "1", "1.5"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.set_emissive", &["1", "2.0"], &mut ctx)
+            .unwrap();
+
+        let st2 = crate::engine::scene::SceneStats::from_scene(ctx.scene);
+        assert_eq!(st2.entities, 2, "entities 必须再 +1");
+        assert_eq!(st2.prop_buckets, 2, "跨 10m 桶必须计 2 个桶");
+        assert_eq!(st2.material_variants, 2, "None 与 (2,1) 应去重为 2 种材质变体");
+        assert_eq!(st2.lights, 2, "太阳光 + 1 个自发光实体 = 2");
+        assert!(st2.vertices > 24 && st2.indices > 36, "GLB 顶点/索引必须计入：{st2:?}");
+
+        let stats_out = reg.run_command("scene.stats", &[], &mut ctx).unwrap();
+        assert_eq!(stats_out, st2.format_kv());
+
+        let dump_out = reg.run_command("scene.dump", &[], &mut ctx).unwrap();
+        assert!(
+            dump_out.contains(&format!("#stats {stats_out}")),
+            "scene.dump 必须包含 #stats 摘要：{dump_out}"
+        );
+
+        // 编辑态刷检视面板与统计时，RV3D_EDIT_PROOF 所用的 dump_lines 哈希必须冻结不动
+        let h_edit = scene_dump_hash(ctx.scene);
+        let id0 = ctx.scene.entity_at_index(0).unwrap();
+        let panel_lines = crate::engine::editor::inspector_stats_lines(&st2);
+        assert_eq!(panel_lines.len(), 2);
+        assert!(
+            panel_lines.iter().all(|l| !l.is_empty() && l.len() <= 25),
+            "面板统计 2 行须紧凑不越宽：{panel_lines:?}"
+        );
+        let _quads = crate::engine::editor::panel_quads_with_stats(
+            ctx.scene,
+            &[id0],
+            crate::engine::editor::TreeFilter::All,
+            0,
+            1280.0,
+            720.0,
+            1.0,
+            None,
+            Some(&st2),
+        );
+        let _ = reg.run_command("scene.stats", &[], &mut ctx).unwrap();
+        let _ = reg.run_command("scene.dump", &[], &mut ctx).unwrap();
+        assert_eq!(
+            scene_dump_hash(ctx.scene),
+            h_edit,
+            "编辑态查询 stats 与刷面板不得改动 dump_lines 哈希"
+        );
     }
 }

@@ -240,6 +240,24 @@ def main():
         for line in spv_lines:
             findings.append(f"SPV {line}")
 
+    if "--consistency" in sys.argv:
+        rc_spec = importlib.util.spec_from_file_location(
+            "repo_consistency", Path(__file__).resolve().parent / "repo_consistency.py"
+        )
+        if rc_spec is None or rc_spec.loader is None:
+            print("judge_audit: 没跑成 —— 无法加载 tools/repo_consistency.py")
+            return 2
+        rc_mod = importlib.util.module_from_spec(rc_spec)
+        rc_spec.loader.exec_module(rc_mod)
+        rc, rc_msg, rc_lines, _ = rc_mod.check_consistency(ROOT, verbose=verbose)
+        if rc == 2:  # repo_consistency_gate_rc2
+            print(rc_msg)
+            return 2
+        if rc == 1:
+            findings.append(f"REPO_CONSISTENCY {rc_msg}")
+            for line in rc_lines:
+                findings.append(f"REPO_CONSISTENCY {line}")
+
     verified = load_verified()
     strict = "--strict" in sys.argv
     unverified = []

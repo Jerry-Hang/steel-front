@@ -192,7 +192,15 @@ impl GameApp {
     ///
     /// 用途：`set_props` 会重建整座城市的合并网格（贵），所以只能用"变了才重建"驱动。
     /// 用 FNV-1a（零依赖、确定性），只喂**与几何有关**的字段。
+    #[cfg(test)]
     fn editor_prop_signature(scene: &crate::engine::scene::Scene) -> u64 {
+        Self::editor_prop_signature_for_camera(scene, None)
+    }
+
+    fn editor_prop_signature_for_camera(
+        scene: &crate::engine::scene::Scene,
+        cam_pos: Option<glam::Vec3>,
+    ) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for (id, local) in scene.iter_alive() {
             let Some(mesh) = scene.mesh_of(id) else {
@@ -202,7 +210,9 @@ impl GameApp {
                 h ^= *b as u64;
                 h = h.wrapping_mul(0x0100_0000_01b3);
             }
-            let world = scene.world_matrix(id).unwrap_or_else(|_| local.matrix());
+            let world = scene
+                .world_matrix_for_camera(id, cam_pos)
+                .unwrap_or_else(|_| local.matrix());
             for v in world.to_cols_array() {
                 for b in v.to_bits().to_le_bytes() {
                     h ^= b as u64;
@@ -232,9 +242,18 @@ impl GameApp {
     ///
     /// 网格名对不上 ⇒ **跳过并告警**：静默跳过会让人以为"模型没画出来是渲染问题"，
     /// 而实际是名字对不上（`asset_stem` 的活儿）。
+    #[cfg(test)]
     fn editor_prop_placements(
         set: &engine::props::PropSet,
         scene: &crate::engine::scene::Scene,
+    ) -> Vec<engine::props::PropPlacement> {
+        Self::editor_prop_placements_for_camera(set, scene, None)
+    }
+
+    fn editor_prop_placements_for_camera(
+        set: &engine::props::PropSet,
+        scene: &crate::engine::scene::Scene,
+        cam_pos: Option<glam::Vec3>,
     ) -> Vec<engine::props::PropPlacement> {
         let mut out = Vec::new();
         for (id, local) in scene.iter_alive() {
@@ -244,7 +263,9 @@ impl GameApp {
             let Some(path) = scene.mesh_of(id) else {
                 continue;
             };
-            let world = scene.world_transform(id).unwrap_or(local);
+            let world = scene
+                .world_transform_for_camera(id, cam_pos)
+                .unwrap_or(local);
             let stem = engine::props::PropSet::asset_stem(&path);
             match set.index_of(&path).or_else(|| set.index_of(stem)) {
                 Some(mesh) => {
@@ -982,7 +1003,11 @@ crate::engine::ray_tracer::PtParams {
                         return None;
                     }
                     let path = self.game.scene.mesh_of(id)?;
-                    let world = self.game.scene.world_transform(id).unwrap_or(local);
+                    let world = self
+                        .game
+                        .scene
+                        .world_transform_for_camera(id, Some(self.camera.position()))
+                        .unwrap_or(local);
                     let tint = self
                         .game
                         .scene
@@ -1140,7 +1165,14 @@ crate::engine::ray_tracer::PtParams {
                     }
                 }
                 let scale = self.game.hud.ui_scale();
-                let mut quads = crate::engine::editor::panel_quads_with_edit(
+                let panel_stats = crate::engine::scene::SceneStats::from_scene(self.game.scene())
+                    .with_live_offset(
+                        self.city_stats_offset.0,
+                        self.city_stats_offset.1,
+                        self.city_stats_offset.2,
+                        self.city_stats_offset.3,
+                    );
+                let mut quads = crate::engine::editor::panel_quads_with_stats(
                     self.game.scene(),
                     &self.selections,
                     self.tree_filter,
@@ -1149,6 +1181,7 @@ crate::engine::ray_tracer::PtParams {
                     self.game.hud.screen_h,
                     scale,
                     Some(&self.inspector_edit),
+                    Some(&panel_stats),
                 );
                 if let Some(b) = self.asset_browser.as_ref() {
                     crate::engine::editor::append_asset_lines(
@@ -1278,7 +1311,10 @@ crate::engine::ray_tracer::PtParams {
             // `RV3D_NO_SCENE_DRAW=1` 关掉这条路径，用于 A/B：播放态下场景里没有可见实体，
             // 关与不开必须**逐像素一致**（png_diff = 0），否则说明这条路径污染了原画面。
             if !crate::syscfg::flag("RV3D_NO_SCENE_DRAW") {
-                let view = engine::scene_view::SceneView::extract(self.game.scene());
+                let view = engine::scene_view::SceneView::extract_for_camera(
+                    self.game.scene(),
+                    Some(self.camera.position()),
+                );
                 renderer.append_scene_view(&view);
             }
             let t_mark = prep_start.elapsed().as_micros();
@@ -1311,7 +1347,10 @@ crate::engine::ray_tracer::PtParams {
             let map_gen = self.game.map_generation();
             // 引擎化 P3j：编辑器实例也走道具渲染路径，于是能看到**真实模型**而不是方块代理。
             // 触发 = 换关 或 实例集合/变换变了；`set_props` 重建全城合并网格，必须限流。
-            let editor_sig = Self::editor_prop_signature(self.game.scene());
+            let editor_sig = Self::editor_prop_signature_for_camera(
+                self.game.scene(),
+                Some(self.camera.position()),
+            );
             let editor_changed = editor_sig != self.editor_prop_sig;
             self.editor_prop_frames = self.editor_prop_frames.wrapping_add(1);
             let throttle_ok = self.editor_prop_frames % Self::EDITOR_PROP_REBUILD_EVERY == 0;
@@ -1339,8 +1378,25 @@ crate::engine::ray_tracer::PtParams {
                         } else {
                             self.game.prop_placements().to_vec()
                         };
-                        placements.extend(Self::editor_prop_placements(set, self.game.scene()));
+                        placements.extend(Self::editor_prop_placements_for_camera(
+                            set,
+                            self.game.scene(),
+                            Some(self.camera.position()),
+                        ));
                         renderer.set_props(set, &placements);
+                        self.city_stats_offset = if custom_project {
+                            (0, 0, 0, 0)
+                        } else {
+                            let (gb, gv, gi) = renderer.prop_geo_counts();
+                            let s_stats = crate::engine::scene::SceneStats::from_scene(self.game.scene());
+                            let point_lights = if self.game.flashlight_lit() { 3 } else { 2 };
+                            (
+                                gb,
+                                gv.saturating_sub(s_stats.vertices),
+                                gi.saturating_sub(s_stats.indices),
+                                point_lights,
+                            )
+                        };
                         t_props = prep_start.elapsed().as_micros() as u64;
                     }
                 }

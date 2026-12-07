@@ -29,7 +29,9 @@
 本文件自己保存着密钥正则（否则没法扫），所以 R3 对自己豁免（见 SELF_EXEMPT）。
 """
 
+import importlib.util
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -311,6 +313,29 @@ def main(argv):
         checked += 1
         for kind, detail in scan_bytes(p, blob):
             findings.append((f"SECRET:{kind}", p, detail))
+
+    shader_trigger = any(
+        norm_path(f) in {"build.rs", "build_spv_rt.rs", "assets/rt/pt_panorama.glsl", "tools/spv_manifest.txt"}
+        or (norm_path(f).startswith("assets/") and norm_path(f).endswith(".spv"))
+        for f in files
+    )
+    want_consistency = (
+        "--consistency" in argv or (mode == "staged" and shader_trigger)
+    ) and os.environ.get("REPO_CONSISTENCY_SKIP", "").strip() != "1"
+    if want_consistency and not findings:
+        rc_path = Path(__file__).resolve().parent / "repo_consistency.py"
+        spec = importlib.util.spec_from_file_location("repo_consistency", rc_path)
+        if spec is None or spec.loader is None:
+            print(f"commit-guard[{mode}]: 没跑成 —— 无法加载 {rc_path}")
+            return 2
+        rc_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rc_mod)
+        rc, rc_msg, rc_details, _ = rc_mod.check_consistency(Path(__file__).resolve().parent.parent, verbose=True)
+        if rc == 2:
+            print(f"commit-guard[{mode}]: 没跑成 —— {rc_msg}")
+            return 2
+        if rc == 1:
+            findings.append(("REPO-CONSISTENCY", "assets/*.spv", f"{rc_msg} :: {'; '.join(rc_details)}"))
 
     return report(findings, checked, mode, warned)
 

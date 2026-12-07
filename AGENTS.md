@@ -52,13 +52,13 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **AI 控制面**（`RV3D_AIPC=<端口>`）：TCP 行文本协议，命令表**只有一张**
   （`src/engine/plugin.rs`）——编辑器点出来与 AI 发过来走同一条路径。`pick.at <ndc_x> <ndc_y>`
   就注册在 `:403`（按 NDC 点选，**存在**，别照旧结论说它被删了）。
-  🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **67** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **70**，扣去 1 条 `fn add_command` 定义与 `#[cfg(test)]` 2 条测试桩；此前只扫独立行 `^\s+"[a-z_]+\.[a-z_.]+",\s*$` 的正则会漏掉单行写法 `reg.add_command("plugin.list", …)` 而误计为 37）。
+  🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **68** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **71**，扣去 1 条 `fn add_command` 定义与 `#[cfg(test)]` 2 条测试桩；此前只扫独立行 `^\s+"[a-z_]+\.[a-z_.]+",\s*$` 的正则会漏掉单行写法 `reg.add_command("plugin.list", …)` 而误计为 37）。
 - **分层**：`core ← engine ← {editor, game} ← app / aipc`；判据
   `engine_layer_does_not_grow_game_dependencies`（engine 不反向依赖 game，基线 0）。
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 229 / 共 231**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 233 / 共 235**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -130,7 +130,7 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
     （`build.rs`，删掉会垂直镜像）。
   - `maxMeshWorkGroupCount[0]` 最低保证 65535 ⇒ 地面场 65536 workgroup 必须按查询上限分块下发
     （字段 `mesh_max_wg_x`）。
-- **`assets/*.spv` 是运行时从磁盘读的着色器**。改 WGSL 后必须重新构建，**勿手改 .spv**（期望 SHA-256 清单在 `tools/spv_manifest.txt`，由 `spv_check.py` / `judge_audit.py` 守门）；
+- **`assets/*.spv` 是运行时从磁盘读的着色器**。改 WGSL 后必须重新构建，**勿手改 .spv**（期望 SHA-256 清单在 `tools/spv_manifest.txt`，由 `spv_check.py` / `judge_audit.py` / `repo_consistency.py` 守门：`touch build.rs` 重编前后 `assets/` 必须干净且匹配清单）；
   看到它们变 dirty：先怀疑库里的是不是过期。
 
 ---

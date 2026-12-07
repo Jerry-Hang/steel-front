@@ -69,7 +69,8 @@ if exist build_spv_rt.rs  powershell -NoProfile -Command "(Get-Item 'build_spv_r
 
 REM assets\*.spv are read from disk AT RUNTIME by the engine, so they do NOT need
 REM touching for correctness. AGENTS.md only mandates the two files above.
-REM After editing shader sources, rebuild release SPVs and update tools/spv_manifest.txt.
+REM After editing shader sources, rebuild release SPVs, update tools/spv_manifest.txt,
+REM and verify source-to-SPV consistency with: python3 tools/repo_consistency.py.
 
 echo [steel-front] building (release)...
 cargo build --release

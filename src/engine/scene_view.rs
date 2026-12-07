@@ -29,9 +29,15 @@ pub struct SceneView {
 }
 
 impl SceneView {
-    /// 从场景抽取。**只取 `visible` 的实体**：世界根与玩家是场景结构的一部分，
+    /// 从场景抽取（按相机位置动态计算 `face_camera` 的仅 Y 轴朝向，不修改场景数据）。
+    /// **只取 `visible` 的实体**：世界根与玩家是场景结构的一部分，
     /// 但不是"要画出来的东西"（玩家由第一人称相机表示）。
+    #[cfg(test)]
     pub fn extract(scene: &Scene) -> Self {
+        Self::extract_for_camera(scene, None)
+    }
+
+    pub fn extract_for_camera(scene: &Scene, cam_pos: Option<Vec3>) -> Self {
         let mut items = Vec::new();
         for (id, local) in scene.iter_alive() {
             if !scene.is_visible(id) || scene.mesh_of(id).is_some() {
@@ -40,7 +46,9 @@ impl SceneView {
             // 🔴 半尺寸**必须烘进模型矩阵**：marker 模板是单位立方体（半幅 1），
             // 直接把世界矩阵喂进去等于"1 单位见方"，看起来是一块压扁的板
             // （实测第一版就是这样：截图里是个扁盒子）。
-            let world = scene.world_matrix(id).unwrap_or(local.matrix());
+            let world = scene
+                .world_matrix_for_camera(id, cam_pos)
+                .unwrap_or(local.matrix());
             let rgb = scene.tint_of(id).unwrap_or(crate::engine::scene::DEFAULT_TINT);
             let em = scene.emissive_of(id).unwrap_or(0.0).max(0.0);
             let gain = 1.0 + em;
