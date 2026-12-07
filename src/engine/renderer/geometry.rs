@@ -900,6 +900,15 @@ impl Renderer {
                     ),
                     std::mem::size_of::<InstanceData>(),
                 );
+                // 道具图集实例区预置单位阵 + Authored 标签（未占用槽位保持安全默认值）。
+                for k in 0..(MAX_PROP_ATLAS_SLOTS as usize) {
+                    let slot = PROP_ATLAS_SLOT_BASE as usize + k;
+                    std::ptr::copy_nonoverlapping(
+                        &authored as *const InstanceData as *const u8,
+                        (mapped as *mut u8).add(slot * std::mem::size_of::<InstanceData>()),
+                        std::mem::size_of::<InstanceData>(),
+                    );
+                }
                 // 🏙 chunk 的 identity 槽：identity 矩阵 + **marker 标签**（1.0）。
                 // 与道具槽的唯一差别就是 `tint.w` —— 这正是"上深下浅分界"的开关。
                 let chunk_marker = InstanceData {

@@ -702,7 +702,7 @@ impl Renderer {
                 let mut mid_bins: Vec<usize> = Vec::new();
                 let mut drawn_tris = 0u32;
                 let mut drawn_vert_span = 0u64;
-                if one_draw {
+                if one_draw && self.prop_atlas_slots.is_empty() {
                     self.device.cmd_draw_indexed(
                         command_buffer,
                         self.prop_index_count,
@@ -793,13 +793,19 @@ impl Renderer {
                             };
                             dist_bins[slot] += 1;
                         }
+                        let prop_inst = self
+                            .prop_bin_atlas_slots
+                            .get(bi)
+                            .and_then(|s| *s)
+                            .map(|slot| PROP_ATLAS_SLOT_BASE + slot)
+                            .unwrap_or(PROP_INSTANCE_INDEX);
                         self.device.cmd_draw_indexed(
                             command_buffer,
                             bin.index_count,
                             1,
                             bin.first_index,
                             0,
-                            PROP_INSTANCE_INDEX,
+                            prop_inst,
                         );
                     // 第二/三遍：中距用 LOD1、远距用 LOD2（缺则回退 LOD1）。
                     // 🔴 每档都必须用**该档自己的** bins 取 first_index/index_count：三套几何
@@ -827,6 +833,12 @@ impl Renderer {
                         );
                         for &bi in list {
                             let lb = &set.bins[bi];
+                            let prop_inst = self
+                                .prop_bin_atlas_slots
+                                .get(bi)
+                                .and_then(|s| *s)
+                                .map(|slot| PROP_ATLAS_SLOT_BASE + slot)
+                                .unwrap_or(PROP_INSTANCE_INDEX);
                             drawn_bins += 1;
                             drawn_tris += lb.index_count / 3;
                             self.device.cmd_draw_indexed(
@@ -835,7 +847,7 @@ impl Renderer {
                                 1,
                                 lb.first_index,
                                 0,
-                                PROP_INSTANCE_INDEX,
+                                prop_inst,
                             );
                         }
                         let _ = pass;

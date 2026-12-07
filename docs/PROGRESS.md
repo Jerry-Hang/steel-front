@@ -7811,3 +7811,53 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
   - **改后（`AFTER`，5 轮中位 `11.60 fps`，区间 `[11.50, 11.60]`，噪声底 `0.86%`，`n=9/9/9/8/9`）**：`11.60 / 11.60 / 11.60 / 11.50 / 11.60`（`perf_20261207_010151..010307.log`）；
   - **差值**：`+0.30 fps (+2.65%)`，无性能回归。
 - **门禁与资产完整性**：7 个 `assets/*.spv` 全部未修改且 `sha256sum` 完整一致；`AGENTS.md` 更新为 `50` 条生产命令（`grep -c add_command = 53`）与 `claim_coverage 211 / 213`；全套复验 `cargo test --release` 实测 **1124 passed（lib 1123 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。
+
+---
+
+### 2026-12-07 · 第 9 批（引擎线）收尾：材质图集槽位（`atlas_cell`）/ 复制粘贴（`duplicate`·`Ctrl+D/C/V`）/ 自包含导出（`project.export`）
+
+> 基线 `bff030b`（1124 passed，未 commit/push）。**本机（Arch Linux）未安装 `vulkan-validation-layers` 且无 root 权限 ⇒ 本机验证层不可用，涉及 VUID 的验收项为「该项不适用」**。
+
+#### 1. 材质可编辑：`atlas_cell` 4×4 图集槽位 + `uv_scale`
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs)：新增 `atlas_cell: Option<(u8, u8)>`（`0..4` 越界拒绝）与 `uv_scale: f32`（默认 `1.0`），进 `to_toml` / `from_toml` / `replace_scene_from` / `dump_lines` / `UndoStack`；统一命令表注册 `scene.set_atlas <id> <col> <row> [uv_scale]`（及 `clear`），检视面板新增第 10 排 `ATLAS+` 按钮（循环 `ATLAS_PRESETS`）。
+  - [props.rs](file:///home/jerry/Work/steel-front/src/engine/props.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [renderer/gpu_layout.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/gpu_layout.rs) / [renderer/parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs) / [renderer/instances.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/instances.rs) / [renderer/record.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/record.rs) / [renderer/descriptors.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/descriptors.rs) / [build.rs](file:///home/jerry/Work/steel-front/build.rs)：
+    - `PropBin` 按 `(cx, cz, atlas_tag, uv_scale_bits)` 分桶（`None` 仍走 `PROP_INSTANCE_INDEX = 83010` 不改原有分桶）；自定义槽位写入 `PROP_ATLAS_SLOT_BASE = 83_779`（`MAX_PROP_ATLAS_SLOTS = 256`，`INSTANCE_BUFFER_ELEMS = 84_035`）。
+    - **零 extra-varying 打包优化**：实测在 `VertexOutput` 增设 `@location(9) vec4<f32>` 会使 `MeshOutput` LDS 膨大 800B/workgroup 导致 610M 跌 ~0.3 fps；改为复用既有 `@location(5) @interpolate(flat) flat_flag` Authored 子区间 `(1.26..1.3875)` 编码槽位下标，并将 `descriptors.rs` `binding(2)` 实例存储缓冲开放给 `FRAGMENT` 阶段，在 `fs_main` 仅对 `authored && input.flat_flag > 1.255` 读槽位并用 `dpdx`/`dpdy` + `textureSampleGrad(prop_atlas_tex, ...)` 在格内 `[col*0.25, row*0.25]` 边界保护（`0.0002..0.2496`）平铺采样；`marker` / `ground` / `NPC` / 未设 `atlas_cell` 的实体一律进原路径且无额外开销。
+    - 着色器同步重编：`assets/mesh.spv`、`assets/triangle.frag.spv`、`assets/triangle.vert.spv`。
+- **验证**：
+  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs) `atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored`（核验 4 份 WGSL `@location(5) @interpolate(flat) flat_flag`、`PROP_ATLAS_INSTANCE_BASE == 83779`、`binding(2)` 开放 `FRAGMENT`、以及 `FS_SPIRV` 保留 `@binding(2)` 与 `OpImageSampleExplicitLod` opcode 88）与 [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) `scene_set_atlas_roundtrips_bitwise_and_undoes`（存取逐位相等 + `scene.undo` 恢复 + 越界拒写）。
+  - 两条能红判据均记账并用 `inject_check.py --only` 实测 **RED**。
+  - 无头 iGPU 视觉取证（`1280x720`, `RV3D_EDIT=1 RV3D_NO_HUD=1`, `fly:0,1.6,-3.5:180,15`）：
+    - 未设 `atlas_cell`（`b9_t1_before_barrel.png` vs `b9_t1_after_none.png`）：**`0 / 921,600 (0.0000%)`**，`MAD=0.0000`；
+    - `scene.set_atlas 0 1 1 4.0`（`b9_t1_after_none.png` vs `b9_t1_after_atlas.png`）：变化 **`12,314 / 921,600 (1.3362%)`**（`MAD=0.1308`, `max_abs=52`, `bbox=(592..687, 322..461)`），包围盒外 **`0 / 908,160 (0.0000%)`**；
+    - `marker` 实体隔离对照（`b9_t1_marker_none.png` vs `b9_t1_marker_atlas.png`）：**`0 / 921,600 (0.0000%)`**。
+
+#### 2. 复制/粘贴实体与子树（`scene.duplicate` / `scene.copy` / `scene.paste` + `Ctrl+D/C/V`）
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `collect_subtree_preorder` / `remap_duplicated_parent` / `duplicate_subtree` 与全内存 `copy_dump_lines` / `paste_dump_lines`（重映射子树内部 `parent` 到新生成实体，保留根部外部活跃 `parent`，全属性 `tint`/`emissive`/`atlas_cell`/`uv_scale`/`anim` 逐位保真且零写盘）。
+  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs)：注册 `scene.duplicate` / `scene.copy` / `scene.paste`（走同一 `UndoStack` 单步原子回退）；编辑态接入 `key_action_with_mods` 支持 `Ctrl+D` / `Ctrl+C` / `Ctrl+V`（`Mode::Edit` 时拦截 `KeyC` 不误触发玩法蹲伏）。
+- **验证**：
+  - `duplicate_subtree_and_clipboard_remap_parent_and_undo_atomically`（3 节点父子链复制 `len 3→6`、新下层 `parent` 重映射到新复制实体、单次 `scene.undo` 退回原 `len` 与 `dump_lines` 哈希、`copy`/`paste` 全字段逐位一致）与 `key_action_with_mods_routes_ctrl_d_c_v_only_in_edit_mode`；能红判据（`duplicate_subtree` 不做 `parent` 重映射）实测 **RED**。
+  - 无头 iGPU 视觉取证（`1280x720`, `fly:0,2.2,-5.0:180,20`）：单桶 vs `scene.duplicate 0; scene.set_transform 1 0.8 0 0 0.4` 差异 **`10,475 / 921,600 (1.1366%)`**（`bbox=(492..611, 296..404)`），盒外 **`0 / 908,520 (0.0000%)`**；`copy+paste+move` 与 `duplicate+move` **`0 / 921,600 (0.0000%)`**。
+
+#### 3. 工程打包导出与自包含加载（`project.export` + `RV3D_PROJECT`）
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [props.rs](file:///home/jerry/Work/steel-front/src/engine/props.rs) / [app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：
+    - 新增零依赖 SHA-256（`sha256_hex`）、`collect_exported_asset_paths`（只收集非只读实体引用的相对 GLB 并去重，拒绝大小写/同文件名冲突）与 `export_project`（写入同级隐藏暂存目录并通过 `Drop` 守卫自动清理；非空目标未带 `--force` 时 fail-closed 报错且丝毫不改原目录；原子 `rename` 切换；产出 `project.toml` + 引用 GLB + 含 `engine_version`/`project_version`/`command_count`/`asset_count`/`project_sha256`/逐资产 SHA-256 的 `manifest.toml`）。
+    - `load_project_validated` / `resolve_project_asset_bytes` / `ensure_imported_mesh_with_base`（同步调用 `sanitize_mesh_degenerate_uv`）与 `load_soldier_asset_from_path_with_base` 优先按工程根目录解析资产，使 `RV3D_PROJECT=<导出目录>/project.toml` 直接自包含渲染。
+    - 统一命令表注册 `project.export <dir> [--force]`，`PluginCtx` 传入真实 `command_count`。
+- **验证**：
+  - `sha256_hex_matches_nist_vectors`、`export_project_rejects_basename_conflict_without_leaving_staging_files` 与 `project_export_packages_only_referenced_assets_checksums_and_fails_closed`；能红判据（`export_project` 改成拷贝全仓 `assets/props`）实测 **RED**。
+  - 无头 iGPU 视觉取证（`1280x720`, `atlas 2,1@4`）：源工程直接渲染 vs `project.export` 后以 `RV3D_PROJECT=/tmp/b9_export_bundle/project.toml` 启动渲染差异 **`0 / 921,600 (0.0000%)`**、`MAD=0.0000`。
+
+#### 4. 基线像素零差异、自证、性能与门禁汇总
+- **基线零退化对照**（最终着色器编译后实跑，对照 `bff030b` 基线）：
+  - 默认城市 `900x560`：`0 / 504,000 (0.0000%)`，`MAD=0.0000`；
+  - 默认静态士兵 GPU vs 基线 `900x560`：`0 / 504,000 (0.0000%)`，`MAD=0.0000`；GPU vs CPU 回退：`0 / 504,000 (0.0000%)`。
+- **`RV3D_EDIT_PROOF=1`（`640x360`, 60/120 帧）**：Edit 态冻结 **`c19e6db0280c79c2 → c19e6db0280c79c2`**，Play 态递进 **`175b02058e20c6bf → 4eba7703ba3a59ef`**。
+- **iGPU 无头性能对照**（`scripts/perf_run.sh -Secs 12 -Extra "RV3D_GPU=igpu,RV3D_HEADLESS=1"`，`t >= 3s` 稳态）：
+  - 早上基线 `bff030b`（11:51, 5 轮中位 `11.60 fps`, `[11.55, 11.70]`, 噪声 `1.29%`）：`11.70 / 11.60 / 11.55 / 11.60 / 11.60`（`perf_20261207_115114..115230.log`）；
+  - 同桌面负载下交替 A/B 对照（13:59–14:00）：压缩 `flat_flag` 后 **`A: 11.05 / 11.15 fps`（均值 11.10） vs 基线 `B(bff030b): 11.10 / 11.00 fps`（均值 11.05）**，**`+0.05 fps (+0.45%)`**，零着色器回退；
+  - 最终代码 5 轮实测（14:02–14:03, 5 轮中位 **`11.10 fps`**, `[11.00, 11.10]`）：`11.10 / 11.00 / 11.10 / 11.10 / 11.10`（`perf_20261207_140204..140318.log`）。
+- **门禁与收尾状态**：`AGENTS.md` 更新为 **55** 条生产命令（`grep -c add_command = 58`）与 `claim_coverage 215 / 217`（1137 测试 / 224 声称）；全套 `cargo test --release` 实测 **1131 passed（lib 1130 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。

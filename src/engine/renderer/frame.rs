@@ -619,6 +619,7 @@ impl Renderer {
         //   所以"右边不为 0"就是回退路径被走到的**直接证据**，不必再靠别的字段推断。
         let soldiers = self.upload_soldiers();
         let _joint_slots = self.upload_soldier_joints();
+        self.upload_prop_atlas_slots();
         {
             use std::sync::atomic::{AtomicU32, Ordering};
             static TICK: AtomicU32 = AtomicU32::new(0);

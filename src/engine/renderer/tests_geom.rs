@@ -3640,3 +3640,83 @@ fn shadow_pass_binds_skinned_pipeline_and_joint_buffer_for_soldiers() {
         .expect("画完骨骼士兵必须切回 shadow_pipeline");
     let _ = restore_pos;
 }
+
+/// 🔴 第 9 批任务 1（图集采样门控与 SPIR-V 契约）：
+/// 顶点着色器通过 `@location(5) @interpolate(flat) flat_flag` 把 `PROP_ATLAS_INSTANCE_BASE`（83779）起的槽位号
+/// 编码进 Authored 子区间 `(1.26..1.3875)`；片元着色器只在 `authored`（`flat_flag in 1.1..1.4`）且
+/// `input.flat_flag > 1.255` 时读 `@binding(2) instances` 槽位并按 `textureSampleGrad(prop_atlas_tex, ...)` 采样；
+/// `marker` / `ground` / `NPC` 进不了该分支，且 `FS_SPIRV` 中 `@binding(2)` 与 `OpImageSampleExplicitLod` 未被裁剪。
+///
+/// 反向验证：在 `build.rs` 把 `if (authored && input.flat_flag > 1.255)` 改成
+/// `if (false && authored && input.flat_flag > 1.255)` ⇒ 本判据红。
+#[test]
+fn atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored() {
+    let build = std::fs::read_to_string("build.rs").expect("读 build.rs 失败");
+    let extract_wgsl = |marker: &str| -> String {
+        let s = build.find(marker).expect("找不到着色器常量");
+        let r = &build[s + marker.len()..];
+        let e = r.find("\"#;").expect("着色器常量未闭合");
+        r[..e].to_string()
+    };
+    let vs_wgsl = extract_wgsl("const VERTEX_SHADER_WGSL: &str = r#\"");
+    let skin_vs_wgsl = extract_wgsl("const SKIN_VERTEX_SHADER_WGSL: &str = r#\"");
+    let mesh_wgsl = extract_wgsl("const MESH_SHADER_WGSL: &str = r#\"");
+    let fs_wgsl = extract_wgsl("const FRAGMENT_SHADER_WGSL: &str = r#\"");
+
+    for (name, src) in [
+        ("VERTEX_SHADER_WGSL", &vs_wgsl),
+        ("SKIN_VERTEX_SHADER_WGSL", &skin_vs_wgsl),
+        ("MESH_SHADER_WGSL", &mesh_wgsl),
+        ("FRAGMENT_SHADER_WGSL", &fs_wgsl),
+    ] {
+        assert!(
+            src.contains("@location(5) @interpolate(flat) flat_flag: f32,"),
+            "{name} 缺少 @location(5) @interpolate(flat) flat_flag 接口声明"
+        );
+    }
+    assert!(
+        vs_wgsl.contains("const PROP_ATLAS_INSTANCE_BASE: u32 = 83779u;")
+            && fs_wgsl.contains("const PROP_ATLAS_INSTANCE_BASE: u32 = 83779u;"),
+        "VERTEX/FRAGMENT WGSL 缺少 PROP_ATLAS_INSTANCE_BASE = 83779u"
+    );
+    assert_eq!(PROP_ATLAS_SLOT_BASE, 83_779);
+    assert_eq!(INSTANCE_BUFFER_ELEMS, 84_035);
+
+    let desc = include_str!("descriptors.rs");
+    assert!(
+        desc.contains("vk::ShaderStageFlags::FRAGMENT")
+            && fs_wgsl.contains("@group(0) @binding(2) var<storage, read> instances: array<Instance>;"),
+        "binding(2) 实例存储缓冲必须开放给 FRAGMENT 阶段并在片元 WGSL 声明"
+    );
+
+    assert!(
+        fs_wgsl.contains("let authored = input.flat_flag > 1.1 && input.flat_flag < 1.4;")
+            && fs_wgsl.contains("if (authored && input.flat_flag > 1.255)")
+            && fs_wgsl.contains("textureSampleGrad(prop_atlas_tex, texture_sampler, cell_uv, ddx, ddy)"),
+        "FRAGMENT_SHADER_WGSL 缺少只对 Authored 生效的图集槽位采样门控"
+    );
+
+    // 校验已编译 FS_SPIRV 确实保留 @binding(2) 存储缓冲装饰与 OpImageSampleExplicitLod（opcode 88）
+    let words = crate::shaders::FS_SPIRV;
+    assert!(words.len() >= 5 && words[0] == 0x0723_0203);
+    let mut has_bind2 = false;
+    let mut explicit_lod_ops = 0usize;
+    let mut i = 5usize;
+    while i < words.len() {
+        let wc = (words[i] >> 16) as usize;
+        let op = words[i] & 0xFFFF;
+        assert!(wc >= 1 && i + wc <= words.len());
+        if op == 71 && wc >= 4 && words[i + 2] == 33 && words[i + 3] == 2 {
+            has_bind2 = true;
+        }
+        if op == 88 {
+            explicit_lod_ops += 1;
+        }
+        i += wc;
+    }
+    assert!(has_bind2, "FS_SPIRV 缺少 @binding(2) 装饰（可能被死代码裁掉）");
+    assert!(
+        explicit_lod_ops >= 1,
+        "FS_SPIRV 缺少 OpImageSampleExplicitLod（textureSampleGrad 可能被死代码裁掉，count={explicit_lod_ops}）"
+    );
+}

@@ -148,7 +148,12 @@ impl GameApp {
                 .tint_of(id)
                 .unwrap_or(crate::engine::scene::DEFAULT_PROP_TINT);
             let em = scene.emissive_of(id).unwrap_or(0.0);
-            for v in [tint[0], tint[1], tint[2], em] {
+            let (ac_has, ac_col, ac_row) = match scene.atlas_cell_of(id).ok().flatten() {
+                Some((c, r)) => (1.0f32, c as f32, r as f32),
+                None => (0.0f32, 0.0f32, 0.0f32),
+            };
+            let uvs = scene.uv_scale_of(id).unwrap_or(1.0);
+            for v in [tint[0], tint[1], tint[2], em, ac_has, ac_col, ac_row, uvs] {
                 for b in v.to_bits().to_le_bytes() {
                     h ^= b as u64;
                     h = h.wrapping_mul(0x0100_0000_01b3);
@@ -196,7 +201,9 @@ impl GameApp {
                     let tint = scene
                         .tint_of(id)
                         .unwrap_or(crate::engine::scene::DEFAULT_PROP_TINT);
-                    p = p.with_tint(tint);
+                    let atlas_cell = scene.atlas_cell_of(id).ok().flatten();
+                    let uv_scale = scene.uv_scale_of(id).unwrap_or(1.0);
+                    p = p.with_tint(tint).with_atlas(atlas_cell, uv_scale);
                     out.push(p);
                 }
                 None => log::warn!("editor: 网格名 {stem} 不在道具套件里（{path}）"),
@@ -996,12 +1003,18 @@ crate::engine::ray_tracer::PtParams {
             }
             if !unskinned.is_empty() && self.prop_set.is_none() {
                 self.prop_set = Some(
-                    engine::props::PropSet::load_dir("assets/props").unwrap_or_default(),
+                    engine::props::PropSet::load_dir("assets/props")
+                        .map(|mut ps| {
+                            ps.sanitize_degenerate_uv();
+                            ps
+                        })
+                        .unwrap_or_default(),
                 );
             }
+            let base_dir = self.game.scene.project_base_dir().map(std::path::Path::to_path_buf);
             if let Some(set) = self.prop_set.as_mut() {
                 for path in unskinned {
-                    set.ensure_imported_mesh(&path);
+                    set.ensure_imported_mesh_with_base(&path, base_dir.as_deref());
                 }
             }
         }

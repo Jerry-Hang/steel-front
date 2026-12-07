@@ -42,6 +42,7 @@ impl GameApp {
         ctx.gizmo_mode = gizmo_mode;
         ctx.tree_filter = self.tree_filter;
         ctx.view = Some(view);
+        ctx.clipboard = Some(&mut self.editor_clipboard);
         match self.plugins.run_command(name, args, &mut ctx) {
             Ok(msg) => log::info!("key→{name}: {msg}"),
             Err(e) => log::warn!("key→{name} 失败：{e}"),
@@ -584,7 +585,8 @@ impl GameApp {
                 // ⇒ 与 `/` 那条同一个形态：**改状态的按键漏了"当前在哪个界面"的判断**。
                 let in_gameplay = self.game.state() == GameState::Playing
                     && !self.game.settings_open()
-                    && !self.game.hud.esc_menu_open;
+                    && !self.game.hud.esc_menu_open
+                    && self.mode != crate::engine::mode::Mode::Edit;
                 match key_code {
                     KeyCode::ShiftLeft | KeyCode::ShiftRight if in_gameplay => {
                         self.game.set_sprint(pressed)
@@ -678,9 +680,17 @@ impl GameApp {
                         KeyCode::Delete => KeyKind::Delete,
                         KeyCode::KeyF => KeyKind::F,
                         KeyCode::Home => KeyKind::Home,
+                        KeyCode::KeyD => KeyKind::D,
+                        KeyCode::KeyC => KeyKind::C,
+                        KeyCode::KeyV => KeyKind::V,
                         _ => KeyKind::Other,
                     };
-                    match crate::engine::editor::key_action(self.mode, kind, pressed) {
+                    match crate::engine::editor::key_action_with_mods(
+                        self.mode,
+                        kind,
+                        self.ctrl_held,
+                        pressed,
+                    ) {
                         Some(KeyAction::CycleGizmo) => {
                             self.gizmo_mode = self.gizmo_mode.next();
                             log::info!("编辑器: gizmo 模式 = {}", self.gizmo_mode.name());
@@ -705,6 +715,18 @@ impl GameApp {
                         Some(KeyAction::CycleFilter) => {
                             self.tree_filter = self.tree_filter.next();
                             log::info!("编辑器: 场景树过滤 = {}", self.tree_filter.name());
+                            return;
+                        }
+                        Some(KeyAction::Duplicate) => {
+                            self.run_editor_command("scene.duplicate", &[]);
+                            return;
+                        }
+                        Some(KeyAction::Copy) => {
+                            self.run_editor_command("scene.copy", &[]);
+                            return;
+                        }
+                        Some(KeyAction::Paste) => {
+                            self.run_editor_command("scene.paste", &[]);
                             return;
                         }
                         None => {}

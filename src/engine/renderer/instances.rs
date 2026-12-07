@@ -1261,4 +1261,33 @@ impl Renderer {
         self.soldier_joint_poses.clear();
         active as u32
     }
+
+    /// 把自定义 `atlas_cell` 道具分桶的 `(col, row, uv_scale)` 写入当前帧实例缓冲 `PROP_ATLAS_SLOT_BASE..`。
+    pub(crate) fn upload_prop_atlas_slots(&mut self) {
+        if self.prop_atlas_slots.is_empty() {
+            return;
+        }
+        let Some(&mapped) = self.instance_mapped.get(self.current_frame) else {
+            return;
+        };
+        if mapped.is_null() {
+            return;
+        }
+        let cap = (MAX_PROP_ATLAS_SLOTS as usize).min(self.prop_atlas_slots.len());
+        let id_mat = glam::Mat4::IDENTITY.to_cols_array();
+        for (i, &((col, row), uv_scale)) in self.prop_atlas_slots.iter().take(cap).enumerate() {
+            let slot = PROP_ATLAS_SLOT_BASE as usize + i;
+            let data = InstanceData {
+                model: id_mat,
+                tint: [col as f32, row as f32, uv_scale, crate::engine::geom::Shape::Authored.tag()],
+            };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    &data as *const InstanceData as *const u8,
+                    (mapped as *mut u8).add(slot * std::mem::size_of::<InstanceData>()),
+                    std::mem::size_of::<InstanceData>(),
+                );
+            }
+        }
+    }
 }

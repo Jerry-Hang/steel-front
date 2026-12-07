@@ -198,6 +198,22 @@ pub fn global() -> &'static dyn AssetSource {
 
 static FS: FsSource = FsSource;
 
+/// 先尝试从自包含工程目录读取相对资产字节（仅桌面 `FsSource` 本地存在时命中），找不到再回退全局 [`AssetSource`]。
+pub fn read_with_project_base(
+    base_dir: Option<&std::path::Path>,
+    rel_path: &str,
+) -> Result<Vec<u8>, String> {
+    if let Some(dir) = base_dir.filter(|d| !d.as_os_str().is_empty()) {
+        let candidate = dir.join(rel_path);
+        if candidate.is_file() {
+            if let Some(s) = candidate.to_str() {
+                return FS.read(s);
+            }
+        }
+    }
+    global().read(rel_path)
+}
+
 /// Android 资产来源：包在 `AAssetManager` 上（APK 内的 `assets/`）。
 ///
 /// 路径约定：引擎传的是相对路径 `assets/foo`，而 `AAssetManager` 的路径相对
@@ -583,6 +599,8 @@ mod asset_path_scan_tests {
         ("src/engine/plugin.rs", "std::fs::read_to_string(&path[..])"),
         // 工程读回（第 5 批任务 2）：读用户工程文件，同 scene.save/load，不进随包资产。
         ("src/engine/scene_io.rs", "std::fs::read_to_string(path)"),
+        // 工程导出前非空检查（第 9 批任务 3）：检查用户指定导出目录，同 scene.save/load，不进随包资产。
+        ("src/engine/scene_io.rs", "std::fs::read_dir(dir)"),
         // 骨骼探针（引擎化 P4）：读的是**用户指定的任意 GLB**，不是随包资产，
         // 与 `scene.save/load` 同类。真正的资产读取仍必须走 `AssetSource`。
         ("src/engine/plugin.rs", "std::fs::read(path)"),

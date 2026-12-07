@@ -269,7 +269,10 @@ const _: () = assert!(std::mem::offset_of!(SoldierSkinAttr, weights) == 8);
 /// 没有任何日志或 VUID 提示（2026-09-04 加道具槽时正好踩中，靠"红屏探针 + 换槽对照"才定位）。
 /// 现在由最高槽位反推，结构上不可能再漏。
 pub(crate) const INSTANCE_BUFFER_ELEMS: u64 =
-    SOLDIER_INSTANCE_BASE as u64 + MAX_SOLDIER_INSTANCES as u64;
+    PROP_ATLAS_SLOT_BASE as u64 + MAX_PROP_ATLAS_SLOTS as u64;
+/// 道具自定义图集槽位起点（仅挂了 `atlas_cell` 的 Authored 道具分桶读取，`0..MAX_PROP_ATLAS_SLOTS`）。
+pub(crate) const PROP_ATLAS_SLOT_BASE: u32 = SOLDIER_INSTANCE_BASE + MAX_SOLDIER_INSTANCES;
+pub(crate) const MAX_PROP_ATLAS_SLOTS: u32 = 256;
 /// 并行剔除的**段数上限** = `cull_and_upload` 里两张栈上前缀和表 `[u32; N]` 的长度。
 ///
 /// 🔴 2026-09-22 复查补：段数原来是裸的 `pool.workers() + 1`，只靠一句

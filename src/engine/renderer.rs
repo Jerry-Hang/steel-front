@@ -409,7 +409,11 @@ const _: () = assert!(
     "士兵实例区起点变了：必须与 build.rs 同步"
 );
 const _: () = assert!(
-    INSTANCE_BUFFER_ELEMS == 83_779,
+    PROP_ATLAS_SLOT_BASE == 83_779,
+    "道具图集实例区起点变了：必须与 build.rs 同步"
+);
+const _: () = assert!(
+    INSTANCE_BUFFER_ELEMS == 84_035,
     "实例 buffer 容量变了：必须同步三处 .range() 与 build.rs"
 );
 
@@ -1031,6 +1035,10 @@ pub struct Renderer {
     /// 道具的空间分桶（每桶一段连续索引 + 包围球）。见 `engine::props::merge_binned`。
     /// 桶共用同一个 VBO/IBO，剔除只决定发不发某一段索引，不需要重传顶点。
     prop_bins: Vec<crate::engine::props::PropBin>,
+    /// 本帧道具分桶使用的去重 `(atlas_cell, uv_scale)` 槽位表，写入 `PROP_ATLAS_SLOT_BASE..`。
+    prop_atlas_slots: Vec<((u8, u8), f32)>,
+    /// 与 `prop_bins` 一一对应的 `PROP_ATLAS_SLOT_BASE` 偏移下标（`None` 走原有 `PROP_INSTANCE_INDEX`）。
+    prop_bin_atlas_slots: Vec<Option<u32>>,
     /// **LOD 档位缓冲**（2026-10-31）：`prop_lods[0]` = LOD1、`prop_lods[1]` = LOD2。
     /// 每档与主套**逐桶一一对应**（同 cell、同迭代顺序）⇒ 换档只换绑定，不换索引基准。
     prop_lods: Vec<PropLodSet>,

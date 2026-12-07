@@ -470,6 +470,23 @@ impl GameApp {
                 let speed = cur.as_ref().map(|a| a.speed).unwrap_or(1.0).to_string();
                 self.run_editor_command("scene.set_anim", &[&idx_s, &clip, &next_t, &speed]);
             }
+            crate::engine::editor::InspectorButton::CycleAtlas => {
+                let sc = self.game.scene();
+                let idx_s = sc.index_of(id).to_string();
+                let cur = sc.atlas_cell_of(id).ok().flatten();
+                let next = crate::engine::editor::next_atlas_preset(cur);
+                match next {
+                    Some((col, row)) => {
+                        let col_s = col.to_string();
+                        let row_s = row.to_string();
+                        let scale_s = sc.uv_scale_of(id).unwrap_or(1.0).to_string();
+                        self.run_editor_command("scene.set_atlas", &[&idx_s, &col_s, &row_s, &scale_s]);
+                    }
+                    None => {
+                        self.run_editor_command("scene.set_atlas", &[&idx_s, "clear"]);
+                    }
+                }
+            }
         }
         true
     }

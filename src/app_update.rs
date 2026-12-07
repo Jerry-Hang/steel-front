@@ -56,6 +56,7 @@ impl GameApp {
             ctx.tree_filter = self.tree_filter;
             ctx.wave_info = Some(wave_now);
             ctx.view = Some(view);
+            ctx.clipboard = Some(&mut self.editor_clipboard);
             self.plugins.run_frame(&mut ctx);
             self.selections = ctx.selected_ids();
             self.selection = ctx.selection.or_else(|| self.selections.first().copied());
@@ -112,6 +113,7 @@ impl GameApp {
             ctx.tree_filter = self.tree_filter;
             ctx.wave_info = Some(wave_now);
             ctx.view = Some(view);
+            ctx.clipboard = Some(&mut self.editor_clipboard);
             aipc.pump(|name, args| {
                 let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
                 plugins.run_command(name, &argv, &mut ctx)
@@ -174,6 +176,7 @@ impl GameApp {
                 ctx.wave_info = Some(wave_now);
                 ctx.tree_filter = self.tree_filter;
                 ctx.view = Some(view);
+                ctx.clipboard = Some(&mut self.editor_clipboard);
                 for one in cmd.split(';') {
                     let mut it = one.split_whitespace();
                     let name = it.next().unwrap_or("");

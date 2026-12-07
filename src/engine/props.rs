@@ -308,8 +308,12 @@ impl PropSet {
         self.meshes.is_empty()
     }
 
-    /// 动态补充通过 `asset.import` 引入的仓库内非骨骼 GLB（仅按精确路径名注册一次）。
-    pub(crate) fn ensure_imported_mesh(&mut self, path: &str) -> bool {
+    /// 按路径或基准目录补充导入非骨骼 GLB（仅按精确路径名注册一次）。
+    pub(crate) fn ensure_imported_mesh_with_base(
+        &mut self,
+        path: &str,
+        base_dir: Option<&std::path::Path>,
+    ) -> bool {
         if self.index_of(path).is_some() {
             return true;
         }
@@ -317,7 +321,7 @@ impl PropSet {
         if self.index_of(stem).is_some() {
             return true;
         }
-        let Ok(bytes) = crate::engine::asset_source::global().read(path) else {
+        let Some(bytes) = crate::engine::asset_source::read_with_project_base(base_dir, path).ok() else {
             return false;
         };
         let Ok(mut m) = crate::engine::assets::parse_glb(&bytes) else {
@@ -327,7 +331,32 @@ impl PropSet {
             return false;
         }
         ensure_smooth_normals(&mut m.verts, &m.indices);
+        Self::sanitize_mesh_degenerate_uv(&mut m.verts);
         self.meshes.push(PropMesh::from_imported(path, &m));
+        true
+    }
+
+    fn sanitize_mesh_degenerate_uv(verts: &mut [[f32; 11]]) -> bool {
+        if verts.is_empty() {
+            return false;
+        }
+        let mut u0 = f32::MAX;
+        let mut u1 = f32::MIN;
+        let mut v0 = f32::MAX;
+        let mut v1 = f32::MIN;
+        for v in verts.iter() {
+            u0 = u0.min(v[6]);
+            u1 = u1.max(v[6]);
+            v0 = v0.min(v[7]);
+            v1 = v1.max(v[7]);
+        }
+        if (u1 - u0) > 1e-3 || (v1 - v0) > 1e-3 {
+            return false;
+        }
+        for v in verts.iter_mut() {
+            v[6] = 0.0;
+            v[7] = 0.0;
+        }
         true
     }
 
@@ -347,24 +376,9 @@ impl PropSet {
     pub fn sanitize_degenerate_uv(&mut self) -> usize {
         let mut cleaned = 0;
         for m in &mut self.meshes {
-            let mut u0 = f32::MAX;
-            let mut u1 = f32::MIN;
-            let mut v0 = f32::MAX;
-            let mut v1 = f32::MIN;
-            for v in &m.verts {
-                u0 = u0.min(v[6]);
-                u1 = u1.max(v[6]);
-                v0 = v0.min(v[7]);
-                v1 = v1.max(v[7]);
+            if Self::sanitize_mesh_degenerate_uv(&mut m.verts) {
+                cleaned += 1;
             }
-            if m.verts.is_empty() || (u1 - u0) > 1e-3 || (v1 - v0) > 1e-3 {
-                continue;
-            }
-            for v in &mut m.verts {
-                v[6] = 0.0;
-                v[7] = 0.0;
-            }
-            cleaned += 1;
         }
         cleaned
     }
@@ -498,21 +512,58 @@ pub struct PropPlacement {
     pub solid: bool,
     /// 可选显式颜色调制；`None` 时走程序化变化 `placement_tint`。
     pub tint: Option<[f32; 3]>,
+    /// 可选 4×4 `prop_atlas` 槽位 `(col, row)`（`0..4`）；`None` 时保持原路径逐像素不变。
+    pub atlas_cell: Option<(u8, u8)>,
+    /// 启用 `atlas_cell` 时的 UV 平铺倍数（默认 `1.0`）。
+    pub uv_scale: f32,
 }
 
 impl PropPlacement {
     pub fn new(mesh: usize, x: f32, z: f32, yaw: f32, scale: f32, solid: bool) -> Self {
-        PropPlacement { mesh, x, y: 0.0, z, yaw, scale, solid, tint: None }
+        PropPlacement {
+            mesh,
+            x,
+            y: 0.0,
+            z,
+            yaw,
+            scale,
+            solid,
+            tint: None,
+            atlas_cell: None,
+            uv_scale: 1.0,
+        }
     }
 
     /// 带抬升量的摆放（堆叠、坡地）。
     pub fn at(mesh: usize, x: f32, y: f32, z: f32, yaw: f32, scale: f32, solid: bool) -> Self {
-        PropPlacement { mesh, x, y, z, yaw, scale, solid, tint: None }
+        PropPlacement {
+            mesh,
+            x,
+            y,
+            z,
+            yaw,
+            scale,
+            solid,
+            tint: None,
+            atlas_cell: None,
+            uv_scale: 1.0,
+        }
     }
 
     /// 为该摆放指定材质颜色调制（编辑器实例用）。
     pub fn with_tint(mut self, rgb: [f32; 3]) -> Self {
         self.tint = Some(rgb);
+        self
+    }
+
+    /// 为该摆放指定 4×4 `prop_atlas` 槽位与 UV 平铺倍数。
+    pub fn with_atlas(mut self, cell: Option<(u8, u8)>, uv_scale: f32) -> Self {
+        self.atlas_cell = cell.map(|(c, r)| (c.min(3), r.min(3)));
+        self.uv_scale = if self.atlas_cell.is_some() && uv_scale.is_finite() && uv_scale > 0.0 {
+            uv_scale
+        } else {
+            1.0
+        };
         self
     }
 
@@ -568,6 +619,10 @@ pub struct PropBin {
     /// 每个桶的 draw 都要扫过几乎全部顶点，这正是"24.3 万三角形却要 3.7ms"的候选机制
     /// （见 docs/PROGRESS.md 第 41 轮）。
     pub max_vertex: u32,
+    /// 该桶共用的 `prop_atlas` 槽位（`None` 走原有默认路径）。
+    pub atlas_cell: Option<(u8, u8)>,
+    /// 该桶启用 `atlas_cell` 时的 UV 平铺倍数。
+    pub uv_scale: f32,
 }
 
 /// 分桶后的合并几何。
@@ -675,6 +730,8 @@ pub fn merge_chunks(set: &ChunkSet) -> BinnedGeometry {
             radius: (dx * dx + dy * dy + dz * dz).sqrt(),
             min_vertex: base,
             max_vertex: base + m.verts.len() as u32 - 1,
+            atlas_cell: None,
+            uv_scale: 1.0,
         });
     }
     out
@@ -852,18 +909,39 @@ fn merge_binned_impl(
     }
     // BTreeMap 保证桶的遍历顺序确定：同一输入必须产出同一份几何，否则每次重载地图
     // 二进制都在变，缓存与截图对比都会失效。
-    let mut groups: std::collections::BTreeMap<(i64, i64), Vec<usize>> = Default::default();
+    let mut groups: std::collections::BTreeMap<(i64, i64, u8, u32), Vec<usize>> = Default::default();
     for (i, p) in placements.iter().enumerate() {
         if set.get(p.mesh).is_none() {
             continue; // 下标越界：跳过而不是 panic，缺资产只该让画面少一件东西
         }
+        let (atlas_tag, scale_bits) = match p.atlas_cell {
+            Some((c, r)) => (
+                r.min(3) * 4 + c.min(3),
+                if p.uv_scale.is_finite() && p.uv_scale > 0.0 {
+                    p.uv_scale.to_bits()
+                } else {
+                    1.0f32.to_bits()
+                },
+            ),
+            None => (u8::MAX, 1.0f32.to_bits()),
+        };
         groups
-            .entry(((p.x / cell).floor() as i64, (p.z / cell).floor() as i64))
+            .entry(((p.x / cell).floor() as i64, (p.z / cell).floor() as i64, atlas_tag, scale_bits))
             .or_default()
             .push(i);
     }
 
-    for (_key, members) in &groups {
+    for (key, members) in &groups {
+        let bin_atlas_cell = if key.2 == u8::MAX {
+            None
+        } else {
+            Some((key.2 % 4, key.2 / 4))
+        };
+        let bin_uv_scale = if bin_atlas_cell.is_some() {
+            f32::from_bits(key.3)
+        } else {
+            1.0
+        };
         let first_index = out.indices.len() as u32;
         let mut bin_min = [f32::MAX; 3];
         let mut bin_max = [f32::MIN; 3];
@@ -976,6 +1054,8 @@ fn merge_binned_impl(
             radius,
             min_vertex,
             max_vertex,
+            atlas_cell: bin_atlas_cell,
+            uv_scale: bin_uv_scale,
         });
     }
     out
@@ -1096,6 +1176,8 @@ mod tests {
             scale: 1.0,
             solid: false,
             tint: None,
+            atlas_cell: None,
+            uv_scale: 1.0,
         };
         assert_eq!(placement_tint(&base), placement_tint(&base), "同一摆放必须得到同一色调");
 
@@ -1260,6 +1342,8 @@ mod tests {
             radius: r,
             min_vertex: 0,
             max_vertex: 2,
+            atlas_cell: None,
+            uv_scale: 1.0,
         };
         // x=+50、半径 2 的桶在左平面背面：d = -50，-50 + 2 = -48 < 0 → 不可见
         assert!(!bin_visible(&bin_at(50.0, 2.0), &planes, 0.0));
@@ -1862,6 +1946,8 @@ mod lod_tests {
                     scale: 1.0,
                     solid: false,
                     tint: None,
+                    atlas_cell: None,
+                    uv_scale: 1.0,
                 }
             })
             .collect();

@@ -80,6 +80,12 @@ pub struct PluginCtx<'a> {
     pub selections: Vec<crate::engine::scene::EntityId>,
     /// `project.load` 成功加载工程后置位，通知 `App` 切换到自定义工程接管态。
     pub project_loaded: bool,
+    /// 内部剪贴板引用（由 App 持有并跨命令保留；为空时退回 `fallback_clipboard`）。
+    pub clipboard: Option<&'a mut Vec<String>>,
+    /// 无外部剪贴板绑定时的本地后备剪贴板。
+    pub fallback_clipboard: Vec<String>,
+    /// 当前命令表中的注册命令总数（供 `project.export` 写入 `manifest.toml`）。
+    pub command_count: usize,
 }
 
 impl<'a> PluginCtx<'a> {
@@ -107,6 +113,9 @@ impl<'a> PluginCtx<'a> {
             selection: None,
             selections: Vec::new(),
             project_loaded: false,
+            clipboard: None,
+            fallback_clipboard: Vec::new(),
+            command_count: 0,
         }
     }
 
@@ -265,12 +274,13 @@ impl PluginRegistry {
         // 表现为"有些操作能撤销、有些不能"，而没人知道是哪些）。
         //
         // 撤销/重做自身要排除，否则它们会被自己记录 ⇒ 撤销一步之后栈顶是自己。
-        let track = name != "scene.undo" && name != "scene.redo";
+        let track = name != "scene.undo" && name != "scene.redo" && name != "scene.copy";
         let before = if track {
             crate::engine::scene_io::to_toml(ctx.scene).ok()
         } else {
             None
         };
+        ctx.command_count = self.commands.len();
         let ret = (entry.func)(ctx, args);
         if track {
             if ret.is_ok() {
@@ -1545,6 +1555,161 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         },
     );
     reg.add_command(
+        "scene.duplicate",
+        "复制实体及其子树（可指定次数）：scene.duplicate <id> [count]",
+        |ctx, args| {
+            let (targets, count) = if args.is_empty() {
+                let ids = ctx.selected_ids();
+                if ids.is_empty() {
+                    return Err("没有选中实体".to_string());
+                }
+                ensure_editable_targets(ctx.scene, &ids)?;
+                (ids, 1usize)
+            } else {
+                let id = resolve_entity_arg(ctx.scene, args[0])?;
+                reject_readonly(ctx.scene, id)?;
+                let count: usize = match args.get(1) {
+                    Some(raw) => raw
+                        .parse()
+                        .map_err(|_| format!("复制次数不是正整数：{raw}"))?,
+                    None => 1,
+                };
+                if count == 0 || count > 1024 {
+                    return Err(format!("复制次数越界（期望 1..=1024）：{count}"));
+                }
+                (vec![id], count)
+            };
+            let mut new_roots = Vec::new();
+            let mut created_total = 0usize;
+            for _ in 0..count {
+                for &target in &targets {
+                    let (new_root, created) = ctx
+                        .scene
+                        .duplicate_subtree(target)
+                        .map_err(|e| format!("复制实体失败：{e:?}"))?;
+                    created_total += created.len();
+                    new_roots.push(new_root);
+                }
+            }
+            ctx.set_multi_selection(new_roots.clone());
+            let list = new_roots
+                .iter()
+                .map(|id| format!("#{}", ctx.scene.index_of(*id)))
+                .collect::<Vec<_>>()
+                .join(",");
+            Ok(format!(
+                "duplicated roots=[{list}] created={created_total} entities={}",
+                ctx.scene.len()
+            ))
+        },
+    );
+    reg.add_command(
+        "scene.copy",
+        "将选中实体（含子树）复制到内部剪贴板：scene.copy [id...]",
+        |ctx, args| {
+            let targets = if args.is_empty() {
+                let ids = ctx.selected_ids();
+                if ids.is_empty() {
+                    return Err("没有选中实体".to_string());
+                }
+                ensure_editable_targets(ctx.scene, &ids)?;
+                ids
+            } else {
+                let mut ids = Vec::with_capacity(args.len());
+                for a in args {
+                    let id = resolve_entity_arg(ctx.scene, a)?;
+                    reject_readonly(ctx.scene, id)?;
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                ids
+            };
+            let lines = crate::engine::scene_io::copy_dump_lines(ctx.scene, &targets);
+            let n = lines.len();
+            if let Some(buf) = ctx.clipboard.as_mut() {
+                **buf = lines;
+            } else {
+                ctx.fallback_clipboard = lines;
+            }
+            Ok(format!("copied lines={n}"))
+        },
+    );
+    reg.add_command(
+        "scene.paste",
+        "从内部剪贴板粘贴生成新实体（含子树）：scene.paste",
+        |ctx, _args| {
+            let lines = match ctx.clipboard.as_deref() {
+                Some(buf) if !buf.is_empty() => buf.to_vec(),
+                _ => ctx.fallback_clipboard.clone(),
+            };
+            if lines.is_empty() {
+                return Err("内部剪贴板为空".to_string());
+            }
+            let (roots, created) = crate::engine::scene_io::paste_dump_lines(ctx.scene, &lines)?;
+            ctx.set_multi_selection(roots.clone());
+            let list = roots
+                .iter()
+                .map(|id| format!("#{}", ctx.scene.index_of(*id)))
+                .collect::<Vec<_>>()
+                .join(",");
+            Ok(format!(
+                "pasted roots=[{list}] created={} entities={}",
+                created.len(),
+                ctx.scene.len()
+            ))
+        },
+    );
+    reg.add_command(
+        "scene.set_atlas",
+        "设置实体图集贴图槽位：scene.set_atlas <id> <col> <row> [uv_scale]",
+        |ctx, args| {
+            if args.len() < 2 {
+                return Err("参数不足：需要 id col row [uv_scale]".to_string());
+            }
+            let id = resolve_entity_arg(ctx.scene, args[0])?;
+            reject_readonly(ctx.scene, id)?;
+            let idx = ctx.scene.index_of(id);
+            if args.len() == 2
+                && (args[1] == "clear"
+                    || args[1] == "-"
+                    || args[1].eq_ignore_ascii_case("none"))
+            {
+                ctx.scene
+                    .set_atlas_cell(id, None, 1.0)
+                    .map_err(|_| "清除图集槽位失败".to_string())?;
+                return Ok(format!("atlas #{idx} cleared"));
+            }
+            if args.len() < 3 {
+                return Err("参数不足：需要 id col row [uv_scale]".to_string());
+            }
+            let col: u8 = args[1]
+                .parse()
+                .map_err(|_| format!("col 不是整数：{}", args[1]))?;
+            let row: u8 = args[2]
+                .parse()
+                .map_err(|_| format!("row 不是整数：{}", args[2]))?;
+            if col >= 4 || row >= 4 {
+                return Err(format!("atlas 槽位越界（期望 0..3）：({col}, {row})"));
+            }
+            let uv_scale = if let Some(raw_scale) = args.get(3) {
+                let v: f32 = raw_scale
+                    .parse()
+                    .map_err(|_| format!("uv_scale 不是数字：{raw_scale}"))?;
+                if !v.is_finite() || v <= 0.0 {
+                    return Err(format!("uv_scale 必须为正有限数：{raw_scale}"));
+                }
+                v
+            } else {
+                ctx.scene.uv_scale_of(id).unwrap_or(1.0)
+            };
+            ctx.scene
+                .set_atlas_cell(id, Some((col, row)), uv_scale)
+                .map_err(|_| "写入图集槽位失败".to_string())?;
+            Ok(format!("atlas #{idx} cell=({col},{row}) scale={uv_scale}"))
+        },
+    );
+    reg.add_command(
         "scene.set_emissive",
         "设置选中实体自发光强：scene.set_emissive <值>=0",
         |ctx, args| {
@@ -1698,6 +1863,38 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             } else {
                 Ok(format!("project_loaded entities={} path={path}", rep.loaded))
             }
+        },
+    );
+    reg.add_command(
+        "project.export",
+        "导出自包含工程包：project.export <目录> [--force]",
+        |ctx, args| {
+            if args.is_empty() || args.len() > 2 {
+                return Err("用法：project.export <目录> [--force]".to_string());
+            }
+            let dest = args[0];
+            let force = match args.get(1).copied() {
+                None => false,
+                Some("--force") => true,
+                Some(other) => {
+                    return Err(format!(
+                        "未知参数 '{other}'；用法：project.export <目录> [--force]"
+                    ));
+                }
+            };
+            let rep = crate::engine::scene_io::export_project(
+                ctx.scene,
+                dest,
+                force,
+                ctx.command_count,
+            )?;
+            Ok(format!(
+                "project_exported dir={} assets={} total_bytes={} project_sha256={}",
+                rep.dest_dir,
+                rep.assets.len(),
+                rep.total_bytes,
+                rep.project_sha256
+            ))
         },
     );
     reg.add_command(
@@ -2928,5 +3125,318 @@ mod tests {
         reg.run_command("scene.undo", &[], &mut ctx).unwrap();
         assert_eq!(ctx.scene.len(), 2, "应能从 project.new 撤销回原场景");
         let _ = std::fs::remove_file(&save_path);
+    }
+
+    /// 🔴 第 9 批任务 1（材质图集槽位往返与撤销）：`scene.set_atlas` 写入 `atlas_cell` / `uv_scale`，
+    /// `project.save` / `project.load` 逐位还原、`scene.undo` 恢复原值，越界格或非正缩放报错且不污染场景。
+    ///
+    /// 反向验证：在 `scene_io.rs` 的 `replace_scene_from` 把
+    /// `scene.set_atlas_cell(new, ac, uvs).ok();` 改成 `scene.set_atlas_cell(new, None, 1.0).ok();`
+    /// ⇒ 存盘再加载丢失图集槽位，本判据红。
+    #[test]
+    fn scene_set_atlas_roundtrips_bitwise_and_undoes() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("project.new", &["atlas_rt"], &mut ctx).unwrap();
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let e0 = ctx.scene.entity_at_index(0).unwrap();
+        assert_eq!(ctx.scene.atlas_cell_of(e0).unwrap(), None);
+        assert_eq!(ctx.scene.uv_scale_of(e0).unwrap().to_bits(), 1.0f32.to_bits());
+
+        let out = reg
+            .run_command("scene.set_atlas", &["0", "1", "2", "2.375"], &mut ctx)
+            .unwrap();
+        assert!(out.contains("cell=(1,2)") && out.contains("scale=2.375"));
+        assert_eq!(ctx.scene.atlas_cell_of(e0).unwrap(), Some((1, 2)));
+        assert_eq!(
+            ctx.scene.uv_scale_of(e0).unwrap().to_bits(),
+            2.375f32.to_bits()
+        );
+
+        let before_hash = scene_dump_hash(ctx.scene);
+        // 越界图集格与非正 uv_scale 必须报错且不改变场景哈希
+        assert!(reg.run_command("scene.set_atlas", &["0", "4", "0"], &mut ctx).is_err());
+        assert!(reg.run_command("scene.set_atlas", &["0", "0", "4"], &mut ctx).is_err());
+        assert!(reg
+            .run_command("scene.set_atlas", &["0", "1", "1", "0.0"], &mut ctx)
+            .is_err());
+        assert_eq!(scene_dump_hash(ctx.scene), before_hash);
+
+        // project.save -> 清空 -> project.load：逐位还原 atlas_cell 与 uv_scale
+        let path = std::env::temp_dir().join(format!(
+            "rv3d_b9_atlas_rt_{}.toml",
+            std::process::id()
+        ));
+        let path_s = path.to_string_lossy().into_owned();
+        reg.run_command("project.save", &[&path_s], &mut ctx).unwrap();
+        let toml_text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            toml_text.contains("atlas_cell = [1, 2]") && toml_text.contains("uv_scale = 2.375"),
+            "TOML 必须包含 atlas_cell 与 uv_scale：\n{toml_text}"
+        );
+
+        reg.run_command("project.new", &["cleared"], &mut ctx).unwrap();
+        reg.run_command("project.load", &[&path_s], &mut ctx).unwrap();
+        let reloaded = ctx.scene.entity_at_index(0).unwrap();
+        assert_eq!(ctx.scene.atlas_cell_of(reloaded).unwrap(), Some((1, 2)));
+        assert_eq!(
+            ctx.scene.uv_scale_of(reloaded).unwrap().to_bits(),
+            2.375f32.to_bits()
+        );
+        assert_eq!(scene_dump_hash(ctx.scene), before_hash);
+
+        // 先切到 clear，再用 undo 逐级恢复到 Some((1, 2)) 再回到 None
+        let _ = std::fs::remove_file(&path);
+        let mut s2 = Scene::new();
+        let mut u2 = crate::engine::undo::UndoStack::new(64);
+        let mut ctx2 = PluginCtx::new(&mut s2, &mut u2, 0.0, 0.016);
+        reg.run_command("scene.spawn", &[], &mut ctx2).unwrap();
+        reg.run_command("scene.set_atlas", &["0", "1", "2", "2.375"], &mut ctx2).unwrap();
+        reg.run_command("scene.set_atlas", &["0", "clear"], &mut ctx2).unwrap();
+        let id2 = ctx2.scene.entity_at_index(0).unwrap();
+        assert_eq!(ctx2.scene.atlas_cell_of(id2).unwrap(), None);
+        reg.run_command("scene.undo", &[], &mut ctx2).unwrap();
+        let id2_u1 = ctx2.scene.entity_at_index(0).unwrap();
+        assert_eq!(ctx2.scene.atlas_cell_of(id2_u1).unwrap(), Some((1, 2)));
+        assert_eq!(
+            ctx2.scene.uv_scale_of(id2_u1).unwrap().to_bits(),
+            2.375f32.to_bits()
+        );
+        reg.run_command("scene.undo", &[], &mut ctx2).unwrap();
+        let id2_u2 = ctx2.scene.entity_at_index(0).unwrap();
+        assert_eq!(ctx2.scene.atlas_cell_of(id2_u2).unwrap(), None);
+        assert_eq!(
+            ctx2.scene.uv_scale_of(id2_u2).unwrap().to_bits(),
+            1.0f32.to_bits()
+        );
+    }
+
+    /// 🔴 第 9 批任务 2（子树复制重映射 + 单步原子撤销 + 内存剪贴板粘贴）：
+    /// 复制含子层级与多级后代的实体后，实体数精确增加子树节点数，新下层实体的 `parent`
+    /// 指向新复制出来的上一级而非旧实体；全字段逐位一致；单次 `scene.undo` 原封退回；`copy`/`paste` 全内存无写盘。
+    ///
+    /// 反向验证：在 `scene.rs` 把 `let mapped_parent = Self::remap_duplicated_parent(*orig_parent, &id_map);`
+    /// 改成 `let mapped_parent = *orig_parent;` ⇒ 复制出来的下层仍指向旧实体，本判据红。
+    #[test]
+    fn duplicate_subtree_and_clipboard_remap_parent_and_undo_atomically() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut clip = Vec::new();
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        ctx.clipboard = Some(&mut clip);
+
+        reg.run_command("asset.import", &["assets/props/barrel_metal.glb", "1.25", "0.5", "-2.0", "0.75"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_parent", &["1", "0"], &mut ctx).unwrap();
+        reg.run_command("scene.set_parent", &["2", "1"], &mut ctx).unwrap();
+        reg.run_command("scene.set_transform", &["1", "0.5", "1.25", "-0.75", "0.5"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.select_many", &["1"], &mut ctx).unwrap();
+        reg.run_command("scene.set_tint", &["0.25", "0.5", "0.75"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.set_emissive", &["1.75"], &mut ctx).unwrap();
+        reg.run_command("scene.set_atlas", &["1", "2", "3", "2.5"], &mut ctx)
+            .unwrap();
+        reg.run_command("scene.set_anim", &["1", "walk", "0.375", "1.25"], &mut ctx)
+            .unwrap();
+
+        assert_eq!(ctx.scene.len(), 3);
+        let orig_0 = ctx.scene.entity_at_index(0).unwrap();
+        let orig_1 = ctx.scene.entity_at_index(1).unwrap();
+        let orig_2 = ctx.scene.entity_at_index(2).unwrap();
+        let before_hash = scene_dump_hash(ctx.scene);
+
+        let dup_out = reg.run_command("scene.duplicate", &["0"], &mut ctx).unwrap();
+        assert!(dup_out.contains("created=3"), "输出应包含 created=3：{dup_out}");
+        assert_eq!(ctx.scene.len(), 6, "3 节点子树复制后总数必须变为 6");
+
+        let new_0 = ctx.scene.entity_at_index(3).unwrap();
+        let new_1 = ctx.scene.entity_at_index(4).unwrap();
+        let new_2 = ctx.scene.entity_at_index(5).unwrap();
+        assert_eq!(ctx.scene.parent(new_0).unwrap(), None);
+        assert_eq!(
+            ctx.scene.parent(new_1).unwrap(),
+            Some(new_0),
+            "复制出来的子实体必须指向新复制的上一级（绝不能指向旧实体 {orig_0:?}）"
+        );
+        assert_eq!(
+            ctx.scene.parent(new_2).unwrap(),
+            Some(new_1),
+            "下两级实体必须指向新复制的下级实体"
+        );
+
+        let tr_orig_1 = ctx.scene.local(orig_1).unwrap();
+        let tr_new_1 = ctx.scene.local(new_1).unwrap();
+        assert_eq!(
+            tr_new_1.translation.to_array().map(f32::to_bits),
+            tr_orig_1.translation.to_array().map(f32::to_bits)
+        );
+        assert_eq!(
+            tr_new_1.scale.to_array().map(f32::to_bits),
+            tr_orig_1.scale.to_array().map(f32::to_bits)
+        );
+        assert_eq!(
+            ctx.scene.tint_of(new_1).unwrap().map(f32::to_bits),
+            ctx.scene.tint_of(orig_1).unwrap().map(f32::to_bits)
+        );
+        assert_eq!(
+            ctx.scene.emissive_of(new_1).unwrap().to_bits(),
+            ctx.scene.emissive_of(orig_1).unwrap().to_bits()
+        );
+        assert_eq!(ctx.scene.atlas_cell_of(new_1).unwrap(), Some((2, 3)));
+        assert_eq!(
+            ctx.scene.uv_scale_of(new_1).unwrap().to_bits(),
+            2.5f32.to_bits()
+        );
+        let a_new = ctx.scene.anim_of(new_1).unwrap().unwrap();
+        assert_eq!(a_new.clip, "walk");
+        assert_eq!(a_new.time.to_bits(), 0.375f32.to_bits());
+        assert_eq!(a_new.speed.to_bits(), 1.25f32.to_bits());
+        assert_eq!(
+            ctx.scene.mesh_of(new_0).as_deref(),
+            Some("assets/props/barrel_metal.glb")
+        );
+        let _ = orig_2;
+
+        // 单次撤销必须原封退回 3 个实体且 dump 哈希完全一致
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 3, "单步 undo 必须整棵子树一起撤回");
+        assert_eq!(scene_dump_hash(ctx.scene), before_hash);
+
+        // 复制/粘贴走全内存剪贴板，连同子树一起粘贴并逐位保真 tint / atlas_cell / uv_scale / anim
+        reg.run_command("scene.copy", &["1"], &mut ctx).unwrap();
+        assert_eq!(ctx.clipboard.as_ref().unwrap().len(), 2);
+        reg.run_command("scene.paste", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 5);
+        let pasted = ctx.scene.entity_at_index(3).unwrap();
+        let pasted_child = ctx.scene.entity_at_index(4).unwrap();
+        let ext_0 = ctx.scene.entity_at_index(0).unwrap();
+        assert_eq!(ctx.scene.parent(pasted).unwrap(), Some(ext_0));
+        assert_eq!(ctx.scene.parent(pasted_child).unwrap(), Some(pasted));
+        assert_eq!(
+            ctx.scene.tint_of(pasted).unwrap().map(f32::to_bits),
+            [0.25f32.to_bits(), 0.5f32.to_bits(), 0.75f32.to_bits()]
+        );
+        assert_eq!(ctx.scene.emissive_of(pasted).unwrap().to_bits(), 1.75f32.to_bits());
+        assert_eq!(ctx.scene.atlas_cell_of(pasted).unwrap(), Some((2, 3)));
+        assert_eq!(ctx.scene.uv_scale_of(pasted).unwrap().to_bits(), 2.5f32.to_bits());
+        let pa = ctx.scene.anim_of(pasted).unwrap().unwrap();
+        assert_eq!(pa.clip, "walk");
+        assert_eq!(pa.time.to_bits(), 0.375f32.to_bits());
+        assert_eq!(pa.speed.to_bits(), 1.25f32.to_bits());
+    }
+
+    /// 🔴 第 9 批任务 3（自包含工程包导出）：
+    /// `project.export` 只拷当前被引用的去重 GLB 与 `project.toml` / `manifest.toml`（含真实 SHA-256）；
+    /// 目标非空不带 `--force` 时 fail-closed 且不改原目录；从导出包加载与原场景逐位一致。
+    ///
+    /// 反向验证：在 `scene_io.rs` 的 `export_project` 把
+    /// `let assets = collect_exported_asset_paths(scene)?;` 改成
+    /// `let assets = crate::engine::asset_source::global().list_dir("assets/props")?;`
+    /// ⇒ 把全仓未引用 prop 全部拷进导出目录，本判据红。
+    #[test]
+    fn project_export_packages_only_referenced_assets_checksums_and_fails_closed() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let expected_cmd_count = reg.command_names().len();
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("project.new", &["export_demo"], &mut ctx).unwrap();
+        reg.run_command(
+            "asset.import",
+            &["assets/props/barrel_metal.glb", "0", "0", "0", "0.4"],
+            &mut ctx,
+        )
+        .unwrap();
+        reg.run_command(
+            "asset.import",
+            &["assets/props/barrel_metal.glb", "2.0", "0", "0", "0"],
+            &mut ctx,
+        )
+        .unwrap();
+        reg.run_command("scene.set_atlas", &["0", "1", "2", "4.0"], &mut ctx).unwrap();
+        let expected_hash = scene_dump_hash(ctx.scene);
+
+        let dest = std::env::temp_dir().join(format!("rv3d_b9_export_bundle_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::create_dir_all(&dest).unwrap();
+        let sentinel = dest.join("keep.txt");
+        std::fs::write(&sentinel, b"must-stay-untouched").unwrap();
+
+        let dest_s = dest.to_string_lossy().into_owned();
+        let fail_non_empty = reg.run_command("project.export", &[&dest_s], &mut ctx);
+        assert!(fail_non_empty.is_err(), "非空目录缺 --force 必须拒绝覆盖");
+        assert_eq!(
+            std::fs::read(&sentinel).unwrap(),
+            b"must-stay-untouched",
+            "被拒时原目录内容必须一丝不变"
+        );
+
+        let out = reg
+            .run_command("project.export", &[&dest_s, "--force"], &mut ctx)
+            .unwrap();
+        assert!(out.contains("assets=1"), "去重后应只含 1 个引用资产：{out}");
+
+        fn walk_rel_files(root: &std::path::Path, cur: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(cur).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk_rel_files(root, &p, out);
+                } else {
+                    let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                    out.push(rel);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk_rel_files(&dest, &dest, &mut files);
+        files.sort();
+        assert_eq!(
+            files,
+            vec![
+                "assets/props/barrel_metal.glb".to_string(),
+                "manifest.toml".to_string(),
+                "project.toml".to_string(),
+            ],
+            "导出包只能包含 project.toml / manifest.toml 与实际被引用的去重 GLB：{files:?}"
+        );
+
+        let manifest = std::fs::read_to_string(dest.join("manifest.toml")).unwrap();
+        let proj_bytes = std::fs::read(dest.join("project.toml")).unwrap();
+        let glb_bytes = std::fs::read(dest.join("assets/props/barrel_metal.glb")).unwrap();
+        let proj_sha = crate::engine::scene_io::sha256_hex(&proj_bytes);
+        let glb_sha = crate::engine::scene_io::sha256_hex(&glb_bytes);
+
+        assert!(manifest.contains(&format!("engine_version = \"{}\"", env!("CARGO_PKG_VERSION"))));
+        assert!(manifest.contains("project_version = 1"));
+        assert!(manifest.contains(&format!("command_count = {expected_cmd_count}")));
+        assert!(manifest.contains("asset_count = 1"));
+        assert!(manifest.contains(&format!("project_sha256 = \"{proj_sha}\"")));
+        assert!(manifest.contains("path = \"assets/props/barrel_metal.glb\""));
+        assert!(manifest.contains(&format!("bytes = {}", glb_bytes.len())));
+        assert!(manifest.contains(&format!("sha256 = \"{glb_sha}\"")));
+
+        // 从导出包的 project.toml 自包含重读，dump 哈希与原场景逐位一致
+        let mut reloaded = Scene::new();
+        let rep = crate::engine::scene_io::load_project_validated(
+            &mut reloaded,
+            &dest.join("project.toml").to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(rep.loaded, 2);
+        assert_eq!(rep.rejected_assets, 0);
+        assert_eq!(reloaded.project_base_dir(), Some(dest.as_path()));
+        assert_eq!(scene_dump_hash(&reloaded), expected_hash);
+        let _ = std::fs::remove_dir_all(&dest);
     }
 }

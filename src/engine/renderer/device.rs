@@ -810,6 +810,8 @@ impl Renderer {
             prop_capacity_verts: 0,
             prop_capacity_idx: 0,
             prop_bins: Vec::new(),
+            prop_atlas_slots: Vec::new(),
+            prop_bin_atlas_slots: Vec::new(),
             prop_sh_vertex_buffer: vk::Buffer::null(),
             prop_sh_vertex_memory: vk::DeviceMemory::null(),
             prop_sh_index_buffer: vk::Buffer::null(),

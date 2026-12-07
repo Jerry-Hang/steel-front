@@ -101,6 +101,8 @@ struct Slot {
     visible: bool,
     tint: [f32; 3],
     emissive: f32,
+    atlas_cell: Option<(u8, u8)>,
+    uv_scale: f32,
     anim: Option<AnimState>,
     parent: Option<EntityId>,
     children: Vec<EntityId>,
@@ -115,6 +117,8 @@ pub struct Scene {
     sun: Option<(f32, f32)>,
     /// 工程名称（`project.new [name]` 写入，存盘随工程头持久化）。
     project_name: Option<String>,
+    /// 当前工程所在目录（仅运行期 `RV3D_PROJECT` 资产解析用，不落盘）。
+    project_base_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for Scene {
@@ -130,6 +134,7 @@ impl Scene {
             alive: 0,
             sun: None,
             project_name: None,
+            project_base_dir: None,
         }
     }
 
@@ -158,6 +163,16 @@ impl Scene {
         self.project_name = name;
     }
 
+    /// 工程文件所在基准目录（运行期随 `RV3D_PROJECT` / `project.load` 更新）。
+    pub fn project_base_dir(&self) -> Option<&std::path::Path> {
+        self.project_base_dir.as_deref()
+    }
+
+    /// 设置运行期工程资产基准目录。
+    pub fn set_project_base_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.project_base_dir = dir;
+    }
+
     /// 清空所有实体（读回场景文件前用）。
     ///
     /// 实现上**不重建 `Scene`**，而是把每个槽位置为存活=false 并把代号 +1：
@@ -167,6 +182,8 @@ impl Scene {
         for slot in self.slots.iter_mut() {
             if slot.alive {
                 slot.alive = false;
+                slot.atlas_cell = None;
+                slot.uv_scale = 1.0;
                 slot.anim = None;
                 slot.parent = None;
                 slot.children.clear();
@@ -176,6 +193,7 @@ impl Scene {
         self.alive = 0;
         self.sun = None;
         self.project_name = None;
+        self.project_base_dir = None;
     }
 
     /// 该实体是否只读（镜像实体）。
@@ -286,6 +304,8 @@ impl Scene {
                     visible: true,
                     tint: DEFAULT_TINT,
                     emissive: 0.0,
+                    atlas_cell: None,
+                    uv_scale: 1.0,
                     anim: None,
                     parent: None,
                     children: Vec::new(),
@@ -301,6 +321,8 @@ impl Scene {
         slot.readonly = false;
         slot.tint = DEFAULT_TINT;
         slot.emissive = 0.0;
+        slot.atlas_cell = None;
+        slot.uv_scale = 1.0;
         slot.anim = None;
         slot.parent = parent;
         slot.children.clear();
@@ -344,6 +366,8 @@ impl Scene {
         for e in doomed {
             if let Some(s) = self.slots.get_mut(e.index as usize) {
                 s.alive = false;
+                s.atlas_cell = None;
+                s.uv_scale = 1.0;
                 s.anim = None;
                 s.parent = None;
                 s.children.clear();
@@ -386,6 +410,31 @@ impl Scene {
         let s = self.slot_mut(id)?;
         if intensity.is_finite() {
             s.emissive = intensity.max(0.0);
+        }
+        Ok(())
+    }
+
+    pub fn atlas_cell_of(&self, id: EntityId) -> Result<Option<(u8, u8)>, SceneError> {
+        Ok(self.slot(id)?.atlas_cell)
+    }
+
+    pub fn uv_scale_of(&self, id: EntityId) -> Result<f32, SceneError> {
+        Ok(self.slot(id)?.uv_scale)
+    }
+
+    /// 设置实体贴图图集槽位 `(col, row)`（`0..4`）与 UV 平铺倍数；传 `None` 清除并重置 `uv_scale=1.0`。
+    pub fn set_atlas_cell(
+        &mut self,
+        id: EntityId,
+        cell: Option<(u8, u8)>,
+        uv_scale: f32,
+    ) -> Result<(), SceneError> {
+        let s = self.slot_mut(id)?;
+        s.atlas_cell = cell.map(|(c, r)| (c.min(3), r.min(3)));
+        if s.atlas_cell.is_none() {
+            s.uv_scale = 1.0;
+        } else if uv_scale.is_finite() && uv_scale > 0.0 {
+            s.uv_scale = uv_scale;
         }
         Ok(())
     }
@@ -498,6 +547,90 @@ impl Scene {
             m *= self.slot(*e)?.local.matrix();
         }
         Ok(m)
+    }
+
+    /// 按先根顺序收集实体及其全部可编辑后代句柄。
+    pub fn collect_subtree_preorder(&self, root: EntityId) -> Result<Vec<EntityId>, SceneError> {
+        self.slot(root)?;
+        let mut stack = vec![root];
+        let mut out = Vec::new();
+        while let Some(cur) = stack.pop() {
+            let Ok(s) = self.slot(cur) else {
+                continue;
+            };
+            if s.readonly && cur != root {
+                continue;
+            }
+            out.push(cur);
+            for &ch in s.children.iter().rev() {
+                stack.push(ch);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 复制子树时把内部子节点的旧上层句柄映射到对应新实体句柄。
+    pub fn remap_duplicated_parent(
+        orig_parent: Option<EntityId>,
+        id_map: &[(EntityId, EntityId)],
+    ) -> Option<EntityId> {
+        orig_parent.map(|op| {
+            id_map
+                .iter()
+                .find(|(old, _)| *old == op)
+                .map(|(_, new_id)| *new_id)
+                .unwrap_or(op)
+        })
+    }
+
+    /// 复制实体及其整棵可编辑子树（含位置/旋转/缩放、可见性、网格、颜色/自发光/图集、动画与重映射层级）。
+    pub fn duplicate_subtree(
+        &mut self,
+        root: EntityId,
+    ) -> Result<(EntityId, Vec<EntityId>), SceneError> {
+        let orig_ids = self.collect_subtree_preorder(root)?;
+        let mut id_map: Vec<(EntityId, EntityId)> = Vec::with_capacity(orig_ids.len());
+        let mut snapshots = Vec::with_capacity(orig_ids.len());
+        for &oid in &orig_ids {
+            let s = self.slot(oid)?;
+            snapshots.push((
+                oid,
+                s.parent,
+                s.local,
+                s.visible,
+                s.mesh.clone(),
+                s.tint,
+                s.emissive,
+                s.atlas_cell,
+                s.uv_scale,
+                s.anim.clone(),
+            ));
+        }
+        for (oid, _op, local, visible, mesh, tint, emissive, atlas_cell, uv_scale, anim) in
+            &snapshots
+        {
+            let nid = self.spawn(None, *local);
+            let _ = self.set_visible(nid, *visible);
+            if let Some(m) = mesh {
+                let _ = self.set_mesh(nid, Some(m.clone()));
+            }
+            let _ = self.set_tint(nid, *tint);
+            let _ = self.set_emissive(nid, *emissive);
+            let _ = self.set_atlas_cell(nid, *atlas_cell, *uv_scale);
+            let _ = self.set_anim(nid, anim.clone());
+            id_map.push((*oid, nid));
+        }
+        for (oid, orig_parent, _, _, _, _, _, _, _, _) in &snapshots {
+            if let Some(&(_, nid)) = id_map.iter().find(|(o, _)| o == oid) {
+                let mapped_parent = Self::remap_duplicated_parent(*orig_parent, &id_map);
+                if let Some(p) = mapped_parent {
+                    self.set_parent(nid, Some(p))?;
+                }
+            }
+        }
+        let new_root = id_map[0].1;
+        let new_ids = id_map.into_iter().map(|(_, n)| n).collect();
+        Ok((new_root, new_ids))
     }
 
     /// 世界变换（从 `world_matrix` 拆解 T / R / S）。

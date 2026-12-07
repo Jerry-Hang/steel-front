@@ -313,6 +313,8 @@ struct GameApp {
     selections: Vec<crate::engine::scene::EntityId>,
     /// `Ctrl` 修饰键是否按下（编辑态左键加选使用）。
     ctrl_held: bool,
+    /// 编辑器内部剪贴板（`Ctrl+C`/`Ctrl+V`，存 `dump` 行，不落盘）。
+    editor_clipboard: Vec<String>,
     /// AI 控制面（引擎化 P5）：`RV3D_AIPC=<端口>` 时开，默认关。
     ///
     /// 网络线程只做字符串进出，命令经通道交给主线程执行 —— 与编辑器按钮**同一张表、

@@ -25,11 +25,13 @@ impl Renderer {
             .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::FRAGMENT);
-        // 实例 storage buffer（binding=2，Vertex 阶段读取；mesh 路径额外 +MESH_EXT）
+        // 实例 storage buffer（binding=2，Vertex/Fragment 读取；mesh 路径额外 +MESH_EXT）
         let storage_stage_flags = if self.mesh_enabled {
-            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::MESH_EXT
-        } else {
             vk::ShaderStageFlags::VERTEX
+                | vk::ShaderStageFlags::MESH_EXT
+                | vk::ShaderStageFlags::FRAGMENT
+        } else {
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT
         };
         let storage_binding = vk::DescriptorSetLayoutBinding::default()
             .binding(2)

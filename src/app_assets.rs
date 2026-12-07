@@ -250,7 +250,14 @@ impl GameApp {
     }
 
     pub(crate) fn load_soldier_asset_from_path(path: &str) -> Option<LoadedSoldierAsset> {
-        let bytes = match crate::engine::asset_source::global().read(path) {
+        Self::load_soldier_asset_from_path_with_base(path, None)
+    }
+
+    pub(crate) fn load_soldier_asset_from_path_with_base(
+        path: &str,
+        base_dir: Option<&std::path::Path>,
+    ) -> Option<LoadedSoldierAsset> {
+        let bytes = match crate::engine::asset_source::read_with_project_base(base_dir, path) {
             Ok(b) => b,
             Err(e) => {
                 log::info!("soldier: 未发现 {path}（{e}），NPC 继续用 18 段箱体");
@@ -280,7 +287,8 @@ impl GameApp {
 
     pub(crate) fn cached_skinned_asset(&mut self, path: &str) -> Option<&LoadedSoldierAsset> {
         if !self.skinned_assets.contains_key(path) {
-            let loaded = Self::load_soldier_asset_from_path(path)
+            let base = self.game.scene.project_base_dir().map(std::path::Path::to_path_buf);
+            let loaded = Self::load_soldier_asset_from_path_with_base(path, base.as_deref())
                 .filter(|a| a.skin_data.is_some());
             self.skinned_assets.insert(path.to_string(), loaded);
         }

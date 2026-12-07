@@ -203,3 +203,7 @@ asset_import_rejects_invalid_inputs_without_mutating_scene | src/engine/plugin.r
 asset_import_relativizes_path_matches_glb_probe_and_roundtrips_exact | src/engine/scene_io.rs |     normalize_repo_asset_path_with_root(raw, &root) |     Ok(raw.to_string())
 
 project_new_clears_to_header_only_roundtrips_and_disables_procedural_city | src/engine/plugin.rs |             ctx.set_single_selection(None); ctx.project_loaded = true; |             ctx.set_single_selection(None); ctx.project_loaded = false;
+atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored | build.rs |             if (authored && input.flat_flag > 1.255) { |             if (false && authored && input.flat_flag > 1.255) {
+scene_set_atlas_roundtrips_bitwise_and_undoes | src/engine/scene_io.rs |         scene.set_atlas_cell(new, ac, uvs).ok(); |         scene.set_atlas_cell(new, None, 1.0).ok();
+duplicate_subtree_and_clipboard_remap_parent_and_undo_atomically | src/engine/scene.rs |                 let mapped_parent = Self::remap_duplicated_parent(*orig_parent, &id_map); |                 let mapped_parent = *orig_parent;
+project_export_packages_only_referenced_assets_checksums_and_fails_closed | src/engine/scene_io.rs |     let assets = collect_exported_asset_paths(scene)?; |     let assets = crate::engine::asset_source::global().list_dir("assets/props")?;

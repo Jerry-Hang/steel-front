@@ -183,7 +183,7 @@ pub fn panel_quads_multi(
     let can_edit_mat = primary
         .is_some_and(|id| scene.is_alive(id) && !scene.is_readonly(id));
     let btn_reserve = if can_edit_mat {
-        (ROW_H * 3.0 + 18.0) * s
+        (ROW_H * 4.0 + 24.0) * s
     } else {
         0.0
     };
@@ -522,6 +522,12 @@ pub enum KeyAction {
     CycleFilter,
     /// Home：把相机对准选中实体。
     Focus,
+    /// Ctrl+D：复制当前选中实体/子树。
+    Duplicate,
+    /// Ctrl+C：把当前选中实体/子树写入内部剪贴板。
+    Copy,
+    /// Ctrl+V：从内部剪贴板粘贴生成新实体/子树。
+    Paste,
 }
 
 /// 按键种类（不直接依赖 winit：引擎层不认识 `KeyCode`）。
@@ -533,7 +539,40 @@ pub enum KeyKind {
     Delete,
     F,
     Home,
+    D,
+    C,
+    V,
     Other,
+}
+
+/// **编辑态按键路由**（带 `Ctrl` 修饰键）：纯函数，决策独立可测。
+pub fn key_action_with_mods(
+    mode: crate::engine::mode::Mode,
+    key: KeyKind,
+    ctrl: bool,
+    pressed: bool,
+) -> Option<KeyAction> {
+    // 只认"按下"，不认"抬起"：否则一次按键会触发两次。
+    if !pressed || mode != crate::engine::mode::Mode::Edit {
+        return None;
+    }
+    if ctrl {
+        return match key {
+            KeyKind::D => Some(KeyAction::Duplicate),
+            KeyKind::C => Some(KeyAction::Copy),
+            KeyKind::V => Some(KeyAction::Paste),
+            _ => None,
+        };
+    }
+    match key {
+        KeyKind::Tab => Some(KeyAction::CycleGizmo),
+        KeyKind::Backspace => Some(KeyAction::Undo),
+        KeyKind::F5 => Some(KeyAction::Redo),
+        KeyKind::Delete => Some(KeyAction::Delete),
+        KeyKind::F => Some(KeyAction::CycleFilter),
+        KeyKind::Home => Some(KeyAction::Focus),
+        KeyKind::D | KeyKind::C | KeyKind::V | KeyKind::Other => None,
+    }
 }
 
 /// **编辑态按键路由**：纯函数，四个输入一个输出。
@@ -543,24 +582,13 @@ pub enum KeyKind {
 /// 没有这条，整块按键逻辑只能靠读代码，而"读了就等于做了"是这一晚反复出现的自我说服。
 ///
 /// 返回 `None` 表示**不拦截**：交回给系统键处理（例如 `Tab` 在玩法态要切相机）。
+#[cfg(test)]
 pub fn key_action(
     mode: crate::engine::mode::Mode,
     key: KeyKind,
     pressed: bool,
 ) -> Option<KeyAction> {
-    // 只认"按下"，不认"抬起"：否则一次按键会触发两次。
-    if !pressed || mode != crate::engine::mode::Mode::Edit {
-        return None;
-    }
-    match key {
-        KeyKind::Tab => Some(KeyAction::CycleGizmo),
-        KeyKind::Backspace => Some(KeyAction::Undo),
-        KeyKind::F5 => Some(KeyAction::Redo),
-        KeyKind::Delete => Some(KeyAction::Delete),
-        KeyKind::F => Some(KeyAction::CycleFilter),
-        KeyKind::Home => Some(KeyAction::Focus),
-        KeyKind::Other => None,
-    }
+    key_action_with_mods(mode, key, false, pressed)
 }
 
 pub fn inspector_lines(scene: &Scene, selection: Option<EntityId>) -> Vec<String> {
@@ -583,6 +611,13 @@ pub fn inspector_lines(scene: &Scene, selection: Option<EntityId>) -> Vec<String
         Some((azim, elev)) => format!("sun {:.1} {:.1}", azim, elev),
         None => "sun default".to_string(),
     };
+    let atlas_line = match scene.atlas_cell_of(id).ok().flatten() {
+        Some((c, r)) => {
+            let s = scene.uv_scale_of(id).unwrap_or(1.0);
+            format!("atlas {c},{r} x{s:.2}")
+        }
+        None => "atlas -".to_string(),
+    };
     vec![
         format!("#{}", scene.index_of(id)),
         format!("pos {:.3} {:.3} {:.3}", t.x, t.y, t.z),
@@ -598,6 +633,7 @@ pub fn inspector_lines(scene: &Scene, selection: Option<EntityId>) -> Vec<String
         if scene.is_readonly(id) { "只读镜像" } else { "可编辑" }.to_string(),
         format!("yaw {:.3}", yaw),
         sun_line,
+        atlas_line,
     ]
 }
 
@@ -613,6 +649,22 @@ pub enum InspectorButton {
     CycleParent,
     ClearParent,
     StepAnim,
+    CycleAtlas,
+}
+
+/// 图集槽位轮换顺序（跳过纯白行 0 起始，首击即可挂上有纹理的 `(1,1)` 格）。
+pub const ATLAS_PRESETS: [Option<(u8, u8)>; 6] = [
+    None,
+    Some((1, 1)),
+    Some((2, 1)),
+    Some((3, 1)),
+    Some((0, 2)),
+    Some((3, 2)),
+];
+
+pub fn next_atlas_preset(cur: Option<(u8, u8)>) -> Option<(u8, u8)> {
+    let idx = ATLAS_PRESETS.iter().position(|p| *p == cur).unwrap_or(0);
+    ATLAS_PRESETS[(idx + 1) % ATLAS_PRESETS.len()]
 }
 
 /// 材质预设轮换表（面板点击直接通过同一命令表 `scene.set_tint` 写入）。
@@ -641,7 +693,7 @@ pub fn inspector_buttons_layout(
     screen_w: f32,
     screen_h: f32,
     ui_scale: f32,
-) -> [(InspectorButton, Rect, &'static str); 9] {
+) -> [(InspectorButton, Rect, &'static str); 10] {
     let s = ui_scale;
     let w = PANEL_W * s;
     let x = (screen_w - w).max(0.0);
@@ -649,7 +701,8 @@ pub fn inspector_buttons_layout(
     let gap = 6.0 * s;
     let bw = ((inner_w - gap * 2.0) / 3.0).max(12.0 * s);
     let bh = ROW_H * s;
-    let y2 = screen_h - bh - PAD * s;
+    let y3 = screen_h - bh - PAD * s;
+    let y2 = y3 - bh - gap;
     let y1 = y2 - bh - gap;
     let y0 = y1 - bh - gap;
     [
@@ -689,6 +742,11 @@ pub fn inspector_buttons_layout(
             InspectorButton::StepAnim,
             Rect::new(x + PAD * s + (bw + gap) * 2.0, y2, bw, bh),
             "ANIM+",
+        ),
+        (
+            InspectorButton::CycleAtlas,
+            Rect::new(x + PAD * s, y3, bw, bh),
+            "ATLAS+",
         ),
     ]
 }
@@ -1113,10 +1171,11 @@ mod tests {
             Transform::from_translation(Vec3::new(1.5, -2.0, 3.25)),
         );
         let lines = inspector_lines(&s, Some(e));
-        assert_eq!(lines.len(), 9, "行数固定为 9，面板高度才稳定：{lines:?}");
+        assert_eq!(lines.len(), 10, "行数固定为 10，面板高度才稳定：{lines:?}");
         assert_eq!(lines[0], format!("#{}", s.index_of(e)));
         assert_eq!(lines[1], "pos 1.500 -2.000 3.250");
         assert_eq!(lines[2], format!("parent #{}", s.index_of(root)));
+        assert_eq!(lines[9], "atlas -");
         assert_eq!(lines[3], "visible on");
         assert_eq!(lines[4], "tint 0.35 0.85 1.00");
         assert_eq!(lines[5], "emissive 0.00");
@@ -1147,6 +1206,8 @@ mod tests {
         s.set_emissive(e, 3.5).unwrap();
         assert_eq!(inspector_lines(&s, Some(e))[4], "tint 1.00 0.25 0.08");
         assert_eq!(inspector_lines(&s, Some(e))[5], "emissive 3.50");
+        s.set_atlas_cell(e, Some((1, 2)), 2.5).unwrap();
+        assert_eq!(inspector_lines(&s, Some(e))[9], "atlas 1,2 x2.50");
     }
 
     #[test]
@@ -1472,5 +1533,30 @@ mod tests {
         // 非加选点空白应清空
         assert_eq!(toggle_or_set_selection(&mut sel, None, false), None);
         assert!(sel.is_empty());
+    }
+
+    #[test]
+    fn key_action_with_mods_routes_ctrl_d_c_v_only_in_edit_mode() {
+        use crate::engine::mode::Mode;
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::D, true, true),
+            Some(KeyAction::Duplicate)
+        );
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::C, true, true),
+            Some(KeyAction::Copy)
+        );
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::V, true, true),
+            Some(KeyAction::Paste)
+        );
+        // 未按 Ctrl 或处于 Play 态必须放行
+        assert_eq!(key_action_with_mods(Mode::Edit, KeyKind::D, false, true), None);
+        assert_eq!(key_action_with_mods(Mode::Edit, KeyKind::C, false, true), None);
+        assert_eq!(key_action_with_mods(Mode::Edit, KeyKind::V, false, true), None);
+        assert_eq!(key_action_with_mods(Mode::Play, KeyKind::D, true, true), None);
+        assert_eq!(key_action_with_mods(Mode::Play, KeyKind::C, true, true), None);
+        assert_eq!(key_action_with_mods(Mode::Play, KeyKind::V, true, true), None);
+        assert_eq!(key_action_with_mods(Mode::Edit, KeyKind::D, true, false), None);
     }
 }

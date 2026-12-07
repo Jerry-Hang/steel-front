@@ -112,6 +112,14 @@ pub fn to_toml(scene: &Scene) -> Result<String, SaveError> {
         if emissive != 0.0 {
             out.push_str(&format!("emissive = {emissive}\n"));
         }
+        let atlas_cell = scene.atlas_cell_of(id).ok().flatten();
+        let uv_scale = scene.uv_scale_of(id).unwrap_or(1.0);
+        if let Some((col, row)) = atlas_cell {
+            out.push_str(&format!("atlas_cell = [{col}, {row}]\n"));
+        }
+        if atlas_cell.is_some() || uv_scale.to_bits() != 1.0f32.to_bits() {
+            out.push_str(&format!("uv_scale = {uv_scale}\n"));
+        }
         if let Ok(Some(anim)) = scene.anim_of(id) {
             out.push_str(&format!("anim_clip = \"{}\"\n", anim.clip));
             out.push_str(&format!("anim_time = {}\n", anim.time));
@@ -219,6 +227,8 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         mesh: Option<String>,
         tint: [f32; 3],
         emissive: f32,
+        atlas_cell: Option<(u8, u8)>,
+        uv_scale: f32,
         anim: Option<crate::engine::scene::AnimState>,
     }
     let mut recs: Vec<Rec> = Vec::new();
@@ -337,6 +347,34 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         } else {
             None
         };
+        let atlas_cell = if let Some(raw) = get("atlas_cell") {
+            let inner: Vec<u8> = raw
+                .trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .split(',')
+                .map(|x| x.trim().parse::<u8>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| SaveError::BadField(format!("atlas_cell = {raw}")))?;
+            if inner.len() != 2 || inner[0] >= 4 || inner[1] >= 4 {
+                return Err(SaveError::BadField(format!("atlas_cell 越界：{raw}")));
+            }
+            Some((inner[0], inner[1]))
+        } else {
+            None
+        };
+        let uv_scale = if let Some(raw) = get("uv_scale") {
+            let v: f32 = raw
+                .trim()
+                .parse()
+                .map_err(|_| SaveError::BadField(format!("uv_scale = {raw}")))?;
+            if !v.is_finite() || v <= 0.0 {
+                return Err(SaveError::BadField(format!("uv_scale 必须为正有限数：{raw}")));
+            }
+            v
+        } else {
+            1.0
+        };
         recs.push(Rec {
             file_id: id,
             parent,
@@ -349,6 +387,8 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
             mesh,
             tint,
             emissive,
+            atlas_cell,
+            uv_scale,
             anim,
         });
     }
@@ -368,6 +408,9 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         }
         scene.set_tint(handle, rec.tint).ok();
         scene.set_emissive(handle, rec.emissive).ok();
+        scene
+            .set_atlas_cell(handle, rec.atlas_cell, rec.uv_scale)
+            .ok();
         scene.set_anim(handle, rec.anim.clone()).ok();
         map.push((rec.file_id as usize, handle));
     }
@@ -403,6 +446,7 @@ fn replace_scene_from(scene: &mut Scene, fresh: &Scene) -> Result<usize, SaveErr
     scene.clear();
     scene.set_sun(fresh.sun());
     scene.set_project_name(fresh.project_name().map(str::to_string));
+    scene.set_project_base_dir(fresh.project_base_dir().map(std::path::Path::to_path_buf));
     // 按文件顺序重建：`from_toml` 已经解好了上一层子关系，这里把结构与变换一起搬过来。
     let mut map: Vec<(crate::engine::scene::EntityId, crate::engine::scene::EntityId)> = Vec::new();
     for (id, local) in fresh.iter_alive() {
@@ -433,6 +477,9 @@ fn replace_scene_from(scene: &mut Scene, fresh: &Scene) -> Result<usize, SaveErr
         if let Ok(em) = fresh.emissive_of(old) {
             scene.set_emissive(new, em).ok();
         }
+        let ac = fresh.atlas_cell_of(old).ok().flatten();
+        let uvs = fresh.uv_scale_of(old).unwrap_or(1.0);
+        scene.set_atlas_cell(new, ac, uvs).ok();
         if let Ok(anim) = fresh.anim_of(old) {
             scene.set_anim(new, anim).ok();
         }
@@ -696,20 +743,341 @@ pub fn validate_and_inspect_glb_asset(raw: &str) -> Result<GlbInspectReport, Str
     validate_and_inspect_glb_bytes(rel_path, &bytes)
 }
 
+/// 优先从工程目录读取相对资产字节，找不到再回退全局资产来源。
+pub fn resolve_project_asset_bytes(
+    base_dir: Option<&std::path::Path>,
+    raw: &str,
+) -> Result<(String, Vec<u8>), String> {
+    let rel_path = if let Some(dir) = base_dir.filter(|d| !d.as_os_str().is_empty()) {
+        normalize_repo_asset_path_with_root(raw, dir)
+            .or_else(|_| normalize_repo_asset_path(raw))?
+    } else {
+        normalize_repo_asset_path(raw)?
+    };
+    let bytes = crate::engine::asset_source::read_with_project_base(base_dir, &rel_path)?;
+    Ok((rel_path, bytes))
+}
+
+/// 校验磁盘/资源包内的真实 GLB 资产是否存在且可解析出顶点与面片（优先工程目录）。
+pub fn validate_glb_asset_with_base(
+    base_dir: Option<&std::path::Path>,
+    path: &str,
+) -> Result<(), String> {
+    let (rel_path, bytes) = resolve_project_asset_bytes(base_dir, path)?;
+    validate_and_inspect_glb_bytes(rel_path, &bytes).map(|_| ())
+}
+
 /// 校验磁盘/资源包内的真实 GLB 资产是否存在且可解析出顶点与面片。
+#[cfg(test)]
 pub fn validate_glb_asset(path: &str) -> Result<(), String> {
     validate_and_inspect_glb_asset(path).map(|_| ())
 }
 
-/// 从工程文件加载并逐实体校验 GLB 资产。
+/// 从工程文件加载并逐实体校验 GLB 资产（自包含工程优先从工程目录解析资产）。
 pub fn load_project_validated(
     scene: &mut Scene,
     path: &str,
 ) -> Result<ProjectLoadReport, String> {
     let text =
         std::fs::read_to_string(path).map_err(|e| format!("读工程文件失败（{path}）：{e}"))?;
-    apply_project_validated(scene, &text, validate_glb_asset)
-        .map_err(|e| format!("加载工程失败（{path}）：{e}"))
+    let base_dir = std::path::Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf);
+    let rep = apply_project_validated(scene, &text, |mesh| {
+        validate_glb_asset_with_base(base_dir.as_deref(), mesh)
+    })
+    .map_err(|e| format!("加载工程失败（{path}）：{e}"))?;
+    scene.set_project_base_dir(base_dir);
+    Ok(rep)
+}
+
+/// 零依赖 FIPS 180-4 SHA-256 摘要（64 位小写十六进制）。
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, word) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write;
+        let _ = write!(out, "{word:08x}");
+    }
+    out
+}
+
+/// 单个导出资产清单项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedAssetEntry {
+    pub rel_path: String,
+    pub bytes: usize,
+    pub sha256: String,
+}
+
+/// 工程导出报告。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectExportReport {
+    pub dest_dir: String,
+    pub project_sha256: String,
+    pub assets: Vec<ExportedAssetEntry>,
+    pub total_bytes: usize,
+    pub command_count: usize,
+}
+
+struct ExportStageGuard {
+    path: std::path::PathBuf,
+    armed: bool,
+}
+
+impl Drop for ExportStageGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn dir_has_entries(dir: &std::path::Path) -> Result<bool, String> {
+    let mut rd =
+        std::fs::read_dir(dir).map_err(|e| format!("读取导出目录失败 '{}'：{e}", dir.display()))?;
+    match rd.next() {
+        None => Ok(false),
+        Some(Ok(_)) => Ok(true),
+        Some(Err(e)) => Err(format!("枚举导出目录失败 '{}'：{e}", dir.display())),
+    }
+}
+
+/// 仅收集场景当前实际引用的 GLB 资产相对路径，自动去重并拒绝同名资产冲突。
+pub fn collect_exported_asset_paths(scene: &Scene) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen_lower: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut seen_base: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (id, _) in scene.iter_alive() {
+        if scene.is_readonly(id) {
+            continue;
+        }
+        let Some(raw) = scene.mesh_of(id) else {
+            continue;
+        };
+        let rel = if let Some(base) = scene.project_base_dir() {
+            normalize_repo_asset_path_with_root(&raw, base)
+                .or_else(|_| normalize_repo_asset_path(&raw))?
+        } else {
+            normalize_repo_asset_path(&raw)?
+        };
+        let lower_rel = rel.to_ascii_lowercase();
+        if let Some(prev) = seen_lower.get(&lower_rel) {
+            if prev != &rel {
+                return Err(format!("导出资产路径大小写冲突：'{prev}' 与 '{rel}'"));
+            }
+            continue;
+        }
+        let base_name = std::path::Path::new(&rel)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| format!("导出资产缺少文件名：'{rel}'"))?
+            .to_ascii_lowercase();
+        if let Some(prev) = seen_base.get(&base_name) {
+            return Err(format!("导出资产同名冲突：'{prev}' 与 '{rel}'"));
+        }
+        seen_lower.insert(lower_rel, rel.clone());
+        seen_base.insert(base_name, rel.clone());
+        out.push(rel);
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn unique_sibling_path(parent: &std::path::Path, tag: &str) -> std::path::PathBuf {
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for seq in 0u32..10_000 {
+        let cand = parent.join(format!(".{tag}_{pid}_{nanos}_{seq}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    parent.join(format!(".{tag}_{pid}_{nanos}_fallback"))
+}
+
+/// 导出自包含工程目录：`project.toml` + 去重后的被引用 GLB + `manifest.toml`（含 SHA-256 校验值）。
+/// 目标目录非空且未指定 `--force` 时拒绝覆盖并保持原目录不动；全程先写入同级暂存目录再原子切换。
+pub fn export_project(
+    scene: &Scene,
+    dest_dir: &str,
+    force: bool,
+    command_count: usize,
+) -> Result<ProjectExportReport, String> {
+    let trimmed = dest_dir.trim();
+    if trimmed.is_empty() {
+        return Err("导出目录不能为空".to_string());
+    }
+    let dest = std::path::Path::new(trimmed);
+    if dest.file_name().is_none() {
+        return Err(format!("导出目录路径无效：{trimmed}"));
+    }
+    if dest.exists() {
+        if !dest.is_dir() {
+            return Err(format!("导出目标已存在且不是目录：{trimmed}"));
+        }
+        if !force && dir_has_entries(dest)? {
+            return Err(format!("导出目录非空（{trimmed}），需加 --force 才能覆盖"));
+        }
+    }
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| format!("创建导出上级目录失败：{e}"))?;
+    let stage_dir = unique_sibling_path(parent, "rv3d_export_stage");
+    std::fs::create_dir(&stage_dir)
+        .map_err(|e| format!("创建导出暂存目录失败 '{}'：{e}", stage_dir.display()))?;
+    let mut guard = ExportStageGuard {
+        path: stage_dir.clone(),
+        armed: true,
+    };
+
+    let proj_toml =
+        project_to_toml(scene).map_err(|e| format!("序列化工程失败：{e}"))?;
+    let proj_sha256 = sha256_hex(proj_toml.as_bytes());
+    let assets = collect_exported_asset_paths(scene)?;
+
+    let mut entries = Vec::with_capacity(assets.len());
+    let mut total_bytes = proj_toml.len();
+    for raw_rel in &assets {
+        let (rel_path, bytes) = resolve_project_asset_bytes(scene.project_base_dir(), raw_rel)?;
+        validate_and_inspect_glb_bytes(rel_path.clone(), &bytes)?;
+        let out_file = stage_dir.join(&rel_path);
+        if let Some(p) = out_file.parent() {
+            std::fs::create_dir_all(p)
+                .map_err(|e| format!("创建资产目录失败 '{}'：{e}", p.display()))?;
+        }
+        std::fs::write(&out_file, &bytes)
+            .map_err(|e| format!("写入导出资产失败 '{}'：{e}", out_file.display()))?;
+        let sha256 = sha256_hex(&bytes);
+        total_bytes += bytes.len();
+        entries.push(ExportedAssetEntry {
+            rel_path,
+            bytes: bytes.len(),
+            sha256,
+        });
+    }
+
+    std::fs::write(stage_dir.join("project.toml"), proj_toml.as_bytes())
+        .map_err(|e| format!("写入 project.toml 失败：{e}"))?;
+
+    let mut manifest = String::new();
+    use std::fmt::Write;
+    let _ = writeln!(manifest, "engine_version = \"{}\"", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(manifest, "project_version = {PROJECT_VERSION}");
+    let _ = writeln!(manifest, "command_count = {command_count}");
+    let _ = writeln!(manifest, "asset_count = {}", entries.len());
+    let _ = writeln!(manifest, "project_sha256 = \"{proj_sha256}\"");
+    for entry in &entries {
+        let escaped = entry.rel_path.replace('\\', "\\\\").replace('"', "\\\"");
+        let _ = writeln!(manifest, "\n[[asset]]");
+        let _ = writeln!(manifest, "path = \"{escaped}\"");
+        let _ = writeln!(manifest, "bytes = {}", entry.bytes);
+        let _ = writeln!(manifest, "sha256 = \"{}\"", entry.sha256);
+    }
+    total_bytes += manifest.len();
+    std::fs::write(stage_dir.join("manifest.toml"), manifest.as_bytes())
+        .map_err(|e| format!("写入 manifest.toml 失败：{e}"))?;
+
+    if dest.exists() {
+        if !dest.is_dir() {
+            return Err(format!("导出目标已存在且不是目录：{trimmed}"));
+        }
+        if !force && dir_has_entries(dest)? {
+            return Err(format!("导出目录非空（{trimmed}），需加 --force 才能覆盖"));
+        }
+        let backup = unique_sibling_path(parent, "rv3d_export_bak");
+        std::fs::rename(dest, &backup)
+            .map_err(|e| format!("替换导出目录前移出旧目录失败：{e}"))?;
+        match std::fs::rename(&stage_dir, dest) {
+            Ok(()) => {
+                guard.armed = false;
+                let _ = std::fs::remove_dir_all(&backup);
+            }
+            Err(e) => {
+                let _ = std::fs::rename(&backup, dest);
+                return Err(format!("提交导出目录失败：{e}"));
+            }
+        }
+    } else {
+        std::fs::rename(&stage_dir, dest)
+            .map_err(|e| format!("提交导出目录失败：{e}"))?;
+        guard.armed = false;
+    }
+
+    Ok(ProjectExportReport {
+        dest_dir: trimmed.to_string(),
+        project_sha256: proj_sha256,
+        assets: entries,
+        total_bytes,
+        command_count,
+    })
 }
 
 
@@ -724,6 +1092,63 @@ pub fn load_project_validated(
 /// ```
 /// 为什么要有它：AI 侧现在只能拿到 `entities=N` 这种计数，看不到"谁在哪"。
 /// 结构化转储让外部程序能**定位具体实体**，而不是只能凭猜发命令。
+fn format_dump_line(
+    scene: &Scene,
+    id: crate::engine::scene::EntityId,
+    local: Transform,
+) -> String {
+    let parent = scene
+        .parent(id)
+        .ok()
+        .flatten()
+        .map(|p| format!("#{}", scene.index_of(p)))
+        .unwrap_or_else(|| "-".to_string());
+    let t = local.translation;
+    let r = local.rotation;
+    let s = local.scale;
+    let tint = scene.tint_of(id).unwrap_or(crate::engine::scene::DEFAULT_TINT);
+    let em = scene.emissive_of(id).unwrap_or(0.0);
+    let w = scene
+        .world_matrix(id)
+        .map(|m| m.w_axis.truncate())
+        .unwrap_or(t);
+    let atlas_suffix = match scene.atlas_cell_of(id) {
+        Ok(Some((c, r))) => {
+            let uvs = scene.uv_scale_of(id).unwrap_or(1.0);
+            format!(" atlas={c},{r}@{uvs}")
+        }
+        _ => String::new(),
+    };
+    let anim_suffix = match scene.anim_of(id) {
+        Ok(Some(a)) => format!(" anim={}@{}x{}", a.clip, a.time, a.speed),
+        _ => String::new(),
+    };
+    format!(
+        "#{} p={parent} t={:.6},{:.6},{:.6} r={:.6},{:.6},{:.6},{:.6} s={:.6},{:.6},{:.6} v={} ro={} m={} tint={},{},{} em={} w={:.6},{:.6},{:.6}{atlas_suffix}{anim_suffix}",
+        scene.index_of(id),
+        t.x,
+        t.y,
+        t.z,
+        r.x,
+        r.y,
+        r.z,
+        r.w,
+        s.x,
+        s.y,
+        s.z,
+        if scene.is_visible(id) { 1 } else { 0 },
+        if scene.is_readonly(id) { 1 } else { 0 },
+        scene.mesh_of(id).unwrap_or_else(|| "-".to_string()),
+        tint[0],
+        tint[1],
+        tint[2],
+        em,
+        w.x,
+        w.y,
+        w.z,
+    )
+}
+
 pub fn dump_lines(scene: &Scene) -> Vec<String> {
     let mut out = Vec::with_capacity(scene.len() + 2);
     if let Some(name) = scene.project_name() {
@@ -733,51 +1158,218 @@ pub fn dump_lines(scene: &Scene) -> Vec<String> {
         out.push(format!("#global sun={azim},{elev}"));
     }
     for (id, local) in scene.iter_alive() {
-        let parent = scene
-            .parent(id)
-            .ok()
-            .flatten()
-            .map(|p| format!("#{}", scene.index_of(p)))
-            .unwrap_or_else(|| "-".to_string());
-        let t = local.translation;
-        let r = local.rotation;
-        let s = local.scale;
-        let tint = scene.tint_of(id).unwrap_or(crate::engine::scene::DEFAULT_TINT);
-        let em = scene.emissive_of(id).unwrap_or(0.0);
-        let w = scene
-            .world_matrix(id)
-            .map(|m| m.w_axis.truncate())
-            .unwrap_or(t);
-        let anim_suffix = match scene.anim_of(id) {
-            Ok(Some(a)) => format!(" anim={}@{:.6}x{:.6}", a.clip, a.time, a.speed),
-            _ => String::new(),
-        };
-        out.push(format!(
-            "#{} p={parent} t={:.6},{:.6},{:.6} r={:.6},{:.6},{:.6},{:.6} s={:.6},{:.6},{:.6} v={} ro={} m={} tint={},{},{} em={} w={:.6},{:.6},{:.6}{anim_suffix}",
-            scene.index_of(id),
-            t.x,
-            t.y,
-            t.z,
-            r.x,
-            r.y,
-            r.z,
-            r.w,
-            s.x,
-            s.y,
-            s.z,
-            if scene.is_visible(id) { 1 } else { 0 },
-            if scene.is_readonly(id) { 1 } else { 0 },
-            scene.mesh_of(id).unwrap_or_else(|| "-".to_string()),
-            tint[0],
-            tint[1],
-            tint[2],
-            em,
-            w.x,
-            w.y,
-            w.z,
-        ));
+        out.push(format_dump_line(scene, id, local));
     }
     out
+}
+
+/// 按选中节点（含其可编辑子树）生成内存剪贴板所需的 `dump` 行，绝不落盘。
+pub fn copy_dump_lines(scene: &Scene, roots: &[crate::engine::scene::EntityId]) -> Vec<String> {
+    let mut collected = Vec::new();
+    for &root in roots {
+        if let Ok(sub) = scene.collect_subtree_preorder(root) {
+            for id in sub {
+                if !scene.is_readonly(id) && !collected.contains(&id) {
+                    collected.push(id);
+                }
+            }
+        }
+    }
+    collected
+        .into_iter()
+        .filter_map(|id| scene.local(id).ok().map(|l| format_dump_line(scene, id, l)))
+        .collect()
+}
+
+/// 从内存剪贴板里的 `dump` 行解析并生成新实体/子树（重映射内部 `parent`），返回 `(新根列表, 全新实体列表)`。
+pub fn paste_dump_lines(
+    scene: &mut Scene,
+    lines: &[String],
+) -> Result<(Vec<crate::engine::scene::EntityId>, Vec<crate::engine::scene::EntityId>), String> {
+    struct ParsedRec {
+        orig_idx: usize,
+        orig_parent: Option<usize>,
+        local: Transform,
+        visible: bool,
+        mesh: Option<String>,
+        tint: [f32; 3],
+        emissive: f32,
+        atlas_cell: Option<(u8, u8)>,
+        uv_scale: f32,
+        anim: Option<crate::engine::scene::AnimState>,
+    }
+    fn parse_f32_list<const N: usize>(raw: &str, name: &str) -> Result<[f32; N], String> {
+        let parts: Vec<f32> = raw
+            .split(',')
+            .map(|s| s.parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| format!("剪贴板字段 {name} 解析失败：{raw}"))?;
+        if parts.len() != N || parts.iter().any(|x| !x.is_finite()) {
+            return Err(format!("剪贴板字段 {name} 分量数量或数值非法：{raw}"));
+        }
+        let mut arr = [0.0f32; N];
+        arr.copy_from_slice(&parts);
+        Ok(arr)
+    }
+
+    let mut recs = Vec::new();
+    for raw_line in lines {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("#global ") {
+            continue;
+        }
+        let mut tokens = line.split_whitespace();
+        let id_tok = tokens
+            .next()
+            .ok_or_else(|| "剪贴板行缺少实体 id".to_string())?;
+        let orig_idx: usize = id_tok
+            .strip_prefix('#')
+            .ok_or_else(|| format!("剪贴板实体 id 格式非法：{id_tok}"))?
+            .parse()
+            .map_err(|_| format!("剪贴板实体 id 不是整数：{id_tok}"))?;
+        let mut orig_parent: Option<usize> = None;
+        let mut trans = Vec3::ZERO;
+        let mut rot = Quat::IDENTITY;
+        let mut scale = Vec3::ONE;
+        let mut visible = true;
+        let mut mesh: Option<String> = None;
+        let mut tint = crate::engine::scene::DEFAULT_TINT;
+        let mut emissive = 0.0f32;
+        let mut atlas_cell: Option<(u8, u8)> = None;
+        let mut uv_scale = 1.0f32;
+        let mut anim: Option<crate::engine::scene::AnimState> = None;
+
+        for tok in tokens {
+            let Some((k, v)) = tok.split_once('=') else {
+                continue;
+            };
+            match k {
+                "p" => {
+                    if v != "-" {
+                        let pid: usize = v
+                            .strip_prefix('#')
+                            .unwrap_or(v)
+                            .parse()
+                            .map_err(|_| format!("剪贴板 p= 非法：{v}"))?;
+                        orig_parent = Some(pid);
+                    }
+                }
+                "t" => {
+                    let a = parse_f32_list::<3>(v, "t")?;
+                    trans = Vec3::from_array(a);
+                }
+                "r" => {
+                    let a = parse_f32_list::<4>(v, "r")?;
+                    let q = Quat::from_xyzw(a[0], a[1], a[2], a[3]);
+                    if q.length_squared() < 1e-12 {
+                        return Err(format!("剪贴板旋转四元数非法：{v}"));
+                    }
+                    rot = if (q.length_squared() - 1.0).abs() <= 1e-5 {
+                        q
+                    } else {
+                        q.normalize()
+                    };
+                }
+                "s" => {
+                    let a = parse_f32_list::<3>(v, "s")?;
+                    scale = Vec3::from_array(a);
+                }
+                "v" => visible = v != "0",
+                "m" => mesh = if v == "-" { None } else { Some(v.to_string()) },
+                "tint" => tint = parse_f32_list::<3>(v, "tint")?,
+                "em" => {
+                    emissive = v
+                        .parse::<f32>()
+                        .map_err(|_| format!("剪贴板 em= 非法：{v}"))?;
+                }
+                "atlas" => {
+                    let (cr, sc) = v
+                        .split_once('@')
+                        .ok_or_else(|| format!("剪贴板 atlas= 缺少 @：{v}"))?;
+                    let (c_s, r_s) = cr
+                        .split_once(',')
+                        .ok_or_else(|| format!("剪贴板 atlas= 缺少行列：{v}"))?;
+                    let col: u8 = c_s.parse().map_err(|_| format!("atlas col 非法：{v}"))?;
+                    let row: u8 = r_s.parse().map_err(|_| format!("atlas row 非法：{v}"))?;
+                    let uvs: f32 = sc.parse().map_err(|_| format!("atlas uv_scale 非法：{v}"))?;
+                    if col >= 4 || row >= 4 || !uvs.is_finite() || uvs <= 0.0 {
+                        return Err(format!("剪贴板 atlas= 参数越界：{v}"));
+                    }
+                    atlas_cell = Some((col, row));
+                    uv_scale = uvs;
+                }
+                "anim" => {
+                    let (clip, ts) = v
+                        .rsplit_once('@')
+                        .ok_or_else(|| format!("剪贴板 anim= 缺少 @：{v}"))?;
+                    let (t_s, spd_s) = ts
+                        .rsplit_once('x')
+                        .ok_or_else(|| format!("剪贴板 anim= 缺少 x：{v}"))?;
+                    let time: f32 = t_s.parse().map_err(|_| format!("anim time 非法：{v}"))?;
+                    let speed: f32 = spd_s.parse().map_err(|_| format!("anim speed 非法：{v}"))?;
+                    anim = Some(crate::engine::scene::AnimState {
+                        clip: clip.to_string(),
+                        time,
+                        speed,
+                    });
+                }
+                _ => {}
+            }
+        }
+        recs.push(ParsedRec {
+            orig_idx,
+            orig_parent,
+            local: Transform {
+                translation: trans,
+                rotation: rot,
+                scale,
+            },
+            visible,
+            mesh,
+            tint,
+            emissive,
+            atlas_cell,
+            uv_scale,
+            anim,
+        });
+    }
+    if recs.is_empty() {
+        return Err("剪贴板为空".to_string());
+    }
+    let mut id_map: Vec<(usize, crate::engine::scene::EntityId)> = Vec::with_capacity(recs.len());
+    let mut created = Vec::with_capacity(recs.len());
+    for rec in &recs {
+        let nid = scene.spawn(None, rec.local);
+        let _ = scene.set_visible(nid, rec.visible);
+        if let Some(m) = &rec.mesh {
+            let _ = scene.set_mesh(nid, Some(m.clone()));
+        }
+        let _ = scene.set_tint(nid, rec.tint);
+        let _ = scene.set_emissive(nid, rec.emissive);
+        let _ = scene.set_atlas_cell(nid, rec.atlas_cell, rec.uv_scale);
+        let _ = scene.set_anim(nid, rec.anim.clone());
+        id_map.push((rec.orig_idx, nid));
+        created.push(nid);
+    }
+    let mut roots = Vec::new();
+    for (rec, &(_, nid)) in recs.iter().zip(id_map.iter()) {
+        let internal_parent = rec
+            .orig_parent
+            .and_then(|op| id_map.iter().find(|(oi, _)| *oi == op).map(|(_, ni)| *ni));
+        if let Some(np) = internal_parent {
+            scene
+                .set_parent(nid, Some(np))
+                .map_err(|e| format!("粘贴建立层级失败：{e:?}"))?;
+        } else {
+            if let Some(op) = rec.orig_parent {
+                if let Some(ext) = scene.entity_at_index(op).filter(|p| !scene.is_readonly(*p)) {
+                    let _ = scene.set_parent(nid, Some(ext));
+                }
+            }
+            roots.push(nid);
+        }
+    }
+    Ok((roots, created))
 }
 
 
@@ -1315,5 +1907,46 @@ mod tests {
             validate_imported_mesh("oversized.glb", &too_many).is_err(),
             "超过顶点上限的网格必须被拒绝"
         );
+    }
+
+    #[test]
+    fn sha256_hex_matches_nist_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn export_project_rejects_basename_conflict_without_leaving_staging_files() {
+        let base = std::env::temp_dir().join(format!(
+            "rv3d_b9_conflict_parent_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dest = base.join("bundle_out");
+
+        let mut s = Scene::new();
+        let a = s.spawn(None, Transform::IDENTITY);
+        let b = s.spawn(None, Transform::from_translation(Vec3::X));
+        s.set_mesh(a, Some("assets/dir_a/crate.glb".to_string())).unwrap();
+        s.set_mesh(b, Some("assets/dir_b/crate.glb".to_string())).unwrap();
+
+        let err = export_project(&s, &dest.to_string_lossy(), false, 55)
+            .expect_err("不同目录同名资产必须报错拒绝");
+        assert!(err.contains("同名冲突"), "错误信息应点明同名冲突：{err}");
+        assert!(!dest.exists(), "失败后绝不能留下半成品目标目录");
+        let leftovers: Vec<_> = std::fs::read_dir(&base)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(leftovers.is_empty(), "失败后不能残留暂存目录：{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

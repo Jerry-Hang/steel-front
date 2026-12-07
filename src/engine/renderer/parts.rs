@@ -936,6 +936,8 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
         self.prop_vertex_count = 0;
         self.prop_index_count = 0;
         self.prop_bins.clear();
+        self.prop_atlas_slots.clear();
+        self.prop_bin_atlas_slots.clear();
         self.shadow_static_dirty = true;
         // 任何提前返回都先把阴影几何清零：shadow loop 会退回全量，绝不会引用
         // 上一张地图的分桶。
@@ -1152,6 +1154,30 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
         self.prop_index_count = need_i;
         // 桶数量级只有几十，clone 成本可忽略；存下来供 record_command_buffer 逐桶剔除
         self.prop_bins = merged.bins.clone();
+        self.prop_atlas_slots.clear();
+        self.prop_bin_atlas_slots.clear();
+        for bin in &self.prop_bins {
+            let slot_opt = bin.atlas_cell.and_then(|(col, row)| {
+                let scale = bin.uv_scale;
+                if let Some(pos) = self
+                    .prop_atlas_slots
+                    .iter()
+                    .position(|&(c, s)| c == (col, row) && s.to_bits() == scale.to_bits())
+                {
+                    Some(pos as u32)
+                } else if self.prop_atlas_slots.len() < MAX_PROP_ATLAS_SLOTS as usize {
+                    let pos = self.prop_atlas_slots.len() as u32;
+                    self.prop_atlas_slots.push(((col, row), scale));
+                    Some(pos)
+                } else {
+                    log::warn!(
+                        "props: 自定义图集槽位超过上限 {MAX_PROP_ATLAS_SLOTS}，超出部分退回默认采样"
+                    );
+                    None
+                }
+            });
+            self.prop_bin_atlas_slots.push(slot_opt);
+        }
         // 🏢 PT 道具逐三角属性表（2026-09-19）：每三角 2×u32 = 量化面法线（(v·127+127)
         //   每轴 u8）+ 平均顶点色（u8×3）。PT 着色器一次命中读一个 8B u32x2——
         //   device-local，**不再随机读 host-visible 主 VB**（pt3 实测那是 80× 的 PCIe 风暴）。

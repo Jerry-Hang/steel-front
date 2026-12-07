@@ -53,6 +53,7 @@ const NPC_SPH_BASE: u32 = NPC_INSTANCE_BASE + 6144u;
 // 盒体段 + 圆柱段（四肢）+ 球体段（头），见 NPC_SLOT_BASE/NPC_CYL_SLOT_BASE/NPC_SPH_SLOT_BASE）。
 
 const EMISSIVE_INSTANCE_BASE: u32 = NPC_INSTANCE_BASE + 9216u;
+const PROP_ATLAS_INSTANCE_BASE: u32 = 83779u;
 
 // 砌块皮肤的最小尺寸（米，取物体最长轴）。
 //
@@ -86,7 +87,7 @@ struct VertexOutput {
     @location(2) fade: f32,
     @location(3) world_pos: vec3<f32>,
     @location(4) view_dir: vec3<f32>,
-    @location(5) flat_flag: f32,
+    @location(5) @interpolate(flat) flat_flag: f32,
     /// 逐像素运动向量（UV 单位，当前帧 − 上一帧）。见 `vs_main` 里的计算与符号说明。
     @location(6) mv: vec2<f32>,
     /// MV 调试开关，**从顶点阶段传下来**（`flat` = 不插值）。
@@ -220,6 +221,12 @@ fn vs_main(
     if (authored_mesh) {
         output.fade = 1.0;
     }
+    if (authored_mesh && instance_index >= PROP_ATLAS_INSTANCE_BASE) {
+        // 用 flat_flag 的 (1.26..1.3875) 编码图集槽位下标，省掉额外 varying（meshlet zero overhead）
+        let slot = min(instance_index - PROP_ATLAS_INSTANCE_BASE, 255u);
+        output.color = color;
+        output.flat_flag = 1.26 + f32(slot) * 0.0005;
+    }
     return output;
 }
 "#;
@@ -259,7 +266,7 @@ struct VertexOutput {
     @location(2) fade: f32,
     @location(3) world_pos: vec3<f32>,
     @location(4) view_dir: vec3<f32>,
-    @location(5) flat_flag: f32,
+    @location(5) @interpolate(flat) flat_flag: f32,
     @location(6) mv: vec2<f32>,
     @location(7) @interpolate(flat) mv_debug: f32,
     @location(8) normal: vec3<f32>,
@@ -381,12 +388,19 @@ struct VertexOutput {
     @location(2) fade: f32,
     @location(3) world_pos: vec3<f32>,
     @location(4) view_dir: vec3<f32>,
-    @location(5) flat_flag: f32,
+    @location(5) @interpolate(flat) flat_flag: f32,
     @location(6) mv: vec2<f32>,
     @location(7) @interpolate(flat) mv_debug: f32,
     // 世界空间顶点法线（画质 M2）：零 = 无数据 ⇒ 片元回退屏幕导数面法线
     @location(8) normal: vec3<f32>,
 }
+
+struct Instance {
+    model: mat4x4<f32>,
+    tint: vec4<f32>,
+}
+@group(0) @binding(2) var<storage, read> instances: array<Instance>;
+const PROP_ATLAS_INSTANCE_BASE: u32 = 83779u;
 
 @group(0) @binding(1) var texture_sampled: texture_2d<f32>;
 @group(0) @binding(3) var texture_sampler: sampler;
@@ -1510,7 +1524,22 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
             // 🖼 道具 albedo 图集（2026-10-29）：带 UV 的件（uv 非零）才采样；
             // UV 全零 = 旧资产/程序化件 ⇒ 跳过，行为与上一版逐像素一致。
-            if (length(input.uv) > 1e-4 && (feature_bits & 32u) != 0u) {
+            // 🔴 仅 Authored（flat_flag 在 1.1..1.4）且设了图集槽位（flat_flag > 1.255）才读 instances 槽位与按格采样，
+            //    未设槽位的实体（flat_flag == 1.25）直接走既有默认分支，零开销且零像素差。
+            if (authored && input.flat_flag > 1.255) {
+                let slot = u32(clamp(round((input.flat_flag - 1.26) * 2000.0), 0.0, 255.0));
+                let slot_tint = instances[PROP_ATLAS_INSTANCE_BASE + slot].tint;
+                let col = clamp(round(slot_tint.x), 0.0, 3.0);
+                let row = clamp(round(slot_tint.y), 0.0, 3.0);
+                let uv_scale = max(slot_tint.z, 1e-4);
+                let origin = vec2<f32>(col, row) * 0.25;
+                let in_cell = fract(input.uv * uv_scale);
+                let cell_uv = origin + vec2<f32>(0.0002) + in_cell * 0.2496;
+                let ddx = dpdx(input.uv) * (uv_scale * 0.2496);
+                let ddy = dpdy(input.uv) * (uv_scale * 0.2496);
+                let tex = textureSampleGrad(prop_atlas_tex, texture_sampler, cell_uv, ddx, ddy).rgb;
+                shaded = shaded * mix(vec3<f32>(1.0), tex * 1.9, 0.85);
+            } else if (length(input.uv) > 1e-4 && (feature_bits & 32u) != 0u) {
                 // ⚠️ 平铺 UV 的**格内回卷**在导出端做（`import_external.py` 先把源 uv
                 // 折进 [0,1) 再重映射到格）。**别在这里写 `floor(uv*4)*0.25 + fract(uv*4)*0.25`
                 // ——那在数学上恒等于 `uv`，什么也修不了**（2026-10-31 我自己踩过这一脚）。
@@ -1839,6 +1868,7 @@ const NPC_INSTANCE_BASE: u32 = 65536u + 1u + 8192u; // marker 区 = MAX_MARKER_I
 const NPC_CYL_BASE: u32 = NPC_INSTANCE_BASE + 3072u;
 const NPC_SPH_BASE: u32 = NPC_INSTANCE_BASE + 6144u;
 const EMISSIVE_INSTANCE_BASE: u32 = NPC_INSTANCE_BASE + 9216u;
+const PROP_ATLAS_INSTANCE_BASE: u32 = 83779u;
 
 // 砌块皮肤尺寸闸（与顶点着色器路径逐字同值，理由写在那一侧）：最长轴 < 1.5m 的
 // marker 不吃 `marker_skin`，因为 1.6×0.8m 的砌块 tile 压在一根 0.34m 的石柱上
@@ -1858,7 +1888,7 @@ struct VertexOutput {
     @location(2) fade: f32,
     @location(3) world_pos: vec3<f32>,
     @location(4) view_dir: vec3<f32>,
-    @location(5) flat_flag: f32,
+    @location(5) @interpolate(flat) flat_flag: f32,
     // mesh 路径暂无顶点法线数据（模板几何仍是面着色）⇒ 恒零，片元走导数回退
     @location(8) normal: vec3<f32>,
 }
