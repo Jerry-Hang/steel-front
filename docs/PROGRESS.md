@@ -8030,3 +8030,44 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 - **3 对交替 iGPU 无头性能 A/B**（`scripts/ab_pair.sh -Pairs 3 -Secs 12 -ExtraA/B "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：
   - **`after` 中位 `10.80 fps`**（极差 `3.3%`） vs **`base (439d537)` 中位 `10.90 fps`**（极差 `8.1%`），配对差中位数 **`+0.10 fps (+0.93% of after)`**（落在 ~1% 底噪内，无渲染性能退化）。
 - **门禁与收尾状态**：`AGENTS.md` 更新为 **68** 条生产命令（`grep -c add_command = 71`）与 `claim_coverage 233 / 235`；全套校验与 `cargo test --release` 实测 **1149 passed（lib 1148 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。
+
+---
+
+### 2026-12-07 · 第 14 批（引擎线）收尾：`repo_consistency` 语义修正 / 场景模板（`studio`/`street`）/ 资产依赖视图（`asset.list`）
+- **基线与分工**：起自 `9e02176`（干净，1149 passed，68 条生产命令，`claim_coverage 233/235`）；按要求仅出改动与结论，**未执行 `git commit` / `git push`**。
+- **环境说明**：本机（Arch Linux）未安装 `vulkan-validation-layers` 且无 root 权限 ⇒ **本机验证层不可用，涉及 VUID 的验收项为「该项不适用」**。
+
+#### 0. 工具修正：`tools/repo_consistency.py` 构建后干净语义
+- **改动**：
+  - [repo_consistency.py](file:///home/jerry/Work/steel-front/tools/repo_consistency.py)：修正 Step 2 误报 —— 判定条件改为“构建后 `git status --porcelain -- assets/` 必须为空（`# repo_consistency_after_clean_gate`）”，`before` 与 `after` 的差值仅用于诊断打印“构建修复了 N 个漂移”，不再把 `before=1 -> after=0` 误判为不自洽；`--self-test` 增加 `single-run-repair` 与 `after-dirty` 两态覆盖。
+  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs)：新增 `repo_consistency_allows_single_run_recovery_and_rejects_dirty_assets_after_build`。
+- **验证**：
+  - 复现序列实测：
+    1) 篡改 `build.rs::VERTEX_SHADER_WGSL` 1 行后首跑 `repo_consistency.py` ⇒ **`rc=1`**（`18.60s`，`Step2 before=0 条 after=1 条`，点名 `assets/triangle.vert.spv <- build.rs::VERTEX_SHADER_WGSL [after_dirty(M)+manifest_drift]`）；
+    2) 仅恢复 `build.rs`（保留 `assets/triangle.vert.spv` 脏态 `M`）**只跑一次** `repo_consistency.py` ⇒ **`rc=0`**（`18.78s`，`Step2 before=1 条 after=0 条，构建修复了 1 个漂移`）；
+  - `python3 tools/inject_check.py --only repo_consistency_allows_single_run_recovery_and_rejects_dirty_assets_after_build` ⇒ **RED**。
+
+#### 1. 场景模板：`project.new [name] [empty|studio|street]`
+- **改动**：
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [asset_source.rs](file:///home/jerry/Work/steel-front/src/engine/asset_source.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `ProjectTemplate::{Empty, Studio, Street}` 与代码构造器 `apply_project_template`；构造前先经 `verify_template_assets`（`# template_asset_validation`）+ `read_with_strict_project_base` 校验全部声明资产（缺资产 fail-closed 返回 `Err` 且原场景保持不动）：
+    - `empty`：`0` 实体、`1` 光照（太阳）、`0` 资产引用；
+    - `studio`：`6` 实体（地面 + `3` 点光自发光代理 + `crate_military` 旋转转台 + 子节点 `barrel_metal`）、`4` 光照、`2` 资产引用；
+    - `street`：`5` 实体（路面 + `2× wall_brick` + `street_lamp` + `bob` `crate_wood`）、`2` 光照、`3` 资产引用。
+- **验证**：
+  - 单测 + `inject_check.py` 实测 **RED**：`project_templates_validate_assets_roundtrip_and_fail_closed`（三模板精确实体/光照/引用集合校验、`studio` save/load 哈希与 `project.export --with-game` 导包重载逐位一致、隔离目录内重命名模板资产后返回 `Err` 且原场景哈希不动）。
+  - 无头 iGPU 视觉取证（`900x560`, `RV3D_NO_HUD=1`, `RV3D_CAM=fly:0,3.2,8.5:0,20`）：`studio`（`entities=6 lights=4`）vs `street`（`entities=5 lights=2`）逐像素差异 **`31,944 / 504,000 (6.338%)`**, `diff_bbox=(174, 1, 710, 324)`, `max_channel=232`。
+
+#### 2. 资产依赖视图：`asset.list [--csv <path>]`
+- **改动**：
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `collect_asset_dependencies` 与 `asset_dependencies_to_csv` 并注册 `asset.list`（**69** 条生产命令，`grep -c add_command = 72`）；输出 `kind|path|bytes|refs|origin`（`kind` 覆盖 `prop`/`gun`/`soldier`/`atlas`/`map`，`origin` 区分 `builtin`/`imported`），缺失文件以 `MISSING` 标出并计数（`# asset_list_keep_missing`），`--csv` 按 `kind` 升序、`refs` 降序排序导出。
+- **验证**：
+  - 单测 + `inject_check.py` 实测 **RED**：`asset_list_tracks_missing_csv_sort_and_determinism`（3 引用含 1 缺失 ⇒ 行数=3、`missing=1`、两次 `asset.list` 逐字节相等、CSV 4 行排序与字段完整）。
+  - 活进程 CSV 取证（`csv_demo` 共 `8` 行：`1` 表头 + `7` 条依赖、`missing=1`）：前 5 行 `kind,path,bytes,refs,origin` / `atlas,assets/textures/prop_atlas.png,16963465,1,builtin` / `gun,assets/guns/ak12.glb,2310592,1,builtin` / `prop,assets/props/wall_brick.glb,3384,2,builtin` / `prop,assets/props/crate_wood.glb,5192,1,builtin`。
+
+#### 3. 基线零差异、交替性能 A/B 与门禁汇总
+- **基线零退化对照**（`9e02176` vs 改后，`RV3D_GPU=igpu RV3D_HEADLESS=1 RV3D_HEADLESS_SIZE=900x560 RV3D_NO_HUD=1`）：
+  - 默认城市（`RV3D_CAM=fly:0,1.6,0:0,0`）：**`0 / 504,000 (0.000%)`**；
+  - 默认士兵 GPU（`RV3D_NPC_CAM=0`, `RV3D_SKIN_POSE_T=0.0`）：**`0 / 504,000 (0.000%)`**；士兵 GPU vs CPU 回退：**`0 / 504,000 (0.000%)`**。
+- **3 对交替 iGPU 无头性能 A/B**（`scripts/ab_pair.sh -Pairs 3 -Secs 12 -ExtraA/B "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：
+  - **`after` 中位 `10.70 fps`**（极差 `3.8%`） vs **`base (9e02176)` 中位 `10.80 fps`**（极差 `9.3%`），配对差中位数 **`+0.20 fps (+1.87% of after)`**（落在基准臂内波幅内，无渲染性能退化）。
+- **门禁与收尾状态**：`AGENTS.md` 更新为 **69** 条生产命令（`grep -c add_command = 72`）与 `claim_coverage 236 / 238`；全套校验与 `cargo test --release` 实测 **1152 passed（lib 1151 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。

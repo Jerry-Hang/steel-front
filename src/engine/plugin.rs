@@ -2050,24 +2050,26 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "project.new",
-        "清空当前场景并新建空工程：project.new [名称]",
+        "清空当前场景并按模板新建工程：project.new [名称] [empty|studio|street]",
         |ctx, args| {
+            if args.len() > 2 {
+                return Err("用法：project.new [名称] [empty|studio|street]".to_string());
+            }
             let proj_name = args
                 .first()
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
                 .unwrap_or("untitled");
-            if proj_name.contains('"') || proj_name.chars().any(|c| c.is_control()) {
-                return Err(format!("工程名称含非法字符：{proj_name}"));
-            }
-            ctx.scene.clear();
-            ctx.scene.set_project_name(Some(proj_name.to_string()));
-            ctx.scene
-                .set_sun(Some(crate::engine::scene::DEFAULT_PROJECT_SUN));
-            ctx.set_single_selection(None); ctx.project_loaded = true;
+            let tpl_raw = args.get(1).copied().unwrap_or("empty");
+            let template = crate::engine::scene_io::ProjectTemplate::parse(tpl_raw)?;
+            crate::engine::scene_io::apply_project_template(ctx.scene, proj_name, template)?;
+            ctx.set_single_selection(None);
+            ctx.project_loaded = true;
             Ok(format!(
-                "project_new version={} name={proj_name} entities=0",
-                crate::engine::scene_io::PROJECT_VERSION
+                "project_new version={} name={proj_name} template={} entities={}",
+                crate::engine::scene_io::PROJECT_VERSION,
+                template.name(),
+                ctx.scene.len()
             ))
         },
     );
@@ -2309,6 +2311,65 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 info.bounds_max[1],
                 info.bounds_max[2],
                 ctx.scene.len()
+            ))
+        },
+    );
+    reg.add_command(
+        "asset.list",
+        "列出工程依赖资产清单并可选导出 CSV：asset.list [--csv <路径>]",
+        |ctx, args| {
+            let mut csv_path: Option<&str> = None;
+            let mut i = 0usize;
+            while i < args.len() {
+                match args[i] {
+                    "--csv" => {
+                        let p = args
+                            .get(i + 1)
+                            .copied()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| "用法：asset.list [--csv <路径>]".to_string())?;
+                        csv_path = Some(p);
+                        i += 2;
+                    }
+                    other => {
+                        return Err(format!(
+                            "未知参数 '{other}'；用法：asset.list [--csv <路径>]"
+                        ));
+                    }
+                }
+            }
+            let report = crate::engine::scene_io::collect_asset_dependencies(
+                ctx.scene,
+                ctx.active_map.as_deref(),
+            );
+            let csv_suffix = if let Some(out) = csv_path {
+                let p = std::path::Path::new(out);
+                if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("创建 CSV 目录失败：{e}"))?;
+                }
+                let csv_text = crate::engine::scene_io::asset_dependencies_to_csv(&report);
+                std::fs::write(p, csv_text.as_bytes())
+                    .map_err(|e| format!("写资产依赖 CSV 失败：{e}"))?;
+                format!(" csv={out}")
+            } else {
+                String::new()
+            };
+            let rows: Vec<String> = report
+                .entries
+                .iter()
+                .map(crate::engine::scene_io::format_asset_dep_pipe_line)
+                .collect();
+            let body = if rows.is_empty() {
+                "-".to_string()
+            } else {
+                rows.join(" ; ")
+            };
+            Ok(format!(
+                "total={} missing={}{csv_suffix} | {body}",
+                report.entries.len(),
+                report.missing_count
             ))
         },
     );
@@ -5137,5 +5198,183 @@ mod tests {
             h_edit,
             "编辑态查询 stats 与刷面板不得改动 dump_lines 哈希"
         );
+    }
+
+    /// 🔴 第 14 批任务 1（场景模板 `empty` / `studio` / `street`、往返一致性、导出可运行、缺资产 fail-closed）：
+    /// 1) 三个模板各自的实体数 / 光照数 / 资产引用集合精确一致：
+    ///    - `empty`: entities=0, lights=1(太阳), refs=[]
+    ///    - `studio`: entities=6, lights=4(太阳+3点光代理), refs=[barrel_metal, crate_military]
+    ///    - `street`: entities=5, lights=2(太阳+路灯), refs=[crate_wood, street_lamp, wall_brick]
+    /// 2) `studio` 经 `project.save` → 清空 → `project.load` 与 `dump_lines` 哈希逐位相等，且 `project.export --with-game` 可重建运行；
+    /// 3) 隔离工作区内重命名模板所需资产 ⇒ `project.new` 返回 `Err` 且原场景哈希与实体数保持不动。
+    ///
+    /// 反向验证：在 `src/engine/scene_io.rs` 的 `verify_template_assets` 把
+    /// `if true { // template_asset_validation` 改为 `if false { // template_asset_validation`
+    /// ⇒ 缺资产时仍放行建出半成品场景，本判据立即红。
+    #[test]
+    fn project_templates_validate_assets_roundtrip_and_fail_closed() {
+        let base = std::env::temp_dir().join(format!("rv3d_b14_tpl_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        // 未知模板拒绝且不改当前场景
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let h_before_bad = scene_dump_hash(ctx.scene);
+        assert!(reg.run_command("project.new", &["bad", "moon"], &mut ctx).is_err());
+        assert_eq!(scene_dump_hash(ctx.scene), h_before_bad);
+
+        // 1a) empty
+        let out_empty = reg.run_command("project.new", &["t_empty", "empty"], &mut ctx).unwrap();
+        assert!(out_empty.contains("template=empty entities=0"), "{out_empty}");
+        assert_eq!(crate::engine::scene::SceneStats::from_scene(ctx.scene).lights, 1);
+        assert!(crate::engine::scene_io::collect_exported_asset_paths(ctx.scene).unwrap().is_empty());
+
+        // 1b) studio (6 entities, 4 lights = 1 sun + 3 point proxies, 2 GLB refs)
+        let out_studio = reg.run_command("project.new", &["t_studio", "studio"], &mut ctx).unwrap();
+        assert!(out_studio.contains("template=studio entities=6"), "{out_studio}");
+        let st_studio = crate::engine::scene::SceneStats::from_scene(ctx.scene);
+        assert_eq!(st_studio.entities, 6);
+        assert_eq!(st_studio.lights, 4);
+        assert_eq!(
+            crate::engine::scene_io::collect_exported_asset_paths(ctx.scene).unwrap(),
+            vec![
+                "assets/props/barrel_metal.glb".to_string(),
+                "assets/props/crate_military.glb".to_string(),
+            ]
+        );
+        let h_studio = scene_dump_hash(ctx.scene);
+        let studio_toml = base.join("studio_proj.toml");
+        let studio_toml_s = studio_toml.to_string_lossy().into_owned();
+        reg.run_command("project.save", &[&studio_toml_s], &mut ctx).unwrap();
+
+        // 1c) street (5 entities, 2 lights = 1 sun + street lamp, 3 GLB refs)
+        let out_street = reg.run_command("project.new", &["t_street", "street"], &mut ctx).unwrap();
+        assert!(out_street.contains("template=street entities=5"), "{out_street}");
+        let st_street = crate::engine::scene::SceneStats::from_scene(ctx.scene);
+        assert_eq!(st_street.entities, 5);
+        assert_eq!(st_street.lights, 2);
+        assert_eq!(
+            crate::engine::scene_io::collect_exported_asset_paths(ctx.scene).unwrap(),
+            vec![
+                "assets/props/crate_wood.glb".to_string(),
+                "assets/props/street_lamp.glb".to_string(),
+                "assets/props/wall_brick.glb".to_string(),
+            ]
+        );
+
+        // 2) studio save -> load 逐位相等 + export --with-game 后读回一致
+        reg.run_command("project.load", &[&studio_toml_s], &mut ctx).unwrap();
+        assert_eq!(scene_dump_hash(ctx.scene), h_studio, "studio save/load 哈希必须一致");
+        let export_dir = base.join("studio_bundle");
+        let export_s = export_dir.to_string_lossy().into_owned();
+        let exp_out = reg.run_command("project.export", &[&export_s, "--with-game"], &mut ctx).unwrap();
+        assert!(exp_out.contains("with_game=true"), "{exp_out}");
+        assert!(export_dir.join("run.sh").is_file() && export_dir.join("project.toml").is_file());
+        let mut reloaded = Scene::new();
+        let rep = crate::engine::scene_io::load_project_validated(
+            &mut reloaded,
+            &export_dir.join("project.toml").to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(rep.rejected_assets, 0);
+        assert_eq!(scene_dump_hash(&reloaded), h_studio);
+
+        // 3) 隔离工程目录内重命名模板所需资产 ⇒ fail-closed 且原场景保持完全不变
+        let iso_dir = base.join("iso_studio");
+        std::fs::create_dir_all(iso_dir.join("assets/props")).unwrap();
+        std::fs::copy("assets/props/crate_military.glb", iso_dir.join("assets/props/crate_military.glb")).unwrap();
+        std::fs::copy("assets/props/barrel_metal.glb", iso_dir.join("assets/props/barrel_metal.glb")).unwrap();
+        let mut iso_scene = Scene::new();
+        iso_scene.set_project_base_dir(Some(iso_dir.clone()));
+        let mut iso_undo = crate::engine::undo::UndoStack::new(32);
+        let mut iso_ctx = PluginCtx::new(&mut iso_scene, &mut iso_undo, 0.0, 0.016);
+        reg.run_command("project.new", &["ok_studio", "studio"], &mut iso_ctx).unwrap();
+        let h_ok = scene_dump_hash(iso_ctx.scene);
+        assert_eq!(iso_ctx.scene.len(), 6);
+
+        std::fs::rename(
+            iso_dir.join("assets/props/barrel_metal.glb"),
+            iso_dir.join("assets/props/barrel_metal.glb.bak"),
+        )
+        .unwrap();
+        let fail_res = reg.run_command("project.new", &["broken_studio", "studio"], &mut iso_ctx);
+        assert!(fail_res.is_err(), "缺少模板资产时必须返回 Err：{fail_res:?}");
+        assert_eq!(iso_ctx.scene.len(), 6, "失败时原场景实体数不得变化");
+        assert_eq!(scene_dump_hash(iso_ctx.scene), h_ok, "失败时原场景哈希必须完全不动");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 🔴 第 14 批任务 2（`asset.list` 依赖清单、缺失 `MISSING` 标出与计数、确定性、CSV 按 kind/refs 排序）：
+    /// 1) 含 3 条资产引用（其中 1 条磁盘不存在）的工程 ⇒ 行数 = 3、`MISSING` 计数 = 1；
+    /// 2) 同一工程连续两次 `asset.list` 返回逐字节相等；
+    /// 3) `--csv <path>` 导出 4 行（表头 + 3 行），字段为 `kind,path,bytes,refs,origin` 且按 `kind` 升序、`refs` 降序。
+    ///
+    /// 反向验证：在 `src/engine/scene_io.rs` 的 `collect_asset_dependencies` 把
+    /// `let keep_missing = true; // asset_list_keep_missing` 改为 `let keep_missing = false;`
+    /// ⇒ 缺失引用被静默跳过，行数少 1 且 `MISSING` 计数归零，本判据立即红。
+    #[test]
+    fn asset_list_tracks_missing_csv_sort_and_determinism() {
+        let base = std::env::temp_dir().join(format!("rv3d_b14_deps_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        reg.run_command("project.new", &["dep_proj", "empty"], &mut ctx).unwrap();
+
+        // 引用 1（内置 prop，被 2 个实体引用 => refs=2）：barrel_metal.glb
+        reg.run_command("asset.place", &["barrel_metal", "0", "0", "0"], &mut ctx).unwrap();
+        reg.run_command("asset.place", &["barrel_metal", "2", "0", "0"], &mut ctx).unwrap();
+        // 引用 2（内置 gun，refs=1）：assets/guns/ak12.glb
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.mesh", &["assets/guns/ak12.glb"], &mut ctx).unwrap();
+        // 引用 3（不存在的自定义路径，MISSING，refs=1）：assets/props/missing_phantom_prop.glb
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.mesh", &["assets/props/missing_phantom_prop.glb"], &mut ctx)
+            .unwrap();
+
+        let list_a = reg.run_command("asset.list", &[], &mut ctx).unwrap();
+        let list_b = reg.run_command("asset.list", &[], &mut ctx).unwrap();
+        assert_eq!(list_a, list_b, "同一工程两次 asset.list 必须逐字节一致");
+        assert!(list_a.starts_with("total=3 missing=1 | "), "实际：{list_a}");
+        let rows_part = list_a.split(" | ").nth(1).unwrap();
+        let pipe_rows: Vec<&str> = rows_part.split(" ; ").collect();
+        assert_eq!(pipe_rows.len(), 3, "行数必须为 3：{pipe_rows:?}");
+        let missing_rows: Vec<&&str> = pipe_rows.iter().filter(|r| r.contains("|MISSING|")).collect();
+        assert_eq!(missing_rows.len(), 1, "必须恰有 1 行 MISSING：{pipe_rows:?}");
+
+        let csv_path = base.join("logs/deps.csv");
+        let csv_s = csv_path.to_string_lossy().into_owned();
+        let csv_cmd_out = reg.run_command("asset.list", &["--csv", &csv_s], &mut ctx).unwrap();
+        assert!(csv_cmd_out.contains(&format!("csv={csv_s}")), "{csv_cmd_out}");
+        let csv_text = std::fs::read_to_string(&csv_path).unwrap();
+        let csv_lines: Vec<&str> = csv_text.lines().collect();
+        assert_eq!(csv_lines.len(), 4, "CSV 应含 1 行表头 + 3 行数据：{csv_lines:?}");
+        assert_eq!(csv_lines[0], "kind,path,bytes,refs,origin");
+
+        // 排序断言：gun (refs=1) -> prop (barrel_metal refs=2, builtin) -> prop (missing refs=1, imported)
+        let r1: Vec<&str> = csv_lines[1].split(',').collect();
+        let r2: Vec<&str> = csv_lines[2].split(',').collect();
+        let r3: Vec<&str> = csv_lines[3].split(',').collect();
+        assert_eq!((r1[0], r1[1], r1[3], r1[4]), ("gun", "assets/guns/ak12.glb", "1", "builtin"));
+        assert!(r1[2].parse::<usize>().is_ok_and(|n| n > 0));
+        assert_eq!((r2[0], r2[1], r2[3], r2[4]), ("prop", "assets/props/barrel_metal.glb", "2", "builtin"));
+        assert!(r2[2].parse::<usize>().is_ok_and(|n| n > 0));
+        assert_eq!(
+            (r3[0], r3[1], r3[2], r3[3], r3[4]),
+            ("prop", "assets/props/missing_phantom_prop.glb", "MISSING", "1", "imported")
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

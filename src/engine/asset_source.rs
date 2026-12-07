@@ -214,6 +214,26 @@ pub fn read_with_project_base(
     global().read(rel_path)
 }
 
+/// 当工程目录自带独立 `assets/` 子目录时严格只读该目录（不静默回退全局资产），否则回退全局来源。
+pub fn read_with_strict_project_base(
+    base_dir: Option<&std::path::Path>,
+    rel_path: &str,
+) -> Result<Vec<u8>, String> {
+    if let Some(dir) = base_dir.filter(|d| !d.as_os_str().is_empty()) {
+        if dir.join("assets").is_dir() {
+            let candidate = dir.join(rel_path);
+            if !candidate.is_file() {
+                return Err(format!("缺少工程目录资产：{rel_path}"));
+            }
+            if let Some(s) = candidate.to_str() {
+                return FS.read(s);
+            }
+            return Err(format!("工程资产路径非有效 UTF-8：{rel_path}"));
+        }
+    }
+    read_with_project_base(base_dir, rel_path)
+}
+
 /// Android 资产来源：包在 `AAssetManager` 上（APK 内的 `assets/`）。
 ///
 /// 路径约定：引擎传的是相对路径 `assets/foo`，而 `AAssetManager` 的路径相对

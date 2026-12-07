@@ -1969,6 +1969,374 @@ pub fn export_project_with_options(
     })
 }
 
+/// 内置工程模板（代码构造场景结构，不读外部文件，且启动前强制校验全部所需资产）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectTemplate {
+    Empty,
+    Studio,
+    Street,
+}
+
+impl ProjectTemplate {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "empty" => Ok(Self::Empty),
+            "studio" => Ok(Self::Studio),
+            "street" => Ok(Self::Street),
+            other => Err(format!("未知工程模板 '{other}'（可选：empty / studio / street）")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Studio => "studio",
+            Self::Street => "street",
+        }
+    }
+
+    pub fn required_assets(self) -> &'static [&'static str] {
+        match self {
+            Self::Empty => &[],
+            Self::Studio => &[
+                "assets/props/crate_military.glb",
+                "assets/props/barrel_metal.glb",
+            ],
+            Self::Street => &[
+                "assets/props/wall_brick.glb",
+                "assets/props/street_lamp.glb",
+                "assets/props/crate_wood.glb",
+            ],
+        }
+    }
+}
+
+fn resolve_template_or_dep_bytes(
+    base_dir: Option<&std::path::Path>,
+    rel_path: &str,
+) -> Result<Vec<u8>, String> {
+    crate::engine::asset_source::read_with_strict_project_base(base_dir, rel_path)
+}
+
+/// 校验模板声明的全部所需资产是否可读取且格式有效（未通过返回 `Err`，绝不留下半成品场景）。
+pub fn verify_template_assets(
+    base_dir: Option<&std::path::Path>,
+    template: ProjectTemplate,
+) -> Result<(), String> {
+    if true { // template_asset_validation
+        for rel in template.required_assets() {
+            let bytes = resolve_template_or_dep_bytes(base_dir, rel)
+                .map_err(|e| format!("模板 '{}' 缺少所需资产 '{rel}'：{e}", template.name()))?;
+            if rel.ends_with(".glb") {
+                validate_and_inspect_glb_bytes((*rel).to_string(), &bytes)
+                    .map_err(|e| format!("模板 '{}' 资产损坏 '{rel}'：{e}", template.name()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 用代码清空并按指定模板构建工程（先验资产，校验失败时原场景保持完全不变）。
+pub fn apply_project_template(
+    scene: &mut Scene,
+    proj_name: &str,
+    template: ProjectTemplate,
+) -> Result<(), String> {
+    if proj_name.contains('"') || proj_name.chars().any(|c| c.is_control()) {
+        return Err(format!("工程名称含非法字符：{proj_name}"));
+    }
+    let prev_base = scene.project_base_dir().map(std::path::Path::to_path_buf);
+    verify_template_assets(prev_base.as_deref(), template)?;
+
+    scene.clear();
+    scene.set_project_base_dir(prev_base);
+    scene.set_project_name(Some(proj_name.to_string()));
+    scene.set_sun(Some(crate::engine::scene::DEFAULT_PROJECT_SUN));
+
+    match template {
+        ProjectTemplate::Empty => {}
+        ProjectTemplate::Studio => {
+            // #0：展示地面平台
+            let floor = scene.spawn(
+                None,
+                Transform {
+                    translation: Vec3::new(0.0, -0.1, 0.0),
+                    rotation: Quat::IDENTITY,
+                    scale: Vec3::new(14.0, 0.2, 14.0),
+                },
+            );
+            let _ = scene.set_tint(floor, [0.24, 0.26, 0.30]);
+
+            // #1..=#3：三点光源代理（主光 / 补光 / 轮廓光，带自发光计入 lights 统计）
+            for (pos, tint, em) in [
+                (Vec3::new(-3.2, 2.6, 2.8), [1.0, 0.92, 0.78], 2.5f32),
+                (Vec3::new(3.4, 2.1, 2.4), [0.68, 0.84, 1.0], 2.0f32),
+                (Vec3::new(0.0, 3.0, -3.5), [1.0, 0.76, 0.52], 2.2f32),
+            ] {
+                let l = scene.spawn(
+                    None,
+                    Transform {
+                        translation: pos,
+                        rotation: Quat::IDENTITY,
+                        scale: Vec3::splat(0.28),
+                    },
+                );
+                let _ = scene.set_tint(l, tint);
+                let _ = scene.set_emissive(l, em);
+            }
+
+            // #4：旋转转台（spin）+ #5：转台上的展示道具
+            let turntable = scene.spawn(
+                None,
+                Transform {
+                    translation: Vec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                    scale: Vec3::new(1.1, 1.0, 1.1),
+                },
+            );
+            let _ = scene.set_mesh(turntable, Some("assets/props/crate_military.glb".to_string()));
+            let _ = scene.set_tint(turntable, [0.42, 0.46, 0.52]);
+            let _ = scene.set_behavior(turntable, Some("spin".to_string()), 0.2);
+
+            let subject = scene.spawn(
+                Some(turntable),
+                Transform {
+                    translation: Vec3::new(0.0, 0.32, 0.0),
+                    rotation: Quat::IDENTITY,
+                    scale: Vec3::ONE,
+                },
+            );
+            let _ = scene.set_mesh(subject, Some("assets/props/barrel_metal.glb".to_string()));
+            let _ = scene.set_tint(subject, [0.85, 0.52, 0.28]);
+        }
+        ProjectTemplate::Street => {
+            use std::f32::consts::FRAC_PI_2;
+            // #0：一小段街道路面
+            let road = scene.spawn(
+                None,
+                Transform {
+                    translation: Vec3::new(0.0, -0.1, -2.0),
+                    rotation: Quat::IDENTITY,
+                    scale: Vec3::new(10.0, 0.2, 22.0),
+                },
+            );
+            let _ = scene.set_tint(road, [0.16, 0.17, 0.19]);
+
+            // #1..=#2：两侧砖墙
+            let wall_l = scene.spawn(
+                None,
+                Transform {
+                    translation: Vec3::new(-4.5, 0.0, -2.0),
+                    rotation: Quat::from_rotation_y(FRAC_PI_2),
+                    scale: Vec3::ONE,
+                },
+            );
+            let _ = scene.set_mesh(wall_l, Some("assets/props/wall_brick.glb".to_string()));
+            let _ = scene.set_tint(wall_l, [0.78, 0.44, 0.36]);
+
+            let wall_r = scene.spawn(
+                None,
+                Transform {
+                    translation: Vec3::new(4.5, 0.0, -2.0),
+                    rotation: Quat::from_rotation_y(-FRAC_PI_2),
+                    scale: Vec3::ONE,
+                },
+            );
+            let _ = scene.set_mesh(wall_r, Some("assets/props/wall_brick.glb".to_string()));
+            let _ = scene.set_tint(wall_r, [0.78, 0.44, 0.36]);
+
+            // #3：路灯（含自发光）
+            let lamp = scene.spawn(
+                None,
+                Transform {
+                    translation: Vec3::new(-3.6, 0.0, 1.8),
+                    rotation: Quat::IDENTITY,
+                    scale: Vec3::ONE,
+                },
+            );
+            let _ = scene.set_mesh(lamp, Some("assets/props/street_lamp.glb".to_string()));
+            let _ = scene.set_tint(lamp, [0.95, 0.90, 0.70]);
+            let _ = scene.set_emissive(lamp, 1.8);
+
+            // #4：可交互箱子（bob 提示交互）
+            let crate_box = scene.spawn(
+                None,
+                Transform {
+                    translation: Vec3::new(1.2, 0.0, -0.8),
+                    rotation: Quat::from_rotation_y(0.35),
+                    scale: Vec3::ONE,
+                },
+            );
+            let _ = scene.set_mesh(crate_box, Some("assets/props/crate_wood.glb".to_string()));
+            let _ = scene.set_tint(crate_box, [0.88, 0.68, 0.40]);
+            let _ = scene.set_behavior(crate_box, Some("bob".to_string()), 0.25);
+        }
+    }
+    Ok(())
+}
+
+/// 工程资产依赖视图单行记录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetDepEntry {
+    pub kind: String,
+    pub path: String,
+    pub bytes: Option<usize>,
+    pub refs: usize,
+    pub origin: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetDepReport {
+    pub entries: Vec<AssetDepEntry>,
+    pub missing_count: usize,
+}
+
+fn classify_asset_kind(rel: &str) -> &'static str {
+    let lower = rel.to_ascii_lowercase();
+    if lower.starts_with("assets/guns/") {
+        "gun"
+    } else if lower.starts_with("assets/soldier/") {
+        "soldier"
+    } else if lower.starts_with("assets/textures/") || lower.ends_with(".png") || lower.ends_with(".jpg") {
+        "atlas"
+    } else if lower.starts_with("assets/maps/") || lower.ends_with(".toml") {
+        "map"
+    } else {
+        "prop"
+    }
+}
+
+fn classify_asset_origin(rel: &str) -> &'static str {
+    let norm = rel.replace('\\', "/");
+    if norm == "assets/guns/ak12.glb"
+        || norm == "assets/soldier/soldier.glb"
+        || norm == "assets/textures/prop_atlas.png"
+        || norm.starts_with("assets/maps/")
+    {
+        return "builtin";
+    }
+    if let Some(rest) = norm.strip_prefix("assets/props/") {
+        if let Some(stem) = rest.strip_suffix(".glb").or_else(|| rest.strip_suffix(".GLB")) {
+            let base_stem = stem
+                .strip_suffix("_lod1")
+                .or_else(|| stem.strip_suffix("_lod2"))
+                .unwrap_or(stem);
+            if crate::engine::props::CONTRACT_SIZES
+                .iter()
+                .any(|(known, ..)| *known == base_stem)
+            {
+                return "builtin";
+            }
+        }
+    }
+    "imported"
+}
+
+fn normalize_dep_ref_path(scene: &Scene, raw: &str) -> String {
+    if let Some(base) = scene.project_base_dir() {
+        if let Ok(rel) = normalize_repo_asset_path_with_root(raw, base) {
+            return rel;
+        }
+    }
+    normalize_repo_asset_path(raw).unwrap_or_else(|_| raw.trim().replace('\\', "/"))
+}
+
+/// 收集场景当前引用的全部资产依赖，保留缺失引用并标为 `MISSING`，按 `kind` 升序、`refs` 降序排序。
+pub fn collect_asset_dependencies(scene: &Scene, active_map: Option<&str>) -> AssetDepReport {
+    let mut ref_counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for (id, _) in scene.iter_alive() {
+        if scene.is_readonly(id) {
+            continue;
+        }
+        if let Some(raw_mesh) = scene.mesh_of(id) {
+            let rel = normalize_dep_ref_path(scene, &raw_mesh);
+            if !rel.is_empty() {
+                *ref_counts.entry(rel).or_insert(0) += 1;
+            }
+        }
+        if scene.atlas_cell_of(id).ok().flatten().is_some() {
+            *ref_counts
+                .entry("assets/textures/prop_atlas.png".to_string())
+                .or_insert(0) += 1;
+        }
+    }
+    if let Some(raw_map) = active_map.map(str::trim).filter(|s| !s.is_empty()) {
+        let map_rel = resolve_game_map_asset_path(Some(raw_map))
+            .unwrap_or_else(|_| raw_map.replace('\\', "/"));
+        *ref_counts.entry(map_rel).or_insert(0) += 1;
+    }
+
+    let mut entries = Vec::with_capacity(ref_counts.len());
+    let mut missing_count = 0usize;
+    let keep_missing = true; // asset_list_keep_missing
+    for (rel, refs) in ref_counts {
+        let bytes = resolve_template_or_dep_bytes(scene.project_base_dir(), &rel)
+            .ok()
+            .map(|b| b.len());
+        if bytes.is_none() && !keep_missing {
+            continue;
+        }
+        if bytes.is_none() {
+            missing_count += 1;
+        }
+        entries.push(AssetDepEntry {
+            kind: classify_asset_kind(&rel).to_string(),
+            origin: classify_asset_origin(&rel).to_string(),
+            path: rel,
+            bytes,
+            refs,
+        });
+    }
+    entries.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then_with(|| b.refs.cmp(&a.refs))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    AssetDepReport {
+        entries,
+        missing_count,
+    }
+}
+
+pub fn format_asset_dep_pipe_line(entry: &AssetDepEntry) -> String {
+    let bytes_s = entry
+        .bytes
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "MISSING".to_string());
+    format!(
+        "{}|{}|{}|{}|{}",
+        entry.kind, entry.path, bytes_s, entry.refs, entry.origin
+    )
+}
+
+fn escape_csv_field(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn asset_dependencies_to_csv(report: &AssetDepReport) -> String {
+    let mut out = String::from("kind,path,bytes,refs,origin\n");
+    for entry in &report.entries {
+        let bytes_s = entry
+            .bytes
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "MISSING".to_string());
+        out.push_str(&format!(
+            "{},{},{},{},{}\n",
+            escape_csv_field(&entry.kind),
+            escape_csv_field(&entry.path),
+            bytes_s,
+            entry.refs,
+            escape_csv_field(&entry.origin)
+        ));
+    }
+    out
+}
+
 
 /// **结构化转储**（给 AI / 外部工具读，也给编辑器面板用）。
 ///

@@ -169,7 +169,7 @@ def check_consistency(
             return 2, f"repo_consistency: 没跑成 —— 无法启动 cargo: {e}", [], 0.0
     elapsed = time.monotonic() - t0
 
-    # 第 2 步：比对构建前后 git status --porcelain assets/ 与磁盘哈希
+    # 第 2 步：检查构建后 `git status --porcelain -- assets/` 是否为空（构建前后变化仅作诊断）
     st2_rc, after_status, st2_err = _git_assets_status(root, run_git=run_git)
     if st2_rc != 0:
         return st2_rc, st2_err, [], elapsed
@@ -179,17 +179,8 @@ def check_consistency(
         for rel in spv_check.collect_spv_paths(root)
     }
 
-    changed_by_status = {
-        p
-        for p in set(before_status) | set(after_status)
-        if p.endswith(".spv") and after_status.get(p) != before_status.get(p)
-    }
-    changed_by_hash = {
-        p
-        for p in set(before_hashes) | set(after_hashes)
-        if after_hashes.get(p) != before_hashes.get(p)
-    }
-    build_changed = sorted(changed_by_status | changed_by_hash)
+    repaired_paths = sorted(p for p in before_status if p not in after_status)
+    after_dirty_paths = sorted(after_status.keys())
 
     # 第 3 步：调用 spv_check.py 复核磁盘与期望清单
     spv_rc, spv_msg, spv_lines = spv_check.check_manifest(root)
@@ -197,7 +188,7 @@ def check_consistency(
         return 2, spv_msg, [], elapsed
 
     drifted_paths = _parse_spv_drift_paths(spv_lines)
-    affected = sorted(set(build_changed) | drifted_paths)
+    affected = sorted(set(after_dirty_paths) | drifted_paths)
 
     details: list[str] = []
     inconsistent = False
@@ -207,8 +198,7 @@ def check_consistency(
         tail_lines = [ln.strip() for ln in cargo_out.splitlines() if ln.strip()][-6:]
         details.append(f"BUILD_FAIL cargo build --release rc={cargo_rc}: {' | '.join(tail_lines)}")
 
-    build_assets_mutated = bool(build_changed)
-    if build_assets_mutated:  # repo_consistency_assets_gate
+    if after_dirty_paths:  # repo_consistency_after_clean_gate
         inconsistent = True
 
     if spv_rc == 1:
@@ -219,33 +209,34 @@ def check_consistency(
         exp = expected_manifest.get(rel, before_hashes.get(rel, "<unlisted>"))
         act = after_hashes.get(rel, "<missing>")
         reasons = []
-        if rel in build_changed:
-            reasons.append("build_changed")
+        if rel in after_dirty_paths:
+            reasons.append(f"after_dirty({after_status.get(rel, 'M').strip()})")
         if rel in drifted_paths:
             reasons.append("manifest_drift")
         details.append(f"{rel} <- {src} [{'+'.join(reasons) or 'mismatch'}]: expect={exp} actual={act}")
 
+    repair_diag = f"，构建修复了 {len(repaired_paths)} 个漂移" if repaired_paths else ""
     if verbose:
         print(
             f"repo_consistency: Step1 touch {','.join(touched)} + cargo build --release "
             f"rc={cargo_rc} ({elapsed:.2f}s)"
         )
         print(
-            f"repo_consistency: Step2 assets/ 状态变化: before={len(before_status)} 条 "
-            f"after={len(after_status)} 条 build_changed={len(build_changed)}"
+            f"repo_consistency: Step2 assets/ 状态: before={len(before_status)} 条 "
+            f"after={len(after_status)} 条{repair_diag}"
         )
         print(f"repo_consistency: Step3 {spv_msg}")
 
     if inconsistent:
         msg = (
-            f"repo_consistency: 不自洽（build_changed={len(build_changed)}, "
-            f"manifest_drift={len(drifted_paths)}, 耗时 {elapsed:.2f}s）"
+            f"repo_consistency: 不自洽（after_dirty={len(after_dirty_paths)}, "
+            f"manifest_drift={len(drifted_paths)}, 耗时 {elapsed:.2f}s{repair_diag}）"
         )
         return 1, msg, details, elapsed
 
     msg = (
         f"repo_consistency: OK（耗时 {elapsed:.2f}s，"
-        f"构建前后 assets/ 一致，{len(after_hashes)} 个 .spv 匹配清单）"
+        f"构建后 assets/ 干净，{len(after_hashes)} 个 .spv 匹配清单{repair_diag}）"
     )
     return 0, msg, [], elapsed
 
@@ -298,47 +289,49 @@ def self_test() -> int:
         assert rc0 == 0, f"expected 0 on clean, got {rc0}: {msg0} {det0}"
         assert (root / "build.rs").stat().st_mtime > old_ts + 30.0, "touch build.rs 必须推进 mtime"
 
-        # 1a) 构建触发 assets/triangle.frag.spv 写盘变化且清单保持旧哈希 => rc=1 且点名文件与源
+        # 0r) 漂移 → 恢复源码 → 单次运行自动修回干净（before=1, after=0, spv=0）=> rc=0 且诊断打印修复 1 个
+        (root / "assets" / "triangle.frag.spv").write_bytes(b"\x03\x02\x23\x07frag-drifted")
         fake_git.calls = 0
-        git_state["before"] = ""
+        git_state["before"] = " M assets/triangle.frag.spv\n"
+        git_state["after"] = ""
+
+        def repair_frag(_r):
+            (root / "assets" / "triangle.frag.spv").write_bytes(sample_files["assets/triangle.frag.spv"])
+            return 0, ""
+
+        rc0r, msg0r, det0r, _ = check_consistency(
+            root, run_cargo=repair_frag, run_git=fake_git, verbose=False
+        )
+        assert rc0r == 0, f"expected 0 when build repairs dirty assets to clean, got {rc0r}: {msg0r} {det0r}"
+        assert "修复了 1 个漂移" in msg0r, f"应打印修复诊断计数：{msg0r}"
+
+        # 1a) 构建触发/残留漂移（例如输出路径指错或未重编，after 仍非空且清单漂移）=> rc=1 且点名文件与源
+        fake_git.calls = 0
+        git_state["before"] = " M assets/triangle.frag.spv\n"
         git_state["after"] = " M assets/triangle.frag.spv\n"
 
-        def mutate_frag(_r):
+        def stale_no_rebuild(_r):
             (root / "assets" / "triangle.frag.spv").write_bytes(b"\x03\x02\x23\x07frag-v2")
             return 0, ""
 
         rc1a, msg1a, det1a, _ = check_consistency(
-            root, run_cargo=mutate_frag, run_git=fake_git, verbose=False
+            root, run_cargo=stale_no_rebuild, run_git=fake_git, verbose=False
         )
-        assert rc1a == 1, f"expected 1 on build SPV change, got {rc1a}: {msg1a}"
+        assert rc1a == 1, f"expected 1 when assets still dirty/drifted after build, got {rc1a}: {msg1a}"
         joined1a = "\n".join(det1a)
         assert "assets/triangle.frag.spv" in joined1a and "FRAGMENT_SHADER_WGSL" in joined1a, joined1a
         assert "expect=" in joined1a and "actual=" in joined1a, joined1a
 
-        # 1b) 仅 build 改脏了 git status assets/（清单恰与新磁盘一致，单独考验 Step 2 门）=> rc=1
-        lines_v2 = [
-            f"{spv_check.sha256_file(root / rel)}  {rel}"
-            for rel in sorted(sample_files)
-        ]
-        # 清单先同步成 mesh-v2 后的期望，让 spv_check 返回 0，仅 Step 2 抓到 dirty diff
+        # 1b) 构建后 git status assets/ 仍非空（清单虽与磁盘一致，单独考验 Step 2 clean gate）=> rc=1
         (root / "assets" / "triangle.frag.spv").write_bytes(sample_files["assets/triangle.frag.spv"])
-        (root / "assets" / "mesh.spv").write_bytes(b"\x03\x02\x23\x07mesh-v2")
-        lines_v2 = [f"{spv_check.sha256_file(root / rel)}  {rel}" for rel in sorted(sample_files)]
-        (root / "tools" / "spv_manifest.txt").write_text("\n".join(lines_v2) + "\n", encoding="utf-8")
-        (root / "assets" / "mesh.spv").write_bytes(sample_files["assets/mesh.spv"])
-        # 把 manifest 先设成 mesh-v2，令 fake cargo 把磁盘写回 mesh-v2 并变脏 assets/，此时 spv_check=0，全靠 Step 2 拦住
         fake_git.calls = 0
         git_state["before"] = ""
         git_state["after"] = " M assets/mesh.spv\n"
 
-        def mutate_mesh(_r):
-            (root / "assets" / "mesh.spv").write_bytes(b"\x03\x02\x23\x07mesh-v2")
-            return 0, ""
-
         rc1b, msg1b, det1b, _ = check_consistency(
-            root, run_cargo=mutate_mesh, run_git=fake_git, verbose=False
+            root, run_cargo=lambda _r: (0, ""), run_git=fake_git, verbose=False
         )
-        assert rc1b == 1, f"expected 1 on assets dirty diff even when manifest synced, got {rc1b}: {msg1b}"
+        assert rc1b == 1, f"expected 1 when assets non-empty after build even if manifest matches, got {rc1b}: {msg1b}"
         assert any("assets/mesh.spv" in d and "MESH_SHADER_WGSL" in d for d in det1b), det1b
 
         # 2a) 缺少 cargo => rc=2
@@ -361,7 +354,7 @@ def self_test() -> int:
         )
         assert rc2b == 2, f"expected 2 when manifest missing, got {rc2b}: {msg2b}"
 
-    print("repo_consistency --self-test: OK (0 clean, 1 build_changed/drift, 2 missing cargo/manifest)")
+    print("repo_consistency --self-test: OK (0 clean/single-run-repair, 1 after-dirty/drift, 2 missing cargo/manifest)")
     return 0
 
 

@@ -3903,3 +3903,28 @@ fn repo_consistency_detects_spv_drift_and_missing_cargo() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// 🔴 第 14 批任务 0（`repo_consistency` 判定语义修正：只判“构建后必须干净”，前后差异仅作诊断）：
+/// 1) 构造“先漂移 → 恢复源码 → 单次运行自动修回干净”（`before=1, after=0, spv=0`）⇒ 必须一次性返回 0 并输出修复计数；
+/// 2) 构造“构建后 `assets/` 仍非空/仍漂移” ⇒ 返回 1 并点名具体 `.spv` 与源码。
+///
+/// 反向验证：在 `tools/repo_consistency.py` 把 `if after_dirty_paths:  # repo_consistency_after_clean_gate`
+/// 改为 `if False:` ⇒ 构建后 `assets/` 仍非空时漏放为 0，本判据立即红。
+#[test]
+fn repo_consistency_allows_single_run_recovery_and_rejects_dirty_assets_after_build() {
+    let out = std::process::Command::new("python3")
+        .args(["tools/repo_consistency.py", "--self-test"])
+        .output()
+        .expect("运行 repo_consistency.py --self-test 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "repo_consistency --self-test 必须验证单次恢复(rc=0)与构建后仍脏(rc=1)：\n{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("single-run-repair") && stdout.contains("after-dirty"),
+        "self-test 必须显式覆盖单次修复与 after-dirty：{stdout}"
+    );
+}
