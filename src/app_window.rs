@@ -558,6 +558,15 @@ impl GameApp {
                     }
                 }
             }
+            crate::engine::editor::InspectorButton::CycleBehavior => {
+                let sc = self.game.scene();
+                let idx_s = sc.index_of(id).to_string();
+                let cur = sc.behavior_of(id).ok().flatten();
+                let (next_beh, next_rate) =
+                    crate::engine::editor::next_behavior_preset(cur.as_deref());
+                let rate_s = next_rate.to_string();
+                self.run_editor_command("scene.set_behavior", &[&idx_s, next_beh, &rate_s]);
+            }
         }
         true
     }

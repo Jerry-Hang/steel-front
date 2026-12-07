@@ -92,6 +92,8 @@ pub struct PluginCtx<'a> {
     pub reload_requests: Vec<String>,
     /// 播放态仿真控制器（暂停 / 单帧步进 / 时间缩放）。
     pub sim: crate::engine::mode::SimControl,
+    /// 当前加载的关卡地图路径（`project.export --with-game` 使用）。
+    pub active_map: Option<String>,
 }
 
 impl<'a> PluginCtx<'a> {
@@ -125,6 +127,7 @@ impl<'a> PluginCtx<'a> {
             edit_mode: false,
             reload_requests: Vec::new(),
             sim: crate::engine::mode::SimControl::new(),
+            active_map: None,
         }
     }
 
@@ -138,6 +141,7 @@ impl<'a> PluginCtx<'a> {
         };
         let (adv, dt) = self.sim.next_step(mode, raw_dt);
         self.scene.step_animations(adv, dt);
+        self.scene.step_behaviors(adv, dt);
         (adv, dt)
     }
 
@@ -1670,6 +1674,34 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         },
     );
     reg.add_command(
+        "scene.set_behavior",
+        "设置实体内置行为：scene.set_behavior <id> <spin|bob|orbit|pulse_tint|none> [rate]",
+        |ctx, args| {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(
+                    "用法：scene.set_behavior <id> <spin|bob|orbit|pulse_tint|none> [rate]"
+                        .to_string(),
+                );
+            }
+            let id = resolve_entity_arg(ctx.scene, args[0])?;
+            reject_readonly(ctx.scene, id)?;
+            let idx = ctx.scene.index_of(id);
+            let name = args[1].trim();
+            if name.eq_ignore_ascii_case("none") || name == "clear" || name == "-" {
+                ctx.scene.set_behavior(id, None, 1.0)?;
+                return Ok(format!("behavior #{idx} cleared"));
+            }
+            let rate = if let Some(raw) = args.get(2) {
+                raw.parse::<f32>()
+                    .map_err(|_| format!("rate 不是数字：{raw}"))?
+            } else {
+                1.0
+            };
+            ctx.scene.set_behavior(id, Some(name.to_string()), rate)?;
+            Ok(format!("behavior #{idx} = {name} rate={rate:.3}"))
+        },
+    );
+    reg.add_command(
         "scene.duplicate",
         "复制实体及其子树并沿 +X 等距排开：scene.duplicate [id] [count]",
         |ctx, args| {
@@ -2038,6 +2070,12 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .map_err(|e| format!("导出工程失败：{e}"))?;
             std::fs::write(&path[..], text)
                 .map_err(|e| format!("写工程文件失败：{e}"))?;
+            if let Some(parent) = std::path::Path::new(&path[..])
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                ctx.scene.set_project_base_dir(Some(parent.to_path_buf()));
+            }
             Ok(format!(
                 "project_saved entities={} path={path}",
                 ctx.scene.len()
@@ -2064,33 +2102,102 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "project.export",
-        "导出自包含工程包：project.export <目录> [--force]",
+        "导出自包含工程包：project.export <目录> [--force] [--with-game]",
         |ctx, args| {
-            if args.is_empty() || args.len() > 2 {
-                return Err("用法：project.export <目录> [--force]".to_string());
+            if args.is_empty() || args.len() > 3 {
+                return Err(
+                    "用法：project.export <目录> [--force] [--with-game]".to_string(),
+                );
             }
             let dest = args[0];
-            let force = match args.get(1).copied() {
-                None => false,
-                Some("--force") => true,
-                Some(other) => {
-                    return Err(format!(
-                        "未知参数 '{other}'；用法：project.export <目录> [--force]"
-                    ));
+            let mut force = false;
+            let mut with_game = false;
+            for &flag in &args[1..] {
+                match flag {
+                    "--force" if !force => force = true,
+                    "--with-game" if !with_game => with_game = true,
+                    "--force" | "--with-game" => {
+                        return Err(format!("重复参数 '{flag}'"));
+                    }
+                    other => {
+                        return Err(format!(
+                            "未知参数 '{other}'；用法：project.export <目录> [--force] [--with-game]"
+                        ));
+                    }
                 }
+            }
+            let opts = crate::engine::scene_io::ExportOptions {
+                with_game,
+                active_map: ctx.active_map.clone(),
             };
-            let rep = crate::engine::scene_io::export_project(
+            let rep = crate::engine::scene_io::export_project_with_options(
                 ctx.scene,
                 dest,
                 force,
                 ctx.command_count,
+                &opts,
             )?;
             Ok(format!(
-                "project_exported dir={} assets={} total_bytes={} project_sha256={}",
+                "project_exported dir={} assets={} total_bytes={} project_sha256={} manifest_sha256={} with_game={} | 资产 {} 个 / 总字节 {} / manifest 校验和 {}",
                 rep.dest_dir,
                 rep.assets.len(),
                 rep.total_bytes,
-                rep.project_sha256
+                rep.project_sha256,
+                rep.manifest_sha256,
+                rep.with_game,
+                rep.assets.len(),
+                rep.total_bytes,
+                rep.manifest_sha256
+            ))
+        },
+    );
+    reg.add_command(
+        "prefab.save",
+        "将实体子树保存为预制体：prefab.save <名称> <root_id>",
+        |ctx, args| {
+            if args.len() != 2 {
+                return Err("用法：prefab.save <名称> <root_id>".to_string());
+            }
+            let root = resolve_entity_arg(ctx.scene, args[1])?;
+            let (path, count) =
+                crate::engine::scene_io::save_prefab_file(ctx.scene, args[0], root)?;
+            Ok(format!(
+                "prefab_saved name={} entities={} path={}",
+                args[0].trim(),
+                count,
+                path.display()
+            ))
+        },
+    );
+    reg.add_command(
+        "prefab.instantiate",
+        "实例化预制体子树：prefab.instantiate <名称> [x y z]",
+        |ctx, args| {
+            if args.len() != 1 && args.len() != 4 {
+                return Err("用法：prefab.instantiate <名称> [x y z]".to_string());
+            }
+            let offset = if args.len() == 4 {
+                let x: f32 = args[1]
+                    .parse()
+                    .map_err(|_| format!("x 不是数字：{}", args[1]))?;
+                let y: f32 = args[2]
+                    .parse()
+                    .map_err(|_| format!("y 不是数字：{}", args[2]))?;
+                let z: f32 = args[3]
+                    .parse()
+                    .map_err(|_| format!("z 不是数字：{}", args[3]))?;
+                glam::Vec3::new(x, y, z)
+            } else {
+                glam::Vec3::ZERO
+            };
+            let (root, created) =
+                crate::engine::scene_io::instantiate_prefab_file(ctx.scene, args[0], offset)?;
+            ctx.set_single_selection(Some(root));
+            Ok(format!(
+                "prefab_instantiated name={} root=#{} count={}",
+                args[0].trim(),
+                ctx.scene.index_of(root),
+                created.len()
             ))
         },
     );
@@ -4360,5 +4467,345 @@ mod tests {
         );
         let t1 = ctx.scene.anim_of(e0).unwrap().unwrap().time;
         assert!((t1 - crate::engine::mode::FIXED_STEP_DT).abs() < 1e-7);
+    }
+
+    /// 🔴 第 12 批任务 1（实体行为闭环：`spin` / `bob` / `orbit` / `pulse_tint`、`rate` 序列化与撤销）：
+    /// 1) 设 behavior 与 rate → save/from_toml/undo/dump_lines 逐位相等，BEH+ 预设表合法；
+    /// 2) `spin` 在 `dt=1s` 后角度精确增加 `2π * rate`；`pulse_tint` 在两次采样间颜色变化；`bob`/`orbit` 产生预期位移；
+    /// 3) 播放态推进 10 帧后 `dump_lines` 哈希变化，暂停态不动。
+    ///
+    /// 反向验证：在 `src/engine/scene.rs` 把 `match beh { // behavior_step_body` 改成 `match "_" {` ⇒ 行为不再推进，本判据红。
+    #[test]
+    fn scene_behavior_roundtrips_undoes_and_steps_play_vs_edit() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        let out = reg
+            .run_command("scene.set_behavior", &["0", "spin", "0.25"], &mut ctx)
+            .unwrap();
+        assert!(out.contains("spin") && out.contains("0.25"));
+        let e0 = ctx.scene.entity_at_index(0).unwrap();
+        let dump_set = crate::engine::scene_io::dump_lines(ctx.scene).join("\n");
+        assert!(dump_set.contains("beh=spin@0.25"), "dump_lines 必须可见 behavior 与 rate：{dump_set}");
+
+        // toml 存盘与读回逐位一致
+        let toml = crate::engine::scene_io::to_toml(ctx.scene).unwrap();
+        let (reloaded, _) = crate::engine::scene_io::from_toml(&toml).unwrap();
+        let r0 = reloaded.entity_at_index(0).unwrap();
+        assert_eq!(reloaded.behavior_of(r0).unwrap().as_deref(), Some("spin"));
+        assert_eq!(
+            reloaded.behavior_rate_of(r0).unwrap().to_bits(),
+            0.25f32.to_bits()
+        );
+        assert_eq!(scene_dump_hash(ctx.scene), scene_dump_hash(&reloaded));
+
+        // 无效行为名必须返回 Err 且不破坏原值
+        assert!(reg.run_command("scene.set_behavior", &["0", "fly_away"], &mut ctx).is_err());
+        assert_eq!(ctx.scene.behavior_of(e0).unwrap().as_deref(), Some("spin"));
+
+        // 单步撤销回到无行为，redo 恢复
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.behavior_of(ctx.scene.entity_at_index(0).unwrap()).unwrap(), None);
+        reg.run_command("scene.redo", &[], &mut ctx).unwrap();
+        let e0 = ctx.scene.entity_at_index(0).unwrap();
+        assert_eq!(ctx.scene.behavior_of(e0).unwrap().as_deref(), Some("spin"));
+
+        // spin: dt=1.0s 时角度增加 2π * rate (= π/2)
+        let q0 = ctx.scene.local(e0).unwrap().rotation;
+        let h_before_play = scene_dump_hash(ctx.scene);
+        for _ in 0..10 {
+            let (adv, dt) = ctx.tick_sim(0.1);
+            assert!(adv && (dt - 0.1).abs() < 1e-6);
+        }
+        let q1 = ctx.scene.local(e0).unwrap().rotation;
+        let angle = q0.angle_between(q1);
+        let want_angle = std::f32::consts::TAU * 0.25;
+        assert!(
+            (angle - want_angle).abs() < 1e-4,
+            "spin dt=1s 后角度应增加 2π*rate={want_angle}，实际 {angle}"
+        );
+        assert_ne!(scene_dump_hash(ctx.scene), h_before_play, "播放态推进 10 帧后 dump 哈希必须变化");
+
+        // 暂停态推进不再变化
+        reg.run_command("sim.pause", &[], &mut ctx).unwrap();
+        let h_paused = scene_dump_hash(ctx.scene);
+        for _ in 0..5 {
+            let (adv, _) = ctx.tick_sim(0.1);
+            assert!(!adv);
+        }
+        assert_eq!(scene_dump_hash(ctx.scene), h_paused);
+        reg.run_command("sim.resume", &[], &mut ctx).unwrap();
+
+        // pulse_tint 两次采样颜色不同；bob/orbit 位移非零
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_tint", &["1", "1.0", "0.8", "0.4"], &mut ctx).unwrap();
+        reg.run_command("scene.set_behavior", &["1", "pulse_tint", "1.0"], &mut ctx).unwrap();
+        let e1 = ctx.scene.entity_at_index(1).unwrap();
+        let t_a = ctx.scene.tint_of(e1).unwrap();
+        for _ in 0..25 {
+            ctx.tick_sim(0.01);
+        }
+        let t_b = ctx.scene.tint_of(e1).unwrap();
+        assert_ne!(t_a, t_b, "pulse_tint 两次采样颜色必须不同");
+
+        reg.run_command("scene.set_behavior", &["1", "bob", "1.0"], &mut ctx).unwrap();
+        let y0 = ctx.scene.local(e1).unwrap().translation.y;
+        for _ in 0..25 {
+            ctx.tick_sim(0.01);
+        }
+        let y1 = ctx.scene.local(e1).unwrap().translation.y;
+        assert!((y1 - y0 - 0.35).abs() < 1e-4, "bob 0.25s 应上浮 0.35m，实际 {}", y1 - y0);
+
+        reg.run_command("scene.set_behavior", &["1", "orbit", "1.0"], &mut ctx).unwrap();
+        let p0 = ctx.scene.local(e1).unwrap().translation;
+        for _ in 0..25 {
+            ctx.tick_sim(0.01);
+        }
+        let p1 = ctx.scene.local(e1).unwrap().translation;
+        assert!((p1 - p0).length() > 0.5, "orbit 0.25s 应产生显著水平位移");
+    }
+
+    /// 🔴 第 12 批任务 1（编辑态门控）：
+    /// 编辑态下推进 10 帧（含直接调用 `step_behaviors(false, 0.05)` 与经 `tick_sim` 推进），`dump_lines` 哈希与实体行为属性必须保持逐位不动；切换播放态同条件必须前进。
+    ///
+    /// 反向验证：在 `src/engine/scene.rs` 把 `if !play { // behavior_edit_gate` 改成 `if false {` ⇒ 编辑态误推行为，本判据红。
+    #[test]
+    fn scene_behavior_edit_mode_gate_guard() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_behavior", &["0", "spin", "0.5"], &mut ctx).unwrap();
+        ctx.edit_mode = true;
+        let h_edit = scene_dump_hash(ctx.scene);
+        for _ in 0..10 {
+            let (adv, dt) = ctx.tick_sim(0.05);
+            assert!(!adv && dt == 0.0, "编辑态不得推进行为");
+            ctx.scene.step_behaviors(!ctx.edit_mode, 0.05);
+        }
+        assert_eq!(scene_dump_hash(ctx.scene), h_edit, "编辑态推进 10 帧后哈希必须完全不变");
+
+        ctx.edit_mode = false;
+        for _ in 0..10 {
+            let (adv, dt) = ctx.tick_sim(0.05);
+            assert!(adv && (dt - 0.05).abs() < 1e-6);
+        }
+        assert_ne!(scene_dump_hash(ctx.scene), h_edit, "播放态同条件 10 帧后哈希必须变化");
+    }
+
+    /// 🔴 第 12 批任务 2（预制体保存、严格校验、实例化平移、单步撤销与打包）：
+    /// 1) 2 层子树（上层 + 2 子，含 transform / tint / atlas / anim / behavior）→ prefab.save → 清空 → prefab.instantiate ⇒ 实体数、层级链、全属性逐位相等；
+    /// 2) 整体平移 `(dx, dy, dz)` 后根节点与子节点世界坐标给出精确平移；
+    /// 3) `prefab.instantiate` 单步 `scene.undo` 全部撤回；
+    /// 4) 手工截断或损坏 prefab 文件 ⇒ `Err`（含行号）且当前场景 `dump_lines` 哈希完全不变；
+    /// 5) `project.export` 一并打包 `prefabs/*.toml` 且写入 `manifest.toml`。
+    ///
+    /// 反向验证：在 `src/engine/scene_io.rs` 的 `instantiate_prefab_file` 把
+    /// `if let Some(np) = mapped_parent.filter(|_| true) { // prefab_parent_remap` 改成 `if let Some(np) = mapped_parent.filter(|_| false) {`
+    /// ⇒ 子节点丢失重映射后的层级链，本判据红。
+    #[test]
+    fn prefab_save_instantiate_roundtrips_remaps_parent_translates_fails_closed_and_exports() {
+        let base = std::env::temp_dir().join(format!("rv3d_b12_prefab_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let proj_dir = base.join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        scene.set_project_base_dir(Some(proj_dir.clone()));
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        // 构造 2 层子树：root(#0) -> childA(#1), childB(#2)
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_transform", &["0", "1.5", "2.0", "-3.0", "0.5"], &mut ctx).unwrap();
+        reg.run_command("scene.set_tint", &["0", "0.9", "0.2", "0.1"], &mut ctx).unwrap();
+        reg.run_command("scene.set_atlas", &["0", "2", "1", "3.0"], &mut ctx).unwrap();
+        reg.run_command("scene.set_anim", &["0", "idle", "0.25", "1.5"], &mut ctx).unwrap();
+        reg.run_command("scene.set_behavior", &["0", "spin", "0.75"], &mut ctx).unwrap();
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_parent", &["1", "0"], &mut ctx).unwrap();
+        reg.run_command("scene.set_transform", &["1", "2.0", "0.0", "0.0", "0.0"], &mut ctx).unwrap();
+        reg.run_command("scene.set_tint", &["1", "0.1", "0.8", "0.3"], &mut ctx).unwrap();
+        reg.run_command("scene.set_behavior", &["1", "bob", "2.0"], &mut ctx).unwrap();
+
+        reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
+        reg.run_command("scene.set_parent", &["2", "0"], &mut ctx).unwrap();
+        reg.run_command("scene.set_transform", &["2", "0.0", "1.25", "-1.0", "1.0"], &mut ctx).unwrap();
+        reg.run_command("scene.set_emissive", &["2", "2.5"], &mut ctx).unwrap();
+
+        let src_dump = crate::engine::scene_io::dump_lines(ctx.scene);
+        let src_hash = scene_dump_hash(ctx.scene);
+        let save_out = reg.run_command("prefab.save", &["turret", "0"], &mut ctx).unwrap();
+        assert!(save_out.contains("entities=3"));
+        let prefab_path = proj_dir.join("prefabs/turret.toml");
+        assert!(prefab_path.exists());
+
+        // 清空并零偏移实例化：实体数、层级链与全属性必须逐位相等
+        ctx.scene.clear();
+        ctx.scene.set_project_base_dir(Some(proj_dir.clone()));
+        reg.run_command("prefab.instantiate", &["turret", "0", "0", "0"], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 3);
+        assert_eq!(scene_dump_hash(ctx.scene), src_hash, "清空重建后 dump_lines 必须逐位一致");
+        assert_eq!(crate::engine::scene_io::dump_lines(ctx.scene), src_dump);
+        let r0 = ctx.scene.entity_at_index(0).unwrap();
+        assert_eq!(ctx.scene.children(r0).unwrap().len(), 2);
+
+        // 再实例一份并整体平移 (+10, -2, +5)：验证新 id、层级链重映射、预期坐标与单步撤销
+        let before_second = scene_dump_hash(ctx.scene);
+        reg.run_command("prefab.instantiate", &["turret", "10", "-2", "5"], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 6);
+        let r_new = ctx.scene.entity_at_index(3).unwrap();
+        let c1_new = ctx.scene.entity_at_index(4).unwrap();
+        let c2_new = ctx.scene.entity_at_index(5).unwrap();
+        assert_eq!(ctx.scene.parent(r_new).unwrap(), None);
+        assert_eq!(ctx.scene.parent(c1_new).unwrap(), Some(r_new));
+        assert_eq!(ctx.scene.parent(c2_new).unwrap(), Some(r_new));
+        let wt_root = ctx.scene.world_transform(r_new).unwrap().translation;
+        assert!(
+            (wt_root - glam::Vec3::new(11.5, 0.0, 2.0)).length() < 1e-5,
+            "整体平移 (+10,-2,+5) 后根世界坐标期望 (11.5, 0.0, 2.0)，实际 {wt_root:?}"
+        );
+        let wt_c1_origin = ctx.scene.world_transform(r0).unwrap().matrix().transform_point3(glam::Vec3::new(2.0, 0.0, 0.0));
+        let wt_c1_moved = ctx.scene.world_transform(c1_new).unwrap().translation;
+        assert!(
+            (wt_c1_moved - (wt_c1_origin + glam::Vec3::new(10.0, -2.0, 5.0))).length() < 1e-5,
+            "子节点世界坐标也应精确平移 (10,-2,5)：期望 {:?} 实际 {wt_c1_moved:?}",
+            wt_c1_origin + glam::Vec3::new(10.0, -2.0, 5.0)
+        );
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(scene_dump_hash(ctx.scene), before_second, "instantiate 必须支持单步撤销");
+
+        // 截断损坏文件 ⇒ Err（含行号）且场景哈希不变
+        let orig_toml = std::fs::read_to_string(&prefab_path).unwrap();
+        let bad_toml: String = orig_toml.lines().take(6).collect::<Vec<_>>().join("\n");
+        std::fs::write(&prefab_path, &bad_toml).unwrap();
+        let h_before_err = scene_dump_hash(ctx.scene);
+        let err = reg
+            .run_command("prefab.instantiate", &["turret", "0", "0", "0"], &mut ctx)
+            .expect_err("截断 prefab 必须 fail-closed");
+        assert!(err.contains("第 ") && err.contains(" 行"), "错误信息必须带行号：{err}");
+        assert_eq!(scene_dump_hash(ctx.scene), h_before_err, "失败后场景不得有任何修改");
+        std::fs::write(&prefab_path, &orig_toml).unwrap();
+
+        // project.export 必须一并打包 prefabs 目录并进入 manifest.toml
+        let dest = base.join("exported");
+        let dest_s = dest.to_string_lossy().into_owned();
+        reg.run_command("project.export", &[&dest_s], &mut ctx).unwrap();
+        let exported_prefab = dest.join("prefabs/turret.toml");
+        assert!(exported_prefab.exists(), "导出包必须包含 prefabs/turret.toml");
+        let manifest = std::fs::read_to_string(dest.join("manifest.toml")).unwrap();
+        assert!(manifest.contains("path = \"prefabs/turret.toml\""), "manifest 必须列出 prefab：{manifest}");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 🔴 第 12 批任务 3（游戏与工程一体化交付包：`project.export --with-game`）：
+    /// 1) 不带 `--with-game` 时清单**绝对不含**关卡地图/枪械/士兵/图集与启动脚本，防止体积膨胀；
+    /// 2) 带 `--with-game` 时清单包含地图/枪/士兵/图集四类且每项 SHA-256 与源文件一致，含来源与类别标注及体积报告；
+    /// 3) 导出包内包含可执行的 `run.sh`（说明 `RV3D_PROJECT=project.toml ./steel-front`），且导出包 `project.toml` 可自包含重读逐位一致。
+    ///
+    /// 反向验证：在 `src/engine/scene_io.rs` 把 `if true { // export_with_game_atlas`
+    /// 改成 `if false {` ⇒ `--with-game` 漏掉 `prop_atlas.png`，本判据红。
+    #[test]
+    fn project_export_with_game_bundles_four_game_categories_runner_and_checksums() {
+        let base = std::env::temp_dir().join(format!("rv3d_b12_withgame_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("project.new", &["game_bundle"], &mut ctx).unwrap();
+        reg.run_command(
+            "asset.import",
+            &["assets/props/barrel_metal.glb", "0", "0", "0", "0.4"],
+            &mut ctx,
+        )
+        .unwrap();
+        reg.run_command("scene.set_atlas", &["0", "1", "2", "4.0"], &mut ctx).unwrap();
+        let expected_hash = scene_dump_hash(ctx.scene);
+
+        // 1) 不带 --with-game：只打包工程本身引用资产，不含地图/枪/士兵/图集与 run.sh
+        let plain_dir = base.join("plain");
+        let plain_s = plain_dir.to_string_lossy().into_owned();
+        let out_plain = reg
+            .run_command("project.export", &[&plain_s], &mut ctx)
+            .unwrap();
+        assert!(out_plain.contains("with_game=false"), "{out_plain}");
+        assert!(out_plain.contains("资产 1 个"), "{out_plain}");
+        let plain_manifest = std::fs::read_to_string(plain_dir.join("manifest.toml")).unwrap();
+        assert!(!plain_manifest.contains("assets/maps/"));
+        assert!(!plain_manifest.contains("assets/guns/"));
+        assert!(!plain_manifest.contains("assets/soldier/"));
+        assert!(!plain_manifest.contains("prop_atlas.png"));
+        assert!(!plain_dir.join("run.sh").exists());
+
+        // 2) 带 --with-game：打包地图 / 枪 / 士兵 / 图集四类 + run.sh / run.bat + 校验和 + 体积报告
+        let full_dir = base.join("full_game");
+        let full_s = full_dir.to_string_lossy().into_owned();
+        let out_full = reg
+            .run_command("project.export", &[&full_s, "--with-game"], &mut ctx)
+            .unwrap();
+        assert!(out_full.contains("with_game=true"), "{out_full}");
+        assert!(out_full.contains("资产 5 个 / 总字节 "), "缺少体积报告：{out_full}");
+        assert!(out_full.contains("manifest 校验和 "), "缺少 manifest 校验和：{out_full}");
+
+        let manifest_bytes = std::fs::read(full_dir.join("manifest.toml")).unwrap();
+        let manifest_sha = crate::engine::scene_io::sha256_hex(&manifest_bytes);
+        assert!(
+            out_full.contains(&manifest_sha),
+            "返回报告的 manifest 校验和应与磁盘一致：{out_full} vs {manifest_sha}"
+        );
+        let full_manifest = String::from_utf8(manifest_bytes).unwrap();
+        assert!(full_manifest.contains("with_game = true"));
+
+        let expected_game = [
+            ("game_map", "assets/maps/street_fight.toml"),
+            ("game_gun", "assets/guns/ak12.glb"),
+            ("game_soldier", "assets/soldier/soldier.glb"),
+            ("game_atlas", "assets/textures/prop_atlas.png"),
+        ];
+        for (kind, rel) in expected_game {
+            assert!(full_dir.join(rel).is_file(), "导出包缺少 {rel}");
+            let src_sha = crate::engine::scene_io::sha256_hex(&std::fs::read(rel).unwrap());
+            let dst_sha = crate::engine::scene_io::sha256_hex(&std::fs::read(full_dir.join(rel)).unwrap());
+            assert_eq!(dst_sha, src_sha, "{rel} 导出后 SHA-256 必须与源文件一致");
+            assert!(full_manifest.contains(&format!("kind = \"{kind}\"")), "manifest 缺 kind={kind}");
+            assert!(full_manifest.contains(&format!("source = \"{rel}\"")), "manifest 缺 source={rel}");
+            assert!(full_manifest.contains(&format!("sha256 = \"{src_sha}\"")), "manifest 缺 sha256={src_sha}");
+        }
+
+        let run_sh = std::fs::read_to_string(full_dir.join("run.sh")).unwrap();
+        assert!(
+            run_sh.contains("RV3D_PROJECT=project.toml ./steel-front"),
+            "run.sh 必须给出标准启动方式：{run_sh}"
+        );
+        assert!(full_dir.join("run.bat").is_file());
+
+        // 从 --with-game 包重读工程必须逐位一致
+        let mut reloaded = Scene::new();
+        let rep = crate::engine::scene_io::load_project_validated(
+            &mut reloaded,
+            &full_dir.join("project.toml").to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(rep.loaded, 1);
+        assert_eq!(rep.rejected_assets, 0);
+        assert_eq!(scene_dump_hash(&reloaded), expected_hash);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -92,7 +92,7 @@ impl SimControl {
 
     /// 结合 `Mode`、暂停、待步进帧数与时间缩放计算本帧是否推进以及逻辑 `dt`。
     pub fn next_step(&mut self, mode: Mode, raw_dt: f32) -> (bool, f32) {
-        if !mode.is_play() {
+        if !mode.is_play() { // sim_edit_mode_gate
             self.pending_steps = 0;
             return (false, 0.0);
         }

@@ -68,6 +68,7 @@ impl GameApp {
             let view = self.view_info();
             // 先取标量（Copy），再借 scene —— 否则 `wave_info()` 与 `&mut game.scene` 撞车
             let wave_now = self.game.wave_info();
+            let active_map = self.game.map_path().map(str::to_string);
             let selections = self.selections.clone();
             let mut ctx =
                 crate::engine::plugin::PluginCtx::new(&mut self.game.scene, &mut self.undo, time, dt);
@@ -80,6 +81,7 @@ impl GameApp {
             ctx.clipboard = Some(&mut self.editor_clipboard);
             ctx.edit_mode = self.mode.is_edit();
             ctx.sim = self.sim;
+            ctx.active_map = active_map;
             self.plugins.run_frame(&mut ctx);
             self.selections = ctx.selected_ids();
             self.selection = ctx.selection.or_else(|| self.selections.first().copied());
@@ -133,6 +135,7 @@ impl GameApp {
                 },
             };
             let wave_now = self.game.wave_info();
+            let active_map = self.game.map_path().map(str::to_string);
             let selections = self.selections.clone();
             let mut ctx = crate::engine::plugin::PluginCtx::new(&mut self.game.scene, &mut self.undo, time, dt);
             ctx.selection = self.selection;
@@ -144,6 +147,7 @@ impl GameApp {
             ctx.clipboard = Some(&mut self.editor_clipboard);
             ctx.edit_mode = edit_mode;
             ctx.sim = self.sim;
+            ctx.active_map = active_map;
             aipc.pump(|name, args| {
                 let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
                 plugins.run_command(name, &argv, &mut ctx)
@@ -201,6 +205,7 @@ impl GameApp {
                 let time = self.game.time;
                 let dt = self.game.last_dt.max(1e-4);
                 let wave_now = self.game.wave_info();
+                let active_map = self.game.map_path().map(str::to_string);
                 let selections = self.selections.clone();
                 let mut ctx =
                     crate::engine::plugin::PluginCtx::new(&mut self.game.scene, &mut self.undo, time, dt);
@@ -213,6 +218,7 @@ impl GameApp {
                 ctx.clipboard = Some(&mut self.editor_clipboard);
                 ctx.edit_mode = self.mode.is_edit();
                 ctx.sim = self.sim;
+                ctx.active_map = active_map;
                 for one in cmd.split(';') {
                     let mut it = one.split_whitespace();
                     let name = it.next().unwrap_or("");
@@ -270,6 +276,7 @@ impl GameApp {
                 self.anim_clock += sim_dt;
             }
             self.game.scene.step_animations(advance, sim_dt);
+            self.game.scene.step_behaviors(advance, sim_dt);
             self.camera.mode = CameraMode::Flight;
             // RV3D_NPC_CAM=<i>：把调试机位**吸附到第 i 个 NPC 的斜前方**，坐标由程序算。
             // 存在的理由：我按 `RV3D_NPC_POS` 打出的坐标手算过 13 次机位，全部失败
@@ -774,6 +781,7 @@ impl GameApp {
         // 仍按正常节奏走，只是游戏时间不前进。把判断散在调用点会出现"物理跑了但 AI 没跑"
         // 这种半推进状态，是编辑器里最难查的一类 bug。
         self.game.scene.step_animations(sim_advance, sim_dt);
+        self.game.scene.step_behaviors(sim_advance, sim_dt);
         if sim_advance {
             self.game.update(sim_dt, &self.camera);
         }

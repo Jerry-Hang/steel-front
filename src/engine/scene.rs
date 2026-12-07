@@ -130,6 +130,14 @@ pub struct AnimState {
     pub speed: f32,
 }
 
+/// 引擎内置行为列表（非解释器，最小确定性组件入口）。
+pub const BUILTIN_BEHAVIORS: [&str; 4] = ["spin", "bob", "orbit", "pulse_tint"];
+
+/// 判断行为名是否为受支持的内置行为。
+pub fn is_valid_behavior(name: &str) -> bool {
+    BUILTIN_BEHAVIORS.contains(&name)
+}
+
 struct Slot {
     generation: u32,
     alive: bool,
@@ -153,6 +161,9 @@ struct Slot {
     atlas_cell: Option<(u8, u8)>,
     uv_scale: f32,
     anim: Option<AnimState>,
+    behavior: Option<String>,
+    behavior_rate: f32,
+    behavior_time: f32,
     parent: Option<EntityId>,
     children: Vec<EntityId>,
     local: Transform,
@@ -411,6 +422,9 @@ impl Scene {
                     atlas_cell: None,
                     uv_scale: 1.0,
                     anim: None,
+                    behavior: None,
+                    behavior_rate: 1.0,
+                    behavior_time: 0.0,
                     parent: None,
                     children: Vec::new(),
                     local: Transform::IDENTITY,
@@ -428,6 +442,9 @@ impl Scene {
         slot.atlas_cell = None;
         slot.uv_scale = 1.0;
         slot.anim = None;
+        slot.behavior = None;
+        slot.behavior_rate = 1.0;
+        slot.behavior_time = 0.0;
         slot.parent = parent;
         slot.children.clear();
         slot.local = local;
@@ -578,6 +595,105 @@ impl Scene {
         }
     }
 
+    pub fn behavior_of(&self, id: EntityId) -> Result<Option<String>, SceneError> {
+        Ok(self.slot(id)?.behavior.clone())
+    }
+
+    pub fn behavior_rate_of(&self, id: EntityId) -> Result<f32, SceneError> {
+        Ok(self.slot(id)?.behavior_rate)
+    }
+
+    pub fn behavior_time_of(&self, id: EntityId) -> Result<f32, SceneError> {
+        Ok(self.slot(id)?.behavior_time)
+    }
+
+    /// 设置实体内置行为与速率；传 `None` 清除行为并复位 `rate=1.0`。
+    pub fn set_behavior(
+        &mut self,
+        id: EntityId,
+        behavior: Option<String>,
+        rate: f32,
+    ) -> Result<(), String> {
+        if !rate.is_finite() || rate <= 0.0 {
+            return Err(format!("行为速率必须为正有限数：{rate}"));
+        }
+        if let Some(ref b) = behavior {
+            if !is_valid_behavior(b) {
+                return Err(format!(
+                    "未知行为 '{b}'，可选：{:?}",
+                    BUILTIN_BEHAVIORS
+                ));
+            }
+        }
+        let s = self.slot_mut(id).map_err(|e| format!("{e:?}"))?;
+        s.behavior = behavior;
+        s.behavior_rate = if s.behavior.is_some() { rate } else { 1.0 };
+        s.behavior_time = 0.0;
+        Ok(())
+    }
+
+    /// 恢复序列化中的行为相位（`scene_io` 与快照内部使用）。
+    pub(crate) fn restore_behavior_time(&mut self, id: EntityId, time: f32) {
+        if let Ok(s) = self.slot_mut(id) {
+            if time.is_finite() && time >= 0.0 {
+                s.behavior_time = time;
+            }
+        }
+    }
+
+    /// 播放态按 `dt` 推进场景内全部实体的内置行为（编辑态或暂停保持静止，与动画时间轴共用 sim 门控）。
+    pub fn step_behaviors(&mut self, play: bool, dt: f32) {
+        if !play { // behavior_edit_gate
+            return;
+        }
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        for slot in &mut self.slots {
+            if !slot.alive || slot.readonly {
+                continue;
+            }
+            let Some(beh) = slot.behavior.as_deref() else {
+                continue;
+            };
+            let rate = if slot.behavior_rate.is_finite() && slot.behavior_rate > 0.0 {
+                slot.behavior_rate
+            } else {
+                1.0
+            };
+            let t0 = slot.behavior_time;
+            let t1 = t0 + dt;
+            let tau_r = std::f32::consts::TAU * rate;
+            match beh { // behavior_step_body
+                "spin" => {
+                    let angle = tau_r * dt;
+                    slot.local.rotation =
+                        (glam::Quat::from_rotation_y(angle) * slot.local.rotation).normalize();
+                }
+                "bob" => {
+                    let dy = 0.35 * ((tau_r * t1).sin() - (tau_r * t0).sin());
+                    slot.local.translation.y += dy;
+                }
+                "orbit" => {
+                    let dx = 0.60 * ((tau_r * t1).cos() - (tau_r * t0).cos());
+                    let dz = 0.60 * ((tau_r * t1).sin() - (tau_r * t0).sin());
+                    slot.local.translation.x += dx;
+                    slot.local.translation.z += dz;
+                }
+                "pulse_tint" => {
+                    let g0 = 0.6 + 0.4 * (tau_r * t0).cos();
+                    let g1 = 0.6 + 0.4 * (tau_r * t1).cos();
+                    let ratio = g1 / g0.max(1e-4);
+                    for c in &mut slot.tint {
+                        *c *= ratio;
+                    }
+                }
+                _ => {}
+            }
+            slot.behavior_time = t1;
+        }
+    }
+
     #[cfg(test)]
     pub fn generation_of(&self, id: EntityId) -> u32 {
         id.generation
@@ -708,10 +824,24 @@ impl Scene {
                 s.atlas_cell,
                 s.uv_scale,
                 s.anim.clone(),
+                s.behavior.clone(),
+                s.behavior_rate,
             ));
         }
-        for (oid, _op, local, visible, mesh, tint, emissive, atlas_cell, uv_scale, anim) in
-            &snapshots
+        for (
+            oid,
+            _op,
+            local,
+            visible,
+            mesh,
+            tint,
+            emissive,
+            atlas_cell,
+            uv_scale,
+            anim,
+            behavior,
+            behavior_rate,
+        ) in &snapshots
         {
             let nid = self.spawn(None, *local);
             let _ = self.set_visible(nid, *visible);
@@ -722,9 +852,10 @@ impl Scene {
             let _ = self.set_emissive(nid, *emissive);
             let _ = self.set_atlas_cell(nid, *atlas_cell, *uv_scale);
             let _ = self.set_anim(nid, anim.clone());
+            let _ = self.set_behavior(nid, behavior.clone(), *behavior_rate);
             id_map.push((*oid, nid));
         }
-        for (oid, orig_parent, _, _, _, _, _, _, _, _) in &snapshots {
+        for (oid, orig_parent, _, _, _, _, _, _, _, _, _, _) in &snapshots {
             if let Some(&(_, nid)) = id_map.iter().find(|(o, _)| o == oid) {
                 let mapped_parent = Self::remap_duplicated_parent(*orig_parent, &id_map);
                 if let Some(p) = mapped_parent {

@@ -208,7 +208,7 @@ pub fn panel_quads_with_edit(
     let can_edit_mat = primary
         .is_some_and(|id| scene.is_alive(id) && !scene.is_readonly(id));
     let btn_reserve = if can_edit_mat {
-        (ROW_H * 5.0 + 30.0) * s
+        (ROW_H * 6.0 + 36.0) * s
     } else {
         0.0
     };
@@ -653,6 +653,13 @@ pub fn inspector_lines_with_edit(
         None => "atlas -".to_string(),
     };
     let snap_line = format!("snap {}m {}deg", scene.snap_grid(), scene.snap_angle());
+    let beh_line = match scene.behavior_of(id) {
+        Ok(Some(b)) => {
+            let r = scene.behavior_rate_of(id).unwrap_or(1.0);
+            format!("beh {b} x{r:.2}")
+        }
+        _ => "beh -".to_string(),
+    };
     let edit_line = match num_edit {
         Some(ed) if ed.active => format!("edit {}: {}_", ed.field.label(), ed.buf),
         Some(ed) => format!("field {} (NUM+/-)", ed.field.label()),
@@ -668,7 +675,7 @@ pub fn inspector_lines_with_edit(
         ),
         format!("tint {:.2} {:.2} {:.2}", tint[0], tint[1], tint[2]),
         format!("emissive {:.2}", em),
-        // 🔴 只读要**写在面板上**：这类实体拖不动、删不掉，
+        // 🔴 只读要**写在面板上**：这类实体拖不动、删掉，
         // 不标出来用户只会以为编辑器坏了。
         if scene.is_readonly(id) { "只读镜像" } else { "可编辑" }.to_string(),
         format!("yaw {:.3}", yaw),
@@ -687,6 +694,7 @@ pub fn inspector_lines_with_edit(
         },
         snap_line,
         edit_line,
+        beh_line,
     ]
 }
 
@@ -841,6 +849,20 @@ pub enum InspectorButton {
     CycleField,
     StepFieldDown,
     StepFieldUp,
+    CycleBehavior,
+}
+
+/// 检视面板与 `scene.set_behavior` 共用的行为预设循环表。
+pub fn next_behavior_preset(cur: Option<&str>) -> (&'static str, f32) {
+    let presets: [&str; 5] = ["spin", "bob", "orbit", "pulse_tint", "none"];
+    let next = match cur {
+        None => presets[0],
+        Some(c) => {
+            let idx = presets.iter().position(|&p| p == c).unwrap_or(presets.len() - 1);
+            presets[(idx + 1) % presets.len()]
+        }
+    };
+    (next, 1.0)
 }
 
 pub fn next_env_preset(
@@ -904,7 +926,7 @@ pub fn inspector_buttons_layout(
     screen_w: f32,
     screen_h: f32,
     ui_scale: f32,
-) -> [(InspectorButton, Rect, &'static str); 15] {
+) -> [(InspectorButton, Rect, &'static str); 16] {
     let s = ui_scale;
     let w = PANEL_W * s;
     let x = (screen_w - w).max(0.0);
@@ -912,7 +934,8 @@ pub fn inspector_buttons_layout(
     let gap = 6.0 * s;
     let bw = ((inner_w - gap * 2.0) / 3.0).max(12.0 * s);
     let bh = ROW_H * s;
-    let y4 = screen_h - bh - PAD * s;
+    let y5 = screen_h - bh - PAD * s;
+    let y4 = y5 - bh - gap;
     let y3 = y4 - bh - gap;
     let y2 = y3 - bh - gap;
     let y1 = y2 - bh - gap;
@@ -985,6 +1008,7 @@ pub fn inspector_buttons_layout(
             Rect::new(x + PAD * s + (bw + gap) * 2.0, y4, bw, bh),
             "NUM+",
         ),
+        (InspectorButton::CycleBehavior, Rect::new(x + PAD * s, y5, bw, bh), "BEH+"),
     ]
 }
 
@@ -1410,7 +1434,7 @@ mod tests {
             Transform::from_translation(Vec3::new(1.5, -2.0, 3.25)),
         );
         let lines = inspector_lines(&s, Some(e));
-        assert_eq!(lines.len(), 13, "行数固定为 13，面板高度才稳定：{lines:?}");
+        assert_eq!(lines.len(), 14, "行数固定为 14，面板高度才稳定：{lines:?}");
         assert_eq!(lines[0], format!("#{}", s.index_of(e)));
         assert_eq!(lines[1], "pos 1.500 -2.000 3.250");
         assert_eq!(lines[2], format!("parent #{}", s.index_of(root)));
@@ -1418,6 +1442,7 @@ mod tests {
         assert_eq!(lines[10], "env default");
         assert_eq!(lines[11], "snap 0m 0deg");
         assert_eq!(lines[12], "field X (NUM+/-)");
+        assert_eq!(lines[13], "beh -");
         assert_eq!(lines[3], "visible on");
         assert_eq!(lines[4], "tint 0.35 0.85 1.00");
         assert_eq!(lines[5], "emissive 0.00");
@@ -1450,6 +1475,8 @@ mod tests {
         assert_eq!(inspector_lines(&s, Some(e))[5], "emissive 3.50");
         s.set_atlas_cell(e, Some((1, 2)), 2.5).unwrap();
         assert_eq!(inspector_lines(&s, Some(e))[9], "atlas 1,2 x2.50");
+        s.set_behavior(e, Some("spin".to_string()), 1.5).unwrap();
+        assert_eq!(inspector_lines(&s, Some(e))[13], "beh spin x1.50");
     }
 
     #[test]

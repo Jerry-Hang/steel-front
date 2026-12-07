@@ -476,8 +476,12 @@ struct LightUniform {
     directional: DirectionalLight,
     points: array<PointLight, 4>,
     shadow: ShadowInfo,
-    // x = 阴雨开关(0/1), y = 地面湿润度(0..1), z = 秒(湿面流光), w = 保留
+    // x = 阴雨开关(0/1), y = 地面湿润度(0..1), z = 秒(湿面流光), w = 功能位掩码
     weather: vec4<f32>,
+    // 世界环境增量：x = fog_density - 1.0, y = exposure - 1.0（全零 = 默认 1.0）
+    env_params: vec4<f32>,
+    // 天空/远雾色调增量：rgb = sky_tint - 1.0（全零 = [1,1,1]）
+    env_sky_tint: vec4<f32>,
 }
 @group(0) @binding(4) var<uniform> light_data: LightUniform;
 
@@ -502,12 +506,14 @@ fn fog_tint() -> vec3<f32> {
     }
     let sy = light_data.directional.direction.y;
     let dayk = mix(0.22, 1.0, smoothstep(0.0, 0.42, sy));
-    return FOG_TINT * dayk;
+    let sky_tint = max(vec3<f32>(1.0) + light_data.env_sky_tint.xyz, vec3<f32>(0.0));
+    return FOG_TINT * dayk * sky_tint;
 }
 
 fn fog_amount(d: f32) -> f32 {
-    let t = clamp((d - 70.0) / 560.0, 0.0, 1.0);
-    return t * t * 0.92;
+    let dens = max(1.0 + light_data.env_params.x, 0.0);
+    let t = clamp((d * dens - 70.0) / 560.0, 0.0, 1.0);
+    return min(t * t * 0.92 * min(dens, 1.08), 0.98);
 }
 
 // 世界坐标格点哈希 → 值噪声。频率锚定在"米"上，与物体尺寸、与逐面 0..1 UV 都无关，
@@ -1592,7 +1598,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         }
 
         let fg = fog_amount(view_distance(input));
-        return vec4<f32>(aces_tonemap(mix(shaded, fog_tint(), fg) * {TONEMAP_EXPOSURE}) * input.fade, 1.0);
+        let env_exp = max(1.0 + light_data.env_params.y, 0.01);
+        return vec4<f32>(aces_tonemap(mix(shaded, fog_tint(), fg) * ({TONEMAP_EXPOSURE} * env_exp)) * input.fade, 1.0);
     }
     // 世界空间 UV：地面/地形用 world_pos.xz 映射到全图 [0,1]（覆盖 2*256 米），
     // 与 procedural.rs 烘焙纹理严格对齐（marker/NPC/自发光已走 flat_flag 纯色路径，不采样）。
@@ -1827,7 +1834,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     let lit = apply_lighting_slope(input, mixed, ground_slope);
     let fg2 = fog_amount(view_distance(input));
-    return vec4<f32>(aces_tonemap(mix(wet_ground(lit, input), fog_tint(), fg2) * {TONEMAP_EXPOSURE}) * input.fade, 1.0);
+    let env_exp2 = max(1.0 + light_data.env_params.y, 0.01);
+    return vec4<f32>(aces_tonemap(mix(wet_ground(lit, input), fog_tint(), fg2) * ({TONEMAP_EXPOSURE} * env_exp2)) * input.fade, 1.0);
 }
 "#;
 
@@ -2882,8 +2890,10 @@ struct SkyPush {
     up: vec4<f32>,
     // xyz = 太阳方向（表面→光源，单位长），w 保留
     sun: vec4<f32>,
-    // xy = 本次渲染分辨率（像素），zw 保留
+    // xy = 本次渲染分辨率（像素），z = 时间，w = 阴雨开关
     screen: vec4<f32>,
+    // xyz = 天空色调增量（sky_tint - 1.0），w = 曝光增量（exposure - 1.0）
+    env_tint_exp: vec4<f32>,
 };
 var<immediate> sky_push: SkyPush;
 
@@ -2998,9 +3008,11 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // 抖动：8bit 输出 + 平滑渐变最容易出色带（本仓历史上被当成"条纹缺陷"排查过）
     let n = fract(sin(dot(frag.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453) - 0.5;
-    col = max(col, vec3<f32>(0.0)) + vec3<f32>(n / 255.0);
+    let sky_tint = max(vec3<f32>(1.0) + sky_push.env_tint_exp.xyz, vec3<f32>(0.0));
+    let sky_exp = max(1.0 + sky_push.env_tint_exp.w, 0.01);
+    col = max(col * sky_tint, vec3<f32>(0.0)) + vec3<f32>(n / 255.0);
     // 与场景共用同一条 ACES 曲线（否则"楼—天"接缝重新出现）
-    return vec4<f32>(aces_tonemap(col * {TONEMAP_EXPOSURE}), 1.0);
+    return vec4<f32>(aces_tonemap(col * ({TONEMAP_EXPOSURE} * sky_exp)), 1.0);
 }
 "#;
 

@@ -7958,3 +7958,38 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 - **3 对交替 iGPU 无头性能 A/B 对照**（`scripts/ab_pair.sh -Pairs 3 -Secs 12 -ExtraA/B "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：
   - **`after` 中位 `11.35 fps`**（`[11.30, 11.40]`，极差 `0.9%`） vs **`base (e56a1e6)` 中位 `11.35 fps`**（`[11.30, 11.45]`，极差 `1.3%`），配对差中位数 **`+0.05 fps (+0.44%)`**（落在 ~1% 底噪内，零性能退化）。
 - **门禁与收尾状态**：`AGENTS.md` 更新为 **64** 条生产命令（`grep -c add_command = 67`）与 `claim_coverage 225 / 227`；全套校验与 `cargo test --release` 实测 **1141 passed（lib 1140 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。
+
+---
+
+### 2026-12-07 · 第 12 批（引擎线）收尾：实体行为（`spin`/`bob`/`orbit`/`pulse_tint`）/ 预制体（`prefab.*`）/ 一体化导出（`--with-game`）
+- **基线与分工**：起自 `be5a474`（`1140 passed` lib，`64` 条生产命令，`claim_coverage 225/227`；按要求未执行 `git commit` / `git push`，工作区原有的未暂存 `build.rs` 第 11 批环境着色器改动予以保留）。
+- **环境说明**：本机（Arch Linux）未安装 `vulkan-validation-layers` 且无 root 权限 ⇒ **本机验证层不可用，涉及 VUID 的验收项为「该项不适用」**。
+
+#### 1. 工程内置行为：`behavior`（`spin` / `bob` / `orbit` / `pulse_tint`）+ `rate`
+- **改动**：
+  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [mode.rs](file:///home/jerry/Work/steel-front/src/engine/mode.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `BUILTIN_BEHAVIORS`、`behavior: Option<String>`、`behavior_rate: f32`、`behavior_time: f32`、`set_behavior` 与 `step_behaviors`（`spin` 绕 Y 旋转增量 `2π * rate * dt`、`bob` 竖向正弦、`orbit` 水平圆周、`pulse_tint` 保色相平滑明暗调制），进 `to_toml` / `from_toml` / `replace_scene_from` / `duplicate_subtree` / `paste_dump_lines` / `dump_lines`（输出 `beh=<name>@<rate>`）与 `UndoStack`。
+  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs)：注册 `scene.set_behavior <id> <name|none> [rate]`，与动画时间轴共用 `self.sim.next_step(self.mode, dt)` 门控（编辑态与 `sim.pause` 冻结），检视面板扩展至 14 行 / 16 按钮并新增 `BEH+` 按钮循环切换。
+- **验证**：
+  - 单测 + 双能红判据 `scene_behavior_roundtrips_undoes_and_steps_play_vs_edit`（注入 `// behavior_step_body`，覆盖存取/撤销、`spin` `dt=1s` 精确 `+2π*rate`、`pulse_tint` 两次采样不同、`bob`/`orbit` 与暂停冻结）与 `scene_behavior_edit_mode_gate_guard`（注入 `// behavior_edit_gate`，编辑态 10 帧哈希不变、播放态变化）均在 `inject_check.py` 实测 **RED**。
+  - 无头 iGPU 视觉取证（`1280x720`, `RV3D_NO_HUD=1`, `RV3D_CAM=fly:0,1.8,6.5:0,0`）：`car_wreck.glb` 配置 `spin rate=0.25`，经 `60` 步固定步长（`1.0000s`）从 `r=(0,0,0,1)` 转至 `r=(0,0.707107,0,0.707107)`，像素差异 **`66,578 / 921,600 (7.2242%)`**, `MAD=1.8701`, `max_abs=150`, `bbox=(382..887, 381..572)`，盒外 **`0 / 824,448 (0.0000%)`**。
+
+#### 2. 预制体资产：`prefab.save` / `prefab.instantiate` / 打包 `prefabs/`
+- **改动**：
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `validate_prefab_name`、`prefab_to_toml`、`parse_prefab_toml`（严格校验版本/必填字段/引号/括号，截断或损坏一律 fail-closed 并输出带 `第 N 行` 的 `log::error!` 与 `Err`）、原子写 `save_prefab_file`（写 `<工程目录>/prefabs/<name>.toml`）与 `instantiate_prefab_file`（含整体平移、内部层级重映射 `// prefab_parent_remap`、自动接通单步 `UndoStack`）；修复 `replace_scene_from` 在 `scene.undo` 时保留 `project_base_dir`；`project.save` 同步更新 `project_base_dir`；`export_project_with_options` 自动扫描打包并校验 `<工程目录>/prefabs/*.toml` 写入 `manifest.toml`。
+- **验证**：
+  - 单测 + 能红判据 `prefab_save_instantiate_roundtrips_remaps_parent_translates_fails_closed_and_exports`（2 层 3 节点子树全属性往返逐位相等、`(+10,-2,+5)` 整体平移坐标精确、单步撤销、截断文件带行号 `Err` 且场景哈希不变、`project.export` 打包 `prefabs/turret.toml`）在 `inject_check.py` 实测 **RED**。
+
+#### 3. 成品一体化导出：`project.export <目录> [--force] [--with-game]`
+- **改动**：
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [game/session.rs](file:///home/jerry/Work/steel-front/src/engine/game/session.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs)：新增 `ExportOptions` 与 `export_project_with_options`；仅在显式 `--with-game` 时附带最小游戏资产集（`assets/maps/street_fight.toml` 或当前激活地图、`assets/guns/ak12.glb`、`assets/soldier/soldier.glb`、`assets/textures/prop_atlas.png` `// export_with_game_atlas`）与启动脚本 `run.sh`（可执行，`RV3D_PROJECT=project.toml ./steel-front`）/ `run.bat`；`manifest.toml` 记录每项 `kind`/`source`/`bytes`/`sha256` 与 `with_game`，返回报告附 `manifest_sha256` 及 `资产 N 个 / 总字节 M / manifest 校验和`。
+- **验证**：
+  - 单测 + 能红判据 `project_export_with_game_bundles_four_game_categories_runner_and_checksums`（`--with-game` 含四类游戏资产且 SHA-256 逐一匹配源文件、不带 `--with-game` 不含任何游戏资产、`run.sh` 与体积校验输出完整）在 `inject_check.py` 实测 **RED**。
+  - 无头 iGPU 活进程取证（`1280x720`, `RV3D_NO_HUD=1`）：AIPC 导出结果 `assets=6 total_bytes=19554191 manifest_sha256=8006d705324b150b583d0066ffe916d041524746d5a6c3762dc740fd8779d097 with_game=true | 资产 6 个 / 总字节 19554191 / manifest 校验和 8006d705324b150b583d0066ffe916d041524746d5a6c3762dc740fd8779d097`；以 `RV3D_PROJECT=<导出包>/project.toml` 启动对照源工程，逐像素差异 **`0 / 921,600 (0.0000%)`**, `MAD=0.0000`, `max_abs=0`。
+
+#### 4. 基线零差异、交替性能 A/B 与门禁汇总
+- **基线零退化对照**（`logs/ab/old (be5a474)` vs `logs/ab/new`，`RV3D_GPU=igpu RV3D_HEADLESS=1 RV3D_NO_HUD=1`, `1280x720`）：
+  - 默认城市（`RV3D_CAM=fly:0,1.6,0:0,0`）：**`0 / 921,600 (0.0000%)`**, `MAD=0.0000`；
+  - 默认士兵 GPU（`RV3D_NPC_CAM=0`）：**`0 / 921,600 (0.0000%)`**, `MAD=0.0000`；士兵 GPU vs CPU 回退：**`0 / 921,600 (0.0000%)`**。
+- **3 对交替 iGPU 无头性能 A/B**（`scripts/ab_pair.sh -Pairs 3 -Secs 12 -ExtraA/B "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：
+  - **`after` 中位 `11.40 fps`**（`[11.40, 11.45]`，极差 `0.4%`） vs **`base (be5a474)` 中位 `11.50 fps`**（`[11.25, 11.50]`，极差 `2.2%`），配对差中位数 **`+0.05 fps (+0.44%)`**（落在 ~1% 底噪内，零性能退化）。
+- **门禁与收尾状态**：`AGENTS.md` 更新为 **67** 条生产命令（`grep -c add_command = 70`）与 `claim_coverage 229 / 231`；全套校验与 `cargo test --release` 实测 **1145 passed（lib 1144 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。

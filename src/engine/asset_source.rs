@@ -601,6 +601,10 @@ mod asset_path_scan_tests {
         ("src/engine/scene_io.rs", "std::fs::read_to_string(path)"),
         // 工程导出前非空检查（第 9 批任务 3）：检查用户指定导出目录，同 scene.save/load，不进随包资产。
         ("src/engine/scene_io.rs", "std::fs::read_dir(dir)"),
+        // 预制体读回与工程打包（第 12 批任务 2）：读用户工程目录 `prefabs/*.toml`，同 scene.save/load，不进随包资产。
+        ("src/engine/scene_io.rs", "std::fs::read_to_string(&path).map_err(|e|"),
+        ("src/engine/scene_io.rs", "std::fs::read_dir(&pdir)"),
+        ("src/engine/scene_io.rs", "std::fs::read_to_string(&fpath)"),
         // 骨骼探针（引擎化 P4）：读的是**用户指定的任意 GLB**，不是随包资产，
         // 与 `scene.save/load` 同类。真正的资产读取仍必须走 `AssetSource`。
         ("src/engine/plugin.rs", "std::fs::read(path)"),

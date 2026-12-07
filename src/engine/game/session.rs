@@ -661,6 +661,10 @@ impl Game {
     pub(crate) fn map_generation(&self) -> u64 {
         self.map_generation
     }
+    /// 当前关卡地图路径（若使用程序化默认地图则为 `None`）。
+    pub(crate) fn map_path(&self) -> Option<&str> {
+        self.map_path.as_deref()
+    }
     /// 本关的 GLB 道具摆放列表（见 [`LevelMap::props`]）。
     pub(crate) fn prop_placements(&self) -> &[crate::engine::props::PropPlacement] {
         &self.map.props

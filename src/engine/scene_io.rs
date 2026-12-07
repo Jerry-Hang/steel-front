@@ -133,6 +133,15 @@ pub fn to_toml(scene: &Scene) -> Result<String, SaveError> {
             out.push_str(&format!("anim_time = {}\n", anim.time));
             out.push_str(&format!("anim_speed = {}\n", anim.speed));
         }
+        if let Ok(Some(beh)) = scene.behavior_of(id) {
+            let rate = scene.behavior_rate_of(id).unwrap_or(1.0);
+            let btime = scene.behavior_time_of(id).unwrap_or(0.0);
+            out.push_str(&format!("behavior = \"{beh}\"\n"));
+            out.push_str(&format!("behavior_rate = {rate}\n"));
+            if btime != 0.0 {
+                out.push_str(&format!("behavior_time = {btime}\n"));
+            }
+        }
     }
     Ok(out)
 }
@@ -270,6 +279,9 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         atlas_cell: Option<(u8, u8)>,
         uv_scale: f32,
         anim: Option<crate::engine::scene::AnimState>,
+        behavior: Option<String>,
+        behavior_rate: f32,
+        behavior_time: f32,
     }
     let mut recs: Vec<Rec> = Vec::new();
     for b in &blocks {
@@ -415,6 +427,41 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
         } else {
             1.0
         };
+        let behavior = if let Some(raw) = get("behavior") {
+            let name = raw.trim().trim_matches('"').to_string();
+            if !crate::engine::scene::is_valid_behavior(&name) {
+                return Err(SaveError::BadField(format!("未知 behavior：{raw}")));
+            }
+            Some(name)
+        } else {
+            None
+        };
+        let behavior_rate = if let Some(raw) = get("behavior_rate") {
+            let v: f32 = raw
+                .trim()
+                .parse()
+                .map_err(|_| SaveError::BadField(format!("behavior_rate = {raw}")))?;
+            if !v.is_finite() || v <= 0.0 {
+                return Err(SaveError::BadField(format!(
+                    "behavior_rate 必须为正有限数：{raw}"
+                )));
+            }
+            v
+        } else {
+            1.0
+        };
+        let behavior_time = if let Some(raw) = get("behavior_time") {
+            let v: f32 = raw
+                .trim()
+                .parse()
+                .map_err(|_| SaveError::BadField(format!("behavior_time = {raw}")))?;
+            if !v.is_finite() || v < 0.0 {
+                return Err(SaveError::BadField(format!("behavior_time 非法：{raw}")));
+            }
+            v
+        } else {
+            0.0
+        };
         recs.push(Rec {
             file_id: id,
             parent,
@@ -430,6 +477,9 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
             atlas_cell,
             uv_scale,
             anim,
+            behavior,
+            behavior_rate,
+            behavior_time,
         });
     }
 
@@ -460,6 +510,10 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
             .set_atlas_cell(handle, rec.atlas_cell, rec.uv_scale)
             .ok();
         scene.set_anim(handle, rec.anim.clone()).ok();
+        scene
+            .set_behavior(handle, rec.behavior.clone(), rec.behavior_rate)
+            .ok();
+        scene.restore_behavior_time(handle, rec.behavior_time);
         map.push((rec.file_id as usize, handle));
     }
     // 连上下级（二次遍历：上一级可能写在下一级后面）
@@ -492,13 +546,19 @@ pub fn from_toml(text: &str) -> Result<(Scene, Vec<(usize, crate::engine::scene:
 
 fn replace_scene_from(scene: &mut Scene, fresh: &Scene) -> Result<usize, SaveError> {
     let (prev_grid, prev_angle) = (scene.snap_grid(), scene.snap_angle());
+    let prev_base_dir = scene.project_base_dir().map(std::path::Path::to_path_buf);
     scene.clear();
     scene.set_sun(fresh.sun());
     scene.set_env(fresh.env());
     scene.set_snap_grid(prev_grid);
     scene.set_snap_angle(prev_angle);
     scene.set_project_name(fresh.project_name().map(str::to_string));
-    scene.set_project_base_dir(fresh.project_base_dir().map(std::path::Path::to_path_buf));
+    scene.set_project_base_dir(
+        fresh
+            .project_base_dir()
+            .map(std::path::Path::to_path_buf)
+            .or(prev_base_dir),
+    );
     // 按文件顺序重建：`from_toml` 已经解好了上一层子关系，这里把结构与变换一起搬过来。
     let mut map: Vec<(crate::engine::scene::EntityId, crate::engine::scene::EntityId)> = Vec::new();
     for (id, local) in fresh.iter_alive() {
@@ -534,6 +594,11 @@ fn replace_scene_from(scene: &mut Scene, fresh: &Scene) -> Result<usize, SaveErr
         scene.set_atlas_cell(new, ac, uvs).ok();
         if let Ok(anim) = fresh.anim_of(old) {
             scene.set_anim(new, anim).ok();
+        }
+        if let Ok(beh) = fresh.behavior_of(old) {
+            let rate = fresh.behavior_rate_of(old).unwrap_or(1.0);
+            scene.set_behavior(new, beh, rate).ok();
+            scene.restore_behavior_time(new, fresh.behavior_time_of(old).unwrap_or(0.0));
         }
     }
     Ok(scene.len())
@@ -949,8 +1014,17 @@ pub fn sha256_hex(data: &[u8]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportedAssetEntry {
     pub rel_path: String,
+    pub kind: String,
+    pub source: String,
     pub bytes: usize,
     pub sha256: String,
+}
+
+/// 工程导出配置（是否一并打入最小游戏运行资产包）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExportOptions {
+    pub with_game: bool,
+    pub active_map: Option<String>,
 }
 
 /// 工程导出报告。
@@ -958,6 +1032,8 @@ pub struct ExportedAssetEntry {
 pub struct ProjectExportReport {
     pub dest_dir: String,
     pub project_sha256: String,
+    pub manifest_sha256: String,
+    pub with_game: bool,
     pub assets: Vec<ExportedAssetEntry>,
     pub total_bytes: usize,
     pub command_count: usize,
@@ -1042,13 +1118,602 @@ fn unique_sibling_path(parent: &std::path::Path, tag: &str) -> std::path::PathBu
     parent.join(format!(".{tag}_{pid}_{nanos}_fallback"))
 }
 
+/// 解析并校验的预制体实体记录（含严格必填与行号错误报告）。
+#[derive(Debug, Clone)]
+pub struct PrefabRec {
+    pub file_id: i64,
+    pub parent: i64,
+    pub t: Transform,
+    pub visible: bool,
+    pub mesh: Option<String>,
+    pub tint: [f32; 3],
+    pub emissive: f32,
+    pub atlas_cell: Option<(u8, u8)>,
+    pub uv_scale: f32,
+    pub anim: Option<crate::engine::scene::AnimState>,
+    pub behavior: Option<String>,
+    pub behavior_rate: f32,
+    pub behavior_time: f32,
+}
+
+/// 校验预制体名：仅允许安全单文件名（字母/数字/`_`/`-`，禁止路径穿越）。
+pub fn validate_prefab_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!("预制体名称非法（仅允许 ASCII 字母/数字/_/-）：{raw}"));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 解析 `<工程目录>/prefabs/<name>.toml`（无 `project_base_dir` 时回退当前工作目录 `.`）。
+pub fn prefab_file_path(scene: &Scene, name: &str) -> Result<std::path::PathBuf, String> {
+    let clean = validate_prefab_name(name)?;
+    let base = scene
+        .project_base_dir()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    Ok(base.join("prefabs").join(format!("{clean}.toml")))
+}
+
+/// 序列化以 `root` 为根的可编辑子树为预制体 TOML 文本，返回 `(文本, 实体数)`。
+pub fn prefab_to_toml(
+    scene: &Scene,
+    root: crate::engine::scene::EntityId,
+) -> Result<(String, usize), String> {
+    if !scene.is_alive(root) {
+        return Err("预制体根实体不存在".to_string());
+    }
+    if scene.is_readonly(root) {
+        return Err("只读镜像实体不能保存为预制体".to_string());
+    }
+    let ids = scene
+        .collect_subtree_preorder(root)
+        .map_err(|e| format!("收集预制体子树失败：{e:?}"))?;
+    let mut id_map: Vec<(crate::engine::scene::EntityId, usize)> = Vec::with_capacity(ids.len());
+    for (idx, &id) in ids.iter().enumerate() {
+        id_map.push((id, idx));
+    }
+    let mut out = format!("version = {PROJECT_VERSION}\n# steel-front prefab\n");
+    for (idx, &id) in ids.iter().enumerate() {
+        let local = scene
+            .local(id)
+            .map_err(|e| format!("读取实体变换失败：{e:?}"))?;
+        let parent_i64: i64 = if idx == 0 {
+            -1
+        } else {
+            let p = scene
+                .parent(id)
+                .ok()
+                .flatten()
+                .ok_or_else(|| "预制体非根节点缺少上层".to_string())?;
+            let mapped = id_map
+                .iter()
+                .find(|(oid, _)| *oid == p)
+                .map(|(_, lidx)| *lidx as i64)
+                .ok_or_else(|| "预制体内部上层句柄缺失".to_string())?;
+            mapped
+        };
+        out.push_str("\n[[entity]]\n");
+        out.push_str(&format!("id = {idx}\n"));
+        out.push_str(&format!("parent = {parent_i64}\n"));
+        out.push_str(&format!(
+            "t = [{}, {}, {}]\n",
+            local.translation.x, local.translation.y, local.translation.z
+        ));
+        out.push_str(&format!(
+            "r = [{}, {}, {}, {}]\n",
+            local.rotation.x, local.rotation.y, local.rotation.z, local.rotation.w
+        ));
+        out.push_str(&format!(
+            "s = [{}, {}, {}]\n",
+            local.scale.x, local.scale.y, local.scale.z
+        ));
+        if !scene.is_visible(id) {
+            out.push_str("visible = false\n");
+        }
+        if let Some(mesh) = scene.mesh_of(id) {
+            out.push_str(&format!("mesh = \"{mesh}\"\n"));
+        }
+        let default_tint = if scene.mesh_of(id).is_some() {
+            crate::engine::scene::DEFAULT_PROP_TINT
+        } else {
+            crate::engine::scene::DEFAULT_TINT
+        };
+        let tint = scene.tint_of(id).unwrap_or(default_tint);
+        if tint != default_tint {
+            out.push_str(&format!("tint = [{}, {}, {}]\n", tint[0], tint[1], tint[2]));
+        }
+        let emissive = scene.emissive_of(id).unwrap_or(0.0);
+        if emissive != 0.0 {
+            out.push_str(&format!("emissive = {emissive}\n"));
+        }
+        let atlas_cell = scene.atlas_cell_of(id).ok().flatten();
+        let uv_scale = scene.uv_scale_of(id).unwrap_or(1.0);
+        if let Some((col, row)) = atlas_cell {
+            out.push_str(&format!("atlas_cell = [{col}, {row}]\n"));
+        }
+        if atlas_cell.is_some() || uv_scale.to_bits() != 1.0f32.to_bits() {
+            out.push_str(&format!("uv_scale = {uv_scale}\n"));
+        }
+        if let Ok(Some(anim)) = scene.anim_of(id) {
+            out.push_str(&format!("anim_clip = \"{}\"\n", anim.clip));
+            out.push_str(&format!("anim_time = {}\n", anim.time));
+            out.push_str(&format!("anim_speed = {}\n", anim.speed));
+        }
+        if let Ok(Some(beh)) = scene.behavior_of(id) {
+            let rate = scene.behavior_rate_of(id).unwrap_or(1.0);
+            let btime = scene.behavior_time_of(id).unwrap_or(0.0);
+            out.push_str(&format!("behavior = \"{beh}\"\n"));
+            out.push_str(&format!("behavior_rate = {rate}\n"));
+            if btime != 0.0 {
+                out.push_str(&format!("behavior_time = {btime}\n"));
+            }
+        }
+    }
+    Ok((out, ids.len()))
+}
+
+/// 严格校验并解析预制体 TOML：坏格式 / 截断 / 缺字段一律 fail-closed 并打印带行号错误日志。
+pub fn parse_prefab_toml(text: &str) -> Result<Vec<PrefabRec>, String> {
+    fn fail(line_no: usize, msg: impl std::fmt::Display) -> String {
+        let out = format!("第 {line_no} 行：{msg}");
+        log::error!("prefab 解析失败：{out}");
+        out
+    }
+    fn parse_f32_arr<const N: usize>(line_no: usize, raw: &str, key: &str) -> Result<[f32; N], String> {
+        let t = raw.trim();
+        let inner = t
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .ok_or_else(|| fail(line_no, format!("{key} 缺少闭合方括号：{raw}")))?;
+        let vals: Vec<f32> = inner
+            .split(',')
+            .map(|x| x.trim().parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| fail(line_no, format!("{key} 含非数值：{raw}")))?;
+        if vals.len() != N || vals.iter().any(|v| !v.is_finite()) {
+            return Err(fail(line_no, format!("{key} 长度或数值非法：{raw}")));
+        }
+        let mut out = [0.0f32; N];
+        out.copy_from_slice(&vals);
+        Ok(out)
+    }
+    fn parse_quoted(line_no: usize, raw: &str, key: &str) -> Result<String, String> {
+        let t = raw.trim();
+        let inner = t
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .ok_or_else(|| fail(line_no, format!("{key} 字符串未闭合：{raw}")))?;
+        Ok(inner.to_string())
+    }
+
+    let mut seen_version = false;
+    let mut blocks: Vec<(usize, Vec<(usize, String, String)>)> = Vec::new();
+    let mut current: Option<(usize, Vec<(usize, String, String)>)> = None;
+    let mut total_lines = 1usize;
+
+    for (idx, raw) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        total_lines = line_no;
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "[[entity]]" {
+            if !seen_version {
+                return Err(fail(line_no, "预制体头缺少 version = 1"));
+            }
+            if let Some(prev) = current.take() {
+                blocks.push(prev);
+            }
+            current = Some((line_no, Vec::new()));
+            continue;
+        }
+        if line.starts_with('[') {
+            return Err(fail(line_no, format!("预制体遇到非法表头：{line}")));
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(fail(line_no, format!("非法行（缺少 '='）：{line}")));
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if val.is_empty() {
+            return Err(fail(line_no, format!("字段 '{key}' 缺少值（可能被截断）")));
+        }
+        if let Some((_, ref mut list)) = current {
+            list.push((line_no, key.to_string(), val.to_string()));
+        } else {
+            match key {
+                "version" => {
+                    let ver: u32 = val
+                        .parse()
+                        .map_err(|_| fail(line_no, format!("version 不是整数：{val}")))?;
+                    if ver != PROJECT_VERSION {
+                        return Err(fail(
+                            line_no,
+                            format!("不支持的预制体版本 v{ver}（期望 v{PROJECT_VERSION}）"),
+                        ));
+                    }
+                    if seen_version {
+                        return Err(fail(line_no, "重复声明 version"));
+                    }
+                    seen_version = true;
+                }
+                _ => return Err(fail(line_no, format!("预制体头出现未知字段 '{key}'"))),
+            }
+        }
+    }
+    if !seen_version {
+        return Err(fail(1, "预制体缺少 version = 1"));
+    }
+    if let Some(last) = current.take() {
+        blocks.push(last);
+    }
+    if blocks.is_empty() {
+        return Err(fail(total_lines, "预制体没有任何 [[entity]]"));
+    }
+
+    let mut recs: Vec<PrefabRec> = Vec::with_capacity(blocks.len());
+    let mut seen_ids = Vec::with_capacity(blocks.len());
+    for (start_line, fields) in blocks {
+        let mut id: Option<(usize, i64)> = None;
+        let mut parent: Option<(usize, i64)> = None;
+        let mut trans: Option<Vec3> = None;
+        let mut rot: Option<Quat> = None;
+        let mut scale: Option<Vec3> = None;
+        let mut visible = true;
+        let mut mesh: Option<String> = None;
+        let mut tint_explicit: Option<[f32; 3]> = None;
+        let mut emissive = 0.0f32;
+        let mut atlas_cell: Option<(u8, u8)> = None;
+        let mut uv_scale = 1.0f32;
+        let mut anim_clip: Option<String> = None;
+        let mut anim_time: Option<(usize, f32)> = None;
+        let mut anim_speed: Option<(usize, f32)> = None;
+        let mut behavior: Option<String> = None;
+        let mut behavior_rate: Option<(usize, f32)> = None;
+        let mut behavior_time: Option<(usize, f32)> = None;
+        let last_line = fields.last().map(|(ln, _, _)| *ln).unwrap_or(start_line);
+
+        for (ln, key, val) in fields {
+            match key.as_str() {
+                "id" => {
+                    let parsed: i64 = val
+                        .parse()
+                        .map_err(|_| fail(ln, format!("id 不是整数：{val}")))?;
+                    if parsed < 0 {
+                        return Err(fail(ln, format!("id 不能为负：{val}")));
+                    }
+                    id = Some((ln, parsed));
+                }
+                "parent" => {
+                    let parsed: i64 = val
+                        .parse()
+                        .map_err(|_| fail(ln, format!("parent 不是整数：{val}")))?;
+                    parent = Some((ln, parsed));
+                }
+                "t" => trans = Some(Vec3::from_array(parse_f32_arr::<3>(ln, &val, "t")?)),
+                "r" => {
+                    let a = parse_f32_arr::<4>(ln, &val, "r")?;
+                    let q = Quat::from_xyzw(a[0], a[1], a[2], a[3]);
+                    if q.length_squared() < 1e-12 {
+                        return Err(fail(ln, format!("旋转四元数为零：{val}")));
+                    }
+                    rot = Some(if (q.length_squared() - 1.0).abs() <= 1e-5 {
+                        q
+                    } else {
+                        q.normalize()
+                    });
+                }
+                "s" => scale = Some(Vec3::from_array(parse_f32_arr::<3>(ln, &val, "s")?)),
+                "visible" => {
+                    visible = match val.as_str() {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(fail(ln, format!("visible 非布尔值：{val}"))),
+                    };
+                }
+                "mesh" => mesh = Some(parse_quoted(ln, &val, "mesh")?),
+                "tint" => {
+                    let a = parse_f32_arr::<3>(ln, &val, "tint")?;
+                    if a.iter().any(|c| *c < 0.0 || *c > 1.0) {
+                        return Err(fail(ln, format!("tint 超出 [0,1]：{val}")));
+                    }
+                    tint_explicit = Some(a);
+                }
+                "emissive" => {
+                    let v: f32 = val
+                        .parse()
+                        .map_err(|_| fail(ln, format!("emissive 非法：{val}")))?;
+                    if !v.is_finite() || v < 0.0 {
+                        return Err(fail(ln, format!("emissive 必须非负有限：{val}")));
+                    }
+                    emissive = v;
+                }
+                "atlas_cell" => {
+                    let inner = val
+                        .trim()
+                        .strip_prefix('[')
+                        .and_then(|s| s.strip_suffix(']'))
+                        .ok_or_else(|| fail(ln, format!("atlas_cell 缺少闭合方括号：{val}")))?;
+                    let parts: Vec<u8> = inner
+                        .split(',')
+                        .map(|x| x.trim().parse::<u8>())
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| fail(ln, format!("atlas_cell 含非整数：{val}")))?;
+                    if parts.len() != 2 || parts[0] >= 4 || parts[1] >= 4 {
+                        return Err(fail(ln, format!("atlas_cell 越界：{val}")));
+                    }
+                    atlas_cell = Some((parts[0], parts[1]));
+                }
+                "uv_scale" => {
+                    let v: f32 = val
+                        .parse()
+                        .map_err(|_| fail(ln, format!("uv_scale 非法：{val}")))?;
+                    if !v.is_finite() || v <= 0.0 {
+                        return Err(fail(ln, format!("uv_scale 必须正有限：{val}")));
+                    }
+                    uv_scale = v;
+                }
+                "anim_clip" => anim_clip = Some(parse_quoted(ln, &val, "anim_clip")?),
+                "anim_time" => {
+                    let v: f32 = val
+                        .parse()
+                        .map_err(|_| fail(ln, format!("anim_time 非法：{val}")))?;
+                    if !v.is_finite() {
+                        return Err(fail(ln, format!("anim_time 必须有限：{val}")));
+                    }
+                    anim_time = Some((ln, v));
+                }
+                "anim_speed" => {
+                    let v: f32 = val
+                        .parse()
+                        .map_err(|_| fail(ln, format!("anim_speed 非法：{val}")))?;
+                    if !v.is_finite() {
+                        return Err(fail(ln, format!("anim_speed 必须有限：{val}")));
+                    }
+                    anim_speed = Some((ln, v));
+                }
+                "behavior" => {
+                    let name = parse_quoted(ln, &val, "behavior")?;
+                    if !crate::engine::scene::is_valid_behavior(&name) {
+                        return Err(fail(ln, format!("未知 behavior：{name}")));
+                    }
+                    behavior = Some(name);
+                }
+                "behavior_rate" => {
+                    let v: f32 = val
+                        .parse()
+                        .map_err(|_| fail(ln, format!("behavior_rate 非法：{val}")))?;
+                    if !v.is_finite() || v <= 0.0 {
+                        return Err(fail(ln, format!("behavior_rate 必须正有限：{val}")));
+                    }
+                    behavior_rate = Some((ln, v));
+                }
+                "behavior_time" => {
+                    let v: f32 = val
+                        .parse()
+                        .map_err(|_| fail(ln, format!("behavior_time 非法：{val}")))?;
+                    if !v.is_finite() || v < 0.0 {
+                        return Err(fail(ln, format!("behavior_time 非法：{val}")));
+                    }
+                    behavior_time = Some((ln, v));
+                }
+                other => return Err(fail(ln, format!("实体出现未知字段 '{other}'"))),
+            }
+        }
+
+        let (id_ln, file_id) = id.ok_or_else(|| fail(last_line, "实体缺少必填字段 id"))?;
+        let (_, parent_id) = parent.ok_or_else(|| fail(last_line, "实体缺少必填字段 parent"))?;
+        let translation = trans.ok_or_else(|| fail(last_line, "实体缺少必填字段 t"))?;
+        let rotation = rot.ok_or_else(|| fail(last_line, "实体缺少必填字段 r"))?;
+        let scale_v = scale.ok_or_else(|| fail(last_line, "实体缺少必填字段 s"))?;
+        if seen_ids.contains(&file_id) {
+            return Err(fail(id_ln, format!("重复实体 id={file_id}")));
+        }
+        seen_ids.push(file_id);
+        let anim = match anim_clip {
+            Some(clip) => Some(crate::engine::scene::AnimState {
+                clip,
+                time: anim_time.map(|(_, v)| v).unwrap_or(0.0),
+                speed: anim_speed.map(|(_, v)| v).unwrap_or(1.0),
+            }),
+            None => {
+                if let Some((ln, _)) = anim_time.or(anim_speed) {
+                    return Err(fail(ln, "存在 anim_time/anim_speed 但缺少 anim_clip"));
+                }
+                None
+            }
+        };
+        if behavior.is_none() {
+            if let Some((ln, _)) = behavior_rate.or(behavior_time) {
+                return Err(fail(ln, "存在 behavior_rate/behavior_time 但缺少 behavior"));
+            }
+        }
+        let tint = tint_explicit.unwrap_or_else(|| {
+            if mesh.is_some() {
+                crate::engine::scene::DEFAULT_PROP_TINT
+            } else {
+                crate::engine::scene::DEFAULT_TINT
+            }
+        });
+        recs.push(PrefabRec {
+            file_id,
+            parent: parent_id,
+            t: Transform {
+                translation,
+                rotation,
+                scale: scale_v,
+            },
+            visible,
+            mesh,
+            tint,
+            emissive,
+            atlas_cell,
+            uv_scale,
+            anim,
+            behavior,
+            behavior_rate: behavior_rate.map(|(_, v)| v).unwrap_or(1.0),
+            behavior_time: behavior_time.map(|(_, v)| v).unwrap_or(0.0),
+        });
+    }
+
+    // 检查所有非根 parent 引用必须真实存在于同一预制体内部，且不得成环
+    for r in &recs {
+        if r.parent >= 0 && !seen_ids.contains(&r.parent) {
+            return Err(fail(
+                total_lines,
+                format!("实体 id={} 引用了不存在的 parent={}", r.file_id, r.parent),
+            ));
+        }
+    }
+    Ok(recs)
+}
+
+/// 将以 `root` 为根的可编辑子树原子写入 `<工程目录>/prefabs/<name>.toml`。
+pub fn save_prefab_file(
+    scene: &Scene,
+    name: &str,
+    root: crate::engine::scene::EntityId,
+) -> Result<(std::path::PathBuf, usize), String> {
+    let dest = prefab_file_path(scene, name)?;
+    let (toml, count) = prefab_to_toml(scene, root)?;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| "预制体目标目录无效".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("创建 prefabs 目录失败 '{}'：{e}", parent.display()))?;
+    let tmp = unique_sibling_path(parent, "prefab_tmp");
+    std::fs::write(&tmp, toml.as_bytes())
+        .map_err(|e| format!("写入预制体临时文件失败：{e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("提交预制体文件失败 '{}'：{e}", dest.display()));
+    }
+    Ok((dest, count))
+}
+
+/// 从 `<工程目录>/prefabs/<name>.toml` 读取、严格校验并整体实例化到场景（含偏移 `offset`）。
+/// 解析或连线失败时 fail-closed，不留下半成品实体。
+pub fn instantiate_prefab_file(
+    scene: &mut Scene,
+    name: &str,
+    offset: Vec3,
+) -> Result<(crate::engine::scene::EntityId, Vec<crate::engine::scene::EntityId>), String> {
+    if !offset.is_finite() {
+        return Err("预制体偏移坐标必须为有限数".to_string());
+    }
+    let path = prefab_file_path(scene, name)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        let msg = format!("读取预制体失败 '{}'：{e}", path.display());
+        log::error!("{msg}");
+        msg
+    })?;
+    let recs = parse_prefab_toml(&text)?;
+
+    let mut id_map: Vec<(i64, crate::engine::scene::EntityId)> = Vec::with_capacity(recs.len());
+    let mut created: Vec<crate::engine::scene::EntityId> = Vec::with_capacity(recs.len());
+    for rec in &recs {
+        let mut local = rec.t;
+        if rec.parent < 0 {
+            local.translation += offset;
+        }
+        let nid = scene.spawn(None, local);
+        let _ = scene.set_visible(nid, rec.visible);
+        if let Some(ref m) = rec.mesh {
+            let _ = scene.set_mesh(nid, Some(m.clone()));
+        }
+        let _ = scene.set_tint(nid, rec.tint);
+        let _ = scene.set_emissive(nid, rec.emissive);
+        let _ = scene.set_atlas_cell(nid, rec.atlas_cell, rec.uv_scale);
+        let _ = scene.set_anim(nid, rec.anim.clone());
+        let _ = scene.set_behavior(nid, rec.behavior.clone(), rec.behavior_rate);
+        scene.restore_behavior_time(nid, rec.behavior_time);
+        id_map.push((rec.file_id, nid));
+        created.push(nid);
+    }
+
+    let mut root_id = None;
+    for (rec, &(_, nid)) in recs.iter().zip(id_map.iter()) {
+        if rec.parent < 0 {
+            if root_id.is_none() {
+                root_id = Some(nid);
+            }
+            continue;
+        }
+        let mapped_parent = id_map
+            .iter()
+            .find(|(fid, _)| *fid == rec.parent)
+            .map(|(_, h)| *h);
+        if let Some(np) = mapped_parent.filter(|_| true) { // prefab_parent_remap
+            if let Err(e) = scene.set_parent(nid, Some(np)) {
+                for &cid in &created {
+                    let _ = scene.despawn(cid);
+                }
+                return Err(format!("预制体建立层级失败：{e:?}"));
+            }
+        }
+    }
+    let root = root_id.unwrap_or(created[0]);
+    Ok((root, created))
+}
+
+/// 解析 `--with-game` 需要随包附带的单张关卡地图相对路径（默认 `assets/maps/street_fight.toml`）。
+pub fn resolve_game_map_asset_path(raw: Option<&str>) -> Result<String, String> {
+    let trimmed = raw.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        return Ok("assets/maps/street_fight.toml".to_string());
+    }
+    let norm = trimmed.replace('\\', "/");
+    if norm.contains("..") {
+        return Err(format!("地图路径不能包含 '..'：{trimmed}"));
+    }
+    let rel = if norm.starts_with("assets/maps/") {
+        if !norm.ends_with(".toml") {
+            return Err(format!("关卡地图必须是 .toml：{trimmed}"));
+        }
+        norm
+    } else if !norm.contains('/') {
+        let stem = norm.strip_suffix(".toml").unwrap_or(&norm);
+        if stem.is_empty() {
+            return Err(format!("地图名不能为空：{trimmed}"));
+        }
+        format!("assets/maps/{stem}.toml")
+    } else {
+        return Err(format!("地图路径必须位于 assets/maps/：{trimmed}"));
+    };
+    Ok(rel)
+}
+
 /// 导出自包含工程目录：`project.toml` + 去重后的被引用 GLB + `manifest.toml`（含 SHA-256 校验值）。
 /// 目标目录非空且未指定 `--force` 时拒绝覆盖并保持原目录不动；全程先写入同级暂存目录再原子切换。
+#[cfg(test)]
 pub fn export_project(
     scene: &Scene,
     dest_dir: &str,
     force: bool,
     command_count: usize,
+) -> Result<ProjectExportReport, String> {
+    export_project_with_options(
+        scene,
+        dest_dir,
+        force,
+        command_count,
+        &ExportOptions::default(),
+    )
+}
+
+/// 带可选参数的工程导出（支持 `--with-game` 打入运行期最小游戏资产集与启动说明脚本）。
+pub fn export_project_with_options(
+    scene: &Scene,
+    dest_dir: &str,
+    force: bool,
+    command_count: usize,
+    options: &ExportOptions,
 ) -> Result<ProjectExportReport, String> {
     let trimmed = dest_dir.trim();
     if trimmed.is_empty() {
@@ -1084,9 +1749,46 @@ pub fn export_project(
     let proj_sha256 = sha256_hex(proj_toml.as_bytes());
     let assets = collect_exported_asset_paths(scene)?;
 
-    let mut entries = Vec::with_capacity(assets.len());
+    let mut prefab_files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut prefab_meshes: Vec<String> = Vec::new();
+    if let Some(base) = scene.project_base_dir() {
+        let pdir = base.join("prefabs");
+        if pdir.is_dir() {
+            let mut names: Vec<String> = std::fs::read_dir(&pdir)
+                .map_err(|e| format!("读取 prefabs 目录失败 '{}'：{e}", pdir.display()))?
+                .flatten()
+                .filter_map(|ent| {
+                    let p = ent.path();
+                    if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("toml") {
+                        p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            names.sort();
+            for fname in names {
+                let fpath = pdir.join(&fname);
+                let text = std::fs::read_to_string(&fpath)
+                    .map_err(|e| format!("读取预制体失败 '{}'：{e}", fpath.display()))?;
+                let precs = parse_prefab_toml(&text)?;
+                for pr in &precs {
+                    if let Some(ref raw_mesh) = pr.mesh {
+                        let rel = normalize_repo_asset_path_with_root(raw_mesh, base)
+                            .or_else(|_| normalize_repo_asset_path(raw_mesh))?;
+                        if !assets.contains(&rel) && !prefab_meshes.contains(&rel) {
+                            prefab_meshes.push(rel);
+                        }
+                    }
+                }
+                prefab_files.push((format!("prefabs/{fname}"), text.into_bytes()));
+            }
+        }
+    }
+
+    let mut entries = Vec::with_capacity(assets.len() + prefab_meshes.len() + prefab_files.len());
     let mut total_bytes = proj_toml.len();
-    for raw_rel in &assets {
+    for raw_rel in assets.iter().chain(prefab_meshes.iter()) {
         let (rel_path, bytes) = resolve_project_asset_bytes(scene.project_base_dir(), raw_rel)?;
         validate_and_inspect_glb_bytes(rel_path.clone(), &bytes)?;
         let out_file = stage_dir.join(&rel_path);
@@ -1099,10 +1801,109 @@ pub fn export_project(
         let sha256 = sha256_hex(&bytes);
         total_bytes += bytes.len();
         entries.push(ExportedAssetEntry {
+            kind: "project".to_string(),
+            source: rel_path.clone(),
             rel_path,
             bytes: bytes.len(),
             sha256,
         });
+    }
+    for (rel_path, pbytes) in prefab_files {
+        let out_file = stage_dir.join(&rel_path);
+        if let Some(p) = out_file.parent() {
+            std::fs::create_dir_all(p)
+                .map_err(|e| format!("创建 prefabs 导出目录失败 '{}'：{e}", p.display()))?;
+        }
+        std::fs::write(&out_file, &pbytes)
+            .map_err(|e| format!("写入导出预制体失败 '{}'：{e}", out_file.display()))?;
+        let sha256 = sha256_hex(&pbytes);
+        total_bytes += pbytes.len();
+        entries.push(ExportedAssetEntry {
+            kind: "prefab".to_string(),
+            source: rel_path.clone(),
+            rel_path,
+            bytes: pbytes.len(),
+            sha256,
+        });
+    }
+
+    if options.with_game {
+        let env_map = crate::syscfg::cfg("RV3D_MAP");
+        let active_map = options
+            .active_map
+            .as_deref()
+            .or(env_map.as_deref());
+        let map_rel = resolve_game_map_asset_path(active_map)?;
+        let mut game_specs: Vec<(&'static str, String)> = vec![
+            ("game_map", map_rel),
+            ("game_gun", "assets/guns/ak12.glb".to_string()),
+            ("game_soldier", "assets/soldier/soldier.glb".to_string()),
+        ];
+        if true { // export_with_game_atlas
+            game_specs.push(("game_atlas", "assets/textures/prop_atlas.png".to_string()));
+        }
+        for (kind, raw_rel) in game_specs {
+            let (rel_path, bytes) = resolve_project_asset_bytes(scene.project_base_dir(), &raw_rel)?;
+            if bytes.is_empty() {
+                return Err(format!("最小游戏资产为空：{rel_path}"));
+            }
+            match kind {
+                "game_map" => {
+                    let s = std::str::from_utf8(&bytes)
+                        .map_err(|_| format!("地图文件不是 UTF-8：{rel_path}"))?;
+                    if !s.contains("[map]") {
+                        return Err(format!("地图文件缺少 [map] 段：{rel_path}"));
+                    }
+                }
+                "game_gun" | "game_soldier" => {
+                    crate::engine::assets::parse_glb(&bytes)
+                        .map_err(|e| format!("游戏 GLB 资产损坏 '{rel_path}'：{e}"))?;
+                }
+                "game_atlas" => {
+                    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                        return Err(format!("图集资产不是有效 PNG：{rel_path}"));
+                    }
+                }
+                _ => {}
+            }
+            if entries.iter().any(|e| e.rel_path == rel_path) {
+                continue;
+            }
+            let out_file = stage_dir.join(&rel_path);
+            if let Some(p) = out_file.parent() {
+                std::fs::create_dir_all(p)
+                    .map_err(|e| format!("创建游戏资产目录失败 '{}'：{e}", p.display()))?;
+            }
+            std::fs::write(&out_file, &bytes)
+                .map_err(|e| format!("写入游戏资产失败 '{}'：{e}", out_file.display()))?;
+            let sha256 = sha256_hex(&bytes);
+            total_bytes += bytes.len();
+            entries.push(ExportedAssetEntry {
+                kind: kind.to_string(),
+                source: raw_rel,
+                rel_path,
+                bytes: bytes.len(),
+                sha256,
+            });
+        }
+        let run_sh = "#!/usr/bin/env sh\n# 将本机的 target/release/steel-front 拷贝到此目录（或加入 PATH）后执行：\ncd \"$(dirname \"$0\")\" || exit 1\nRV3D_PROJECT=project.toml ./steel-front \"$@\"\n";
+        let run_bat = "@echo off\r\nREM Copy target\\release\\steel-front.exe next to this script, then run:\r\ncd /d \"%~dp0\"\r\nset RV3D_PROJECT=project.toml\r\nsteel-front.exe %*\r\n";
+        let run_sh_path = stage_dir.join("run.sh");
+        let run_bat_path = stage_dir.join("run.bat");
+        std::fs::write(&run_sh_path, run_sh.as_bytes())
+            .map_err(|e| format!("写入 run.sh 失败：{e}"))?;
+        std::fs::write(&run_bat_path, run_bat.as_bytes())
+            .map_err(|e| format!("写入 run.bat 失败：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perm = std::fs::metadata(&run_sh_path)
+                .map_err(|e| format!("读取 run.sh 权限失败：{e}"))?
+                .permissions();
+            perm.set_mode(0o755);
+            let _ = std::fs::set_permissions(&run_sh_path, perm);
+        }
+        total_bytes += run_sh.len() + run_bat.len();
     }
 
     std::fs::write(stage_dir.join("project.toml"), proj_toml.as_bytes())
@@ -1113,16 +1914,21 @@ pub fn export_project(
     let _ = writeln!(manifest, "engine_version = \"{}\"", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(manifest, "project_version = {PROJECT_VERSION}");
     let _ = writeln!(manifest, "command_count = {command_count}");
+    let _ = writeln!(manifest, "with_game = {}", options.with_game);
     let _ = writeln!(manifest, "asset_count = {}", entries.len());
     let _ = writeln!(manifest, "project_sha256 = \"{proj_sha256}\"");
     for entry in &entries {
         let escaped = entry.rel_path.replace('\\', "\\\\").replace('"', "\\\"");
+        let esc_src = entry.source.replace('\\', "\\\\").replace('"', "\\\"");
         let _ = writeln!(manifest, "\n[[asset]]");
         let _ = writeln!(manifest, "path = \"{escaped}\"");
+        let _ = writeln!(manifest, "kind = \"{}\"", entry.kind);
+        let _ = writeln!(manifest, "source = \"{esc_src}\"");
         let _ = writeln!(manifest, "bytes = {}", entry.bytes);
         let _ = writeln!(manifest, "sha256 = \"{}\"", entry.sha256);
     }
     total_bytes += manifest.len();
+    let manifest_sha256 = sha256_hex(manifest.as_bytes());
     std::fs::write(stage_dir.join("manifest.toml"), manifest.as_bytes())
         .map_err(|e| format!("写入 manifest.toml 失败：{e}"))?;
 
@@ -1155,6 +1961,8 @@ pub fn export_project(
     Ok(ProjectExportReport {
         dest_dir: trimmed.to_string(),
         project_sha256: proj_sha256,
+        manifest_sha256,
+        with_game: options.with_game,
         assets: entries,
         total_bytes,
         command_count,
@@ -1204,8 +2012,15 @@ fn format_dump_line(
         Ok(Some(a)) => format!(" anim={}@{}x{}", a.clip, a.time, a.speed),
         _ => String::new(),
     };
+    let beh_suffix = match scene.behavior_of(id) {
+        Ok(Some(b)) => {
+            let rate = scene.behavior_rate_of(id).unwrap_or(1.0);
+            format!(" beh={b}@{rate}")
+        }
+        _ => String::new(),
+    };
     format!(
-        "#{} p={parent} t={:.6},{:.6},{:.6} r={:.6},{:.6},{:.6},{:.6} s={:.6},{:.6},{:.6} v={} ro={} m={} tint={},{},{} em={} w={:.6},{:.6},{:.6}{atlas_suffix}{anim_suffix}",
+        "#{} p={parent} t={:.6},{:.6},{:.6} r={:.6},{:.6},{:.6},{:.6} s={:.6},{:.6},{:.6} v={} ro={} m={} tint={},{},{} em={} w={:.6},{:.6},{:.6}{atlas_suffix}{anim_suffix}{beh_suffix}",
         scene.index_of(id),
         t.x,
         t.y,
@@ -1291,6 +2106,8 @@ pub fn paste_dump_lines(
         atlas_cell: Option<(u8, u8)>,
         uv_scale: f32,
         anim: Option<crate::engine::scene::AnimState>,
+        behavior: Option<String>,
+        behavior_rate: f32,
     }
     fn parse_f32_list<const N: usize>(raw: &str, name: &str) -> Result<[f32; N], String> {
         let parts: Vec<f32> = raw
@@ -1332,6 +2149,8 @@ pub fn paste_dump_lines(
         let mut atlas_cell: Option<(u8, u8)> = None;
         let mut uv_scale = 1.0f32;
         let mut anim: Option<crate::engine::scene::AnimState> = None;
+        let mut behavior: Option<String> = None;
+        let mut behavior_rate = 1.0f32;
 
         for tok in tokens {
             let Some((k, v)) = tok.split_once('=') else {
@@ -1407,6 +2226,22 @@ pub fn paste_dump_lines(
                         speed,
                     });
                 }
+                "beh" => {
+                    let (bname, brate) = v
+                        .split_once('@')
+                        .ok_or_else(|| format!("剪贴板 beh= 缺少 @：{v}"))?;
+                    if !crate::engine::scene::is_valid_behavior(bname) {
+                        return Err(format!("剪贴板 beh= 未知行为：{bname}"));
+                    }
+                    let rate: f32 = brate
+                        .parse()
+                        .map_err(|_| format!("剪贴板 beh= rate 非法：{v}"))?;
+                    if !rate.is_finite() || rate <= 0.0 {
+                        return Err(format!("剪贴板 beh= rate 越界：{v}"));
+                    }
+                    behavior = Some(bname.to_string());
+                    behavior_rate = rate;
+                }
                 _ => {}
             }
         }
@@ -1425,6 +2260,8 @@ pub fn paste_dump_lines(
             atlas_cell,
             uv_scale,
             anim,
+            behavior,
+            behavior_rate,
         });
     }
     if recs.is_empty() {
@@ -1442,6 +2279,7 @@ pub fn paste_dump_lines(
         let _ = scene.set_emissive(nid, rec.emissive);
         let _ = scene.set_atlas_cell(nid, rec.atlas_cell, rec.uv_scale);
         let _ = scene.set_anim(nid, rec.anim.clone());
+        let _ = scene.set_behavior(nid, rec.behavior.clone(), rec.behavior_rate);
         id_map.push((rec.orig_idx, nid));
         created.push(nid);
     }

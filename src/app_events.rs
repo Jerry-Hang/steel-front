@@ -27,6 +27,7 @@ impl GameApp {
         // `&mut self.game.scene` 撞车（它借 `&self`）。
         let dt = self.game.last_dt.max(1e-4);
         let time = self.game.time;
+        let active_map = self.game.map_path().map(str::to_string);
         let view = self.view_info();
         let selection = self.selection;
         let selections = self.selections.clone();
@@ -45,6 +46,7 @@ impl GameApp {
         ctx.clipboard = Some(&mut self.editor_clipboard);
         ctx.edit_mode = self.mode.is_edit();
         ctx.sim = self.sim;
+        ctx.active_map = active_map;
         match self.plugins.run_command(name, args, &mut ctx) {
             Ok(msg) => log::info!("key→{name}: {msg}"),
             Err(e) => log::warn!("key→{name} 失败：{e}"),

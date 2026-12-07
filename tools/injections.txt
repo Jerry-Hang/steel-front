@@ -220,3 +220,9 @@ snap_nudge_and_drag_align_translation_and_rotation_and_dump_state | src/engine/p
 sim_pause_step_and_time_scale_control_animation_playback | src/engine/mode.rs |         if self.paused { // sim_pause_gate |         if false {
 # sim.step 多推 1 帧注入（别名 _dt 让判据明确变红）
 sim_step_multiple_dt_guard | src/engine/mode.rs |                 return (true, FIXED_STEP_DT); // sim_step_dt |                 return (true, FIXED_STEP_DT * 2.0);
+
+# ── 2026-12-07 第 12 批（实体行为 / 预制体 / 一体化导出包）──
+scene_behavior_roundtrips_undoes_and_steps_play_vs_edit | src/engine/scene.rs |             match beh { // behavior_step_body |             match "_" {
+scene_behavior_edit_mode_gate_guard | src/engine/scene.rs |         if !play { // behavior_edit_gate |         if false {
+prefab_save_instantiate_roundtrips_remaps_parent_translates_fails_closed_and_exports | src/engine/scene_io.rs |         if let Some(np) = mapped_parent.filter(|_| true) { // prefab_parent_remap |         if let Some(np) = mapped_parent.filter(|_| false) {
+project_export_with_game_bundles_four_game_categories_runner_and_checksums | src/engine/scene_io.rs |         if true { // export_with_game_atlas |         if false {
