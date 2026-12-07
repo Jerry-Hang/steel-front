@@ -52,6 +52,71 @@ impl GameApp {
         }
     }
 
+    /// 处理热重载请求：先校验解析磁盘 GLB 再替换，失败继续保留旧网格。
+    pub(crate) fn apply_reload_requests(&mut self, requests: Vec<String>) {
+        for r in requests {
+            if !self.reload_queue.contains(&r) {
+                self.reload_queue.push(r);
+            }
+        }
+        if self.reload_queue.is_empty() {
+            return;
+        }
+        let Some(set) = self.prop_set.as_mut() else {
+            return;
+        };
+        let base_dir = self
+            .game
+            .scene
+            .project_base_dir()
+            .map(std::path::Path::to_path_buf);
+        let queue = std::mem::take(&mut self.reload_queue);
+        for path in queue {
+            let is_skinned = self.skinned_assets.contains_key(&path)
+                || self.soldier_mesh_uploaded.as_deref() == Some(path.as_str());
+            if is_skinned {
+                if let Some(new_asset) = Self::load_soldier_asset_from_path_with_base(
+                    &path,
+                    base_dir.as_deref(),
+                ) {
+                    if let Err(reason) = crate::engine::scene_io::validate_imported_mesh(
+                        &path,
+                        &crate::engine::assets::ImportedMesh {
+                            verts: new_asset.verts.clone(),
+                            indices: new_asset.indices.clone(),
+                            base_color: [1.0, 1.0, 1.0],
+                        },
+                    ) {
+                        log::error!("asset.reload 骨骼资产失败（保留旧网格）：{reason}");
+                        continue;
+                    }
+                    let has_skin = new_asset.skin_data.is_some();
+                    if has_skin {
+                        self.skinned_assets.insert(path.clone(), Some(new_asset));
+                        self.soldier_mesh_uploaded = None;
+                        log::info!("asset.reload: 已重载骨骼资产 {path}");
+                        continue;
+                    }
+                } else {
+                    log::error!("asset.reload 读取骨骼资产失败（保留旧网格）：{path}");
+                    continue;
+                }
+            }
+            match set.reload_mesh_with_base(&path, base_dir.as_deref()) {
+                Ok((verts, indices)) => {
+                    self.skinned_assets.remove(&path);
+                    self.prop_force_rebuild = true;
+                    log::info!(
+                        "asset.reload: {path} 重载成功（顶点数={verts} / 索引数={indices}）"
+                    );
+                }
+                Err(e) => {
+                    log::error!("asset.reload 失败（继续用旧网格）：{path} ({e})");
+                }
+            }
+        }
+    }
+
     /// 把一条烘焙请求变成一个**可实例化的网格名**（塞进道具套件）。
     ///
     /// 返回新网格名。失败时说明原因（**不静默**：姿势烘焙失败与"资产没有骨骼"
@@ -195,9 +260,8 @@ impl GameApp {
                         uniform.max(0.01),
                         false,
                     );
-                    // 道具摆放的 y 是"相对地面的抬升量"，场景实体的 y 是世界高度；
-                    // 编辑器里把 0 当基准面，所以直接取 max(0)。
-                    p.y = world.translation.y.max(0.0);
+                    // 允许负 y：AABB 底面在本地原点的上方（如 min_y > 0）时需要向下偏移，不截断负高度。
+                    p.y = world.translation.y;
                     let tint = scene
                         .tint_of(id)
                         .unwrap_or(crate::engine::scene::DEFAULT_PROP_TINT);
@@ -891,8 +955,9 @@ crate::engine::ray_tracer::PtParams {
             else if show_gun { self.fp_gun_matrix() } else { glam::Mat4::IDENTITY }
         };
 
-        // 套件就绪之后，把排队中的烘焙请求处理掉（放在借用 renderer 之前：要 &mut self）
+        // 套件就绪之后，把排队中的烘焙与热重载请求处理掉（放在借用 renderer 之前：要 &mut self）
         self.apply_bake_requests(Vec::new());
+        self.apply_reload_requests(Vec::new());
         // 自定义工程/编辑器中的骨骼动画实体采集（在借用 renderer 前解析并算好骨骼姿势矩阵）
         let scene_skinned_batch: Option<(
             String,
@@ -1253,6 +1318,7 @@ crate::engine::ray_tracer::PtParams {
             if map_gen != self.prop_map_gen
                 || custom_project != self.prop_custom_project
                 || (editor_changed && throttle_ok)
+                || std::mem::take(&mut self.prop_force_rebuild)
             {
                 self.prop_map_gen = map_gen;
                 self.prop_custom_project = custom_project;
@@ -1619,7 +1685,7 @@ mod editor_prop_tests {
 
     /// 🔴 场景实体 → `PropPlacement`：**数值必须逐一搬到摆放上**（位置/高度/yaw）。
     ///
-    /// 反向验证：把 `p.y = local.translation.y.max(0.0)` 删掉 ⇒ 高度恒 0，第二条断言红。
+    /// 反向验证：把 `p.y = world.translation.y;` 改成 `p.y = 0.0;` ⇒ 高度恒 0，第二条断言红。
     #[test]
     fn editor_placements_carry_position_and_height() {
         let set = fake_set();
@@ -1643,6 +1709,14 @@ mod editor_prop_tests {
         assert!((p.y - 1.5).abs() < 1e-6, "高度要搬过去：{}", p.y);
         assert!((p.yaw - 0.5).abs() < 1e-6, "yaw 要搬过去：{}", p.yaw);
         assert!(!p.solid, "编辑器实例不进刚体表");
+
+        sc.set_local(
+            id,
+            Transform::from_translation(Vec3::new(0.0, -5.0, 0.0)),
+        )
+        .unwrap();
+        let neg = GameApp::editor_prop_placements(&set, &sc);
+        assert!((neg[0].y + 5.0).abs() < 1e-6, "负 y 偏移不能被夹回 0：{}", neg[0].y);
     }
 
 

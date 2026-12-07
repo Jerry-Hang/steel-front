@@ -308,6 +308,54 @@ impl PropSet {
         self.meshes.is_empty()
     }
 
+    /// 解析并校验热重载用 GLB 字节流（失败不触碰现有套件）。
+    fn parse_and_validate_reload_mesh(
+        key_or_path: &str,
+        bytes: &[u8],
+    ) -> Result<ImportedMesh, String> {
+        let mut m = crate::engine::assets::parse_glb(bytes)?;
+        crate::engine::scene_io::validate_imported_mesh(key_or_path, &m)?;
+        ensure_smooth_normals(&mut m.verts, &m.indices);
+        Self::sanitize_mesh_degenerate_uv(&mut m.verts);
+        Ok(m)
+    }
+
+    /// 热重载单个网格的 GLB 字节流；校验成功才原位替换并保留原下标，失败保持旧网格完整不变。
+    pub fn reload_mesh_from_bytes(
+        &mut self,
+        key_or_path: &str,
+        bytes: &[u8],
+    ) -> Result<(usize, usize), String> {
+        let m = match Self::parse_and_validate_reload_mesh(key_or_path, bytes) {
+            Ok(m) => m,
+            Err(e) => return Err(format!("热重载校验失败：{e}")),
+        };
+        let mut new_mesh = PropMesh::from_imported(key_or_path, &m);
+        let verts_len = new_mesh.verts.len();
+        let indices_len = new_mesh.indices.len();
+        let stem = Self::asset_stem(key_or_path);
+        if let Some(idx) = self.index_of(key_or_path).or_else(|| self.index_of(stem)) {
+            new_mesh.name = self.meshes[idx].name.clone();
+            self.meshes[idx] = new_mesh;
+        } else {
+            self.meshes.push(new_mesh);
+        }
+        // 热重载生效后清掉同 stem 旧版低模缓存，确保远近距离统一显示新版几何
+        self.lod1.retain(|lm| lm.name != stem);
+        self.lod2.retain(|lm| lm.name != stem);
+        Ok((verts_len, indices_len))
+    }
+
+    /// 按路径与工程基准目录读取磁盘 GLB 并安全热重载，失败保持旧网格不变。
+    pub fn reload_mesh_with_base(
+        &mut self,
+        path: &str,
+        base_dir: Option<&std::path::Path>,
+    ) -> Result<(usize, usize), String> {
+        let bytes = crate::engine::asset_source::read_with_project_base(base_dir, path)?;
+        self.reload_mesh_from_bytes(path, &bytes)
+    }
+
     /// 按路径或基准目录补充导入非骨骼 GLB（仅按精确路径名注册一次）。
     pub(crate) fn ensure_imported_mesh_with_base(
         &mut self,

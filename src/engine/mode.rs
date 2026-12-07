@@ -25,6 +25,10 @@ impl Mode {
         matches!(self, Mode::Play)
     }
 
+    pub fn is_edit(self) -> bool {
+        matches!(self, Mode::Edit)
+    }
+
     /// 给上报/编辑器状态栏用的名字（机读）。
     pub fn name(self) -> &'static str {
         match self {

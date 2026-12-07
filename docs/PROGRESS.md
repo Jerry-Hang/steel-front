@@ -7861,3 +7861,48 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
   - 同桌面负载下交替 A/B 对照（13:59–14:00）：压缩 `flat_flag` 后 **`A: 11.05 / 11.15 fps`（均值 11.10） vs 基线 `B(bff030b): 11.10 / 11.00 fps`（均值 11.05）**，**`+0.05 fps (+0.45%)`**，零着色器回退；
   - 最终代码 5 轮实测（14:02–14:03, 5 轮中位 **`11.10 fps`**, `[11.00, 11.10]`）：`11.10 / 11.00 / 11.10 / 11.10 / 11.10`（`perf_20261207_140204..140318.log`）。
 - **门禁与收尾状态**：`AGENTS.md` 更新为 **55** 条生产命令（`grep -c add_command = 58`）与 `claim_coverage 215 / 217`（1137 测试 / 224 声称）；全套 `cargo test --release` 实测 **1131 passed（lib 1130 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。
+
+### 2026-12-07 · 第 10 批（引擎线 + 工具债）收尾：`inject_check` 重编校验 `.spv`、`asset.place` / `scene.duplicate` 批量摆放、`asset.reload` 编辑态热重载（1135 passed）
+- **基线与分工**：起自 [d066c00](file:///home/jerry/Work/steel-front)（干净，1131 passed，55 条生产命令，`claim_coverage 215/217`）；按要求仅出改动与结论，**未执行 `git commit` / `git push`**。
+- **环境说明**：本机（Arch Linux）未安装 `vulkan-validation-layers` 且无 root 权限 ⇒ **本机验证层不可用，涉及 VUID 的验收项为「该项不适用」**。
+
+#### 1. 工具债：`tools/inject_check.py` 恢复源码后自动重编并校验 `.spv` 产物
+- **改动**：
+  - [inject_check.py](file:///home/jerry/Work/steel-front/tools/inject_check.py)：新增 `collect_artifact_paths`（覆盖 `assets/*.spv` 与 `assets/rt/*.spv`）、`snapshot_artifacts`、`diff_artifact_hashes`、`should_rebuild_artifacts`、`rebuild_artifacts` 与 `--self-test`（3 组隔离临时仓库自测：重编一致返回 `0`、篡改 `assets/triangle.frag.spv` 返回 `2`、篡改 `assets/rt/pt_panorama.spv` 返回 `2`）；当注入修改 `build.rs` / `build_spv_rt.rs` / `assets/rt/*.glsl` 或引起任一 `.spv` 哈希变化时，恢复源码后自动执行 `cargo build --release` 并逐文件校验 SHA-256，不匹配即以退出码 **2** 报错并指出具体文件；报告逐条输出 `rebuilt=<yes|no> spv_sha256=<MATCH|MISMATCH(...)>`。
+  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs)：新增单测与能红判据 `inject_check_rebuilds_and_fails_with_exit_2_on_spv_mismatch`。
+- **验证**：
+  - `python3 tools/inject_check.py --self-test` ⇒ `INJECT_CHECK SELF_TEST: OK (0 on clean rebuild, 2 on spv & rt/*.spv mismatch)`；
+  - `python3 tools/inject_check.py --only atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored` ⇒ **`RED ... rebuilt=yes spv_sha256=MATCH(8)`**，`md5sum assets/triangle.frag.spv` 恢复为 **`ab1a2718cb05f351ba5d0f18aa58b34d`**。
+
+#### 2. 实例摆放：`asset.place` 底面对齐 + `scene.duplicate` `+X` 等距复制
+- **改动**：
+  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `validate_and_inspect_glb_with_base(base_dir, raw)` 返回校验后的局部 AABB。
+  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：抽取共用参数解析 `parse_pos_yaw_scale`；注册 `asset.place <name> [x y z] [yaw] [scale]`，严格校验证实存在且合法的 `assets/props/<stem>.glb`（缺省或损坏返回 `Err` 且不改 `Scene`），按 `spawn_y = target_y - bounds_min[1] * scale` 将底面对齐指定平面并自动登记至 `scene.assets`；扩展 `scene.duplicate`（兼容单参数 `scene.duplicate [id]`）支持 `[id] [count]` / `count=<n>` 沿 `+X` 以 `DUPLICATE_STEP_X = 1.5` m 等距排列并通过单步 `UndoCmd::Batch` 原子撤销。
+  - [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：将摆放高度从 `world.translation.y.max(0.0)` 改为 `world.translation.y`，使 `bounds_min[1] > 0` 的模型（如 `capture_flag` `min_y=5.0`）使用负偏移后可真实落到地面。
+- **验证**：
+  - 单测 `asset_place_aligns_bottom_y_within_1e3_and_rejects_missing_without_mutation` 与 `duplicate_count_spaces_along_x_and_undoes_atomically`（含 2 条能红判据均实测 **RED**）；
+  - 无头 iGPU 视觉取证（`1280x720`, `RV3D_CAM=0,1.6,4.5:0,-0.25`）：
+    - `asset.place barrel_metal` 与 `asset.import` 同坐标基准逐像素差异 **`0 / 921,600 (0.0000%)`**、`MAD=0.0000`；相对空工程仅桶体包围盒 `(566..712, 315..463)` 改变 `18,548 / 921,600 (2.0126%)`，盒外 **`0 / 899,697 (0.0000%)`**；
+    - 实测读图确认 `capture_flag`（`scale=0.5`, `spawn_y=-2.5`）底面贴地，`scene.duplicate ... 3` 四只油桶沿 `+X` 以 `1.5m` 间距排成一排且 `scene.undo` 单步回撤干净。
+
+#### 3. 运行时资产热重载：`asset.reload [name]`
+- **改动**：
+  - [mode.rs](file:///home/jerry/Work/steel-front/src/engine/mode.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：引入 `Mode::is_edit` 与 `PluginCtx.edit_mode` / `reload_requests`，强制 `asset.reload [name]` 仅编辑态可用（Play 态返回 `Err`）。
+  - [props.rs](file:///home/jerry/Work/steel-front/src/engine/props.rs)：新增 `parse_and_validate_reload_mesh`、`PropSet::reload_mesh_from_bytes` 与 `PropSet::reload_mesh_with_base`，仅在 GLB 解析、顶点数与非零三角面校验全通过后原位替换对应槽位并清旧 LOD；失败时旧网格完好保留。
+  - [helpers.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/helpers.rs) / [parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs) / [app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs)：抽取 `plan_prop_buffer_capacity`；`set_props` 执行有界围栏等待 `wait_for_fences(..., 5_000_000_000)` + `wait_idle_checked()` 并严格遵循「先建新缓冲成功再销毁旧缓冲」，出错时保留旧缓冲计数；运行期通过 `reload_queue` + `prop_force_rebuild` 原位刷新 GPU 缓冲，**不重建场景实体**。
+- **验证**：
+  - 单测 `asset_reload_gates_edit_mode_updates_buffers_and_preserves_old_on_failure` + 能红判据（放开 Play 态门控）实测 **RED**；
+  - 实机 AIPC 活进程验证（`RV3D_EDIT=1 RV3D_AIPC=41901 RV3D_GPU=igpu RV3D_HEADLESS=1`）：
+    - 初始 `barrel_metal.glb`（654 verts / 2205 indices）与冷启动基准差异 **`0 / 921,600 (0.0000%)`**；
+    - 在线将工程内 `barrel_metal.glb` 替换为木箱网格并通过 TCP 发送 `CMD asset.reload barrel_metal` ⇒ 返回 `RELOAD: OK reloaded assets/props/barrel_metal.glb(verts=112,indices=504)`，`scene.dump` 前后完全一致；
+    - 视觉对照仅模型区域 `(548..737, 315..472)` 从蓝桶变为木箱 **`23,030 / 921,600 (2.4989%)`**、`MAD=0.7026`，**其余区域 `0 / 891,580 (0.0000%)`**。
+
+#### 4. 基线像素零差异、性能与门禁汇总
+- **基线零退化对照**（`RV3D_GPU=igpu RV3D_HEADLESS=1` 对照 `d066c00`）：
+  - 默认城市 `900x560`：**`0 / 504,000 (0.0000%)`**、`MAD=0.0000`；
+  - 默认静态士兵 GPU vs 基线 `900x560`：**`0 / 504,000 (0.0000%)`**、`MAD=0.0000`；GPU vs CPU 回退：**`0 / 504,000 (0.0000%)`**。
+- **iGPU 无头性能对照**（`scripts/perf_run.sh -Secs 12 -Extra "RV3D_GPU=igpu,RV3D_HEADLESS=1"`，`t >= 3s` 稳态）：
+  - 改前独立 5 轮（`d066c00`, 15:22–15:24）：`11.10 / 11.10 / 11.10 / 11.10 / 11.10`（中位 `11.10 fps`）；
+  - 改后静置独立 5 轮（15:42–15:43）：`10.70 / 10.80 / 10.75 / 10.70 / 10.80`（中位 `10.75 fps`）；
+  - 同负载交替 A/B 3 对对照（`scripts/ab_pair.sh`，`after` vs `d066c00 base`）：**`after` 中位 `10.80 fps` vs `base` 中位 `10.80 fps`**，配对差中位数 **`-0.05 fps (-0.46%)`**，落在 ~1% 底噪内，确认无渲染性能退化。
+- **门禁与收尾状态**：`AGENTS.md` 更新为 **57** 条生产命令（`grep -c add_command = 60`）与 `claim_coverage 219 / 221`；全套 `cargo test --release` 实测 **1135 passed（lib 1134 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。

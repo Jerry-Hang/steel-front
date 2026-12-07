@@ -99,6 +99,8 @@ impl GameApp {
         Self {
             edit_proof_frames: 0,
             bake_queue: Vec::new(),
+            reload_queue: Vec::new(),
+            prop_force_rebuild: false,
             tree_filter: crate::engine::editor::TreeFilter::Editable,
             tree_scroll: 0,
             undo: crate::engine::undo::UndoStack::new(64),

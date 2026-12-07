@@ -933,38 +933,40 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
                 top.join(" / ")
             );
         }
-        self.prop_vertex_count = 0;
-        self.prop_index_count = 0;
-        self.prop_bins.clear();
-        self.prop_atlas_slots.clear();
-        self.prop_bin_atlas_slots.clear();
         self.shadow_static_dirty = true;
-        // 任何提前返回都先把阴影几何清零：shadow loop 会退回全量，绝不会引用
-        // 上一张地图的分桶。
-        self.prop_sh_index_count = 0;
-        self.prop_sh_bins.clear();
-        // 🏢 PT 道具属性表同理随道具一起作废（重建在下面上传成功后进行）。
-        // 先静默再销毁：旧表可能正被上一帧的 PT dispatch 读着。
-        unsafe {
-            self.wait_idle_checked();
-            if self.prop_attr_buf != vk::Buffer::null() {
-                self.device.destroy_buffer(self.prop_attr_buf, None);
-                self.prop_attr_buf = vk::Buffer::null();
-            }
-            if self.prop_attr_mem != vk::DeviceMemory::null() {
-                self.device.free_memory(self.prop_attr_mem, None);
-                self.prop_attr_mem = vk::DeviceMemory::null();
-            }
-        }
-        self.prop_attr_tris = 0;
         if merged.verts.is_empty() || merged.indices.is_empty() {
+            self.prop_vertex_count = 0;
+            self.prop_index_count = 0;
+            self.prop_bins.clear();
+            self.prop_atlas_slots.clear();
+            self.prop_bin_atlas_slots.clear();
+            self.prop_sh_index_count = 0;
+            self.prop_sh_bins.clear();
+            unsafe {
+                self.wait_idle_checked();
+                if self.prop_attr_buf != vk::Buffer::null() {
+                    self.device.destroy_buffer(self.prop_attr_buf, None);
+                    self.prop_attr_buf = vk::Buffer::null();
+                }
+                if self.prop_attr_mem != vk::DeviceMemory::null() {
+                    self.device.free_memory(self.prop_attr_mem, None);
+                    self.prop_attr_mem = vk::DeviceMemory::null();
+                }
+            }
+            self.prop_attr_tris = 0;
             log::info!("props: 无摆放几何（套件 {} 件 / 摆放 {} 处）", set.len(), placements.len());
             return;
         }
         // RV3D_NO_PROPS=1：完全跳过道具上传（于是 draw 因 index_count==0 自然不发）。
-        // 这是性能 A/B 的诊断门，与 RV3D_NO_SHADOW / RV3D_NO_GROUND_TEX 同一套惯例——
-        // 优化前先量清"这个东西到底值多少帧"，否则很可能在优化错的对象。
         if crate::syscfg::cfg("RV3D_NO_PROPS").as_deref() == Some("1") {
+            self.prop_vertex_count = 0;
+            self.prop_index_count = 0;
+            self.prop_bins.clear();
+            self.prop_atlas_slots.clear();
+            self.prop_bin_atlas_slots.clear();
+            self.prop_sh_index_count = 0;
+            self.prop_sh_bins.clear();
+            self.prop_attr_tris = 0;
             log::info!("props: RV3D_NO_PROPS=1，跳过上传（合并结果 {} 顶点未提交）", merged.verts.len());
             return;
         }
@@ -973,49 +975,41 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
         let mapped_ok = self.prop_mapped != std::ptr::null_mut()
             && self.prop_vertex_buffer != vk::Buffer::null();
         // 只在"要得更多"或"还没有"时重建（判据 `need > capacity`，不是 `!=`：与枪模同一条理由）
-        let growing = prop_buffer_growth_needed(
+        let (growing, cap_v, cap_i) = crate::engine::renderer::helpers::plan_prop_buffer_capacity(
             need_v,
-            self.prop_capacity_verts,
             need_i,
+            self.prop_capacity_verts,
             self.prop_capacity_idx,
             mapped_ok,
         );
-        // 🔴 **等待必须覆盖"不扩容、只覆写内容"那条路**（2026-10-15，外部复核指出，
-        // 已对着代码确认）—— 与 `set_first_person_gun_mesh` **完全同形**：
-        // 道具顶点/索引缓冲也是**单份**的（不按在飞帧分槽），而本函数从 `lib.rs` 里
-        // `renderer.render()` 之前调用（render 里才 `wait_for_fences`）
-        // ⇒ 上一帧的 GPU 可能仍在读它时，CPU 就把新地图的道具数据拷进去了。
-        //
-        // ⚠️ 复核说"`set_props` 在函数入口无条件等待、只有枪模漏了" ——
-        // **实测不是**：原来这里同样只在 `growing` 分支里等（706 那处等待是给
-        // `prop_attr_buf` 的销毁用的，是另一回事）。**两者同形，所以两个都要修。**
+        // 有界围栏等待 + 设备同步必须覆盖"不扩容、只覆写"与"扩容"双路径，
+        // 且在新缓冲未就绪前绝不清空已有 prop_vertex_count / prop_index_count。
+        if !self.in_flight_fences.is_empty() {
+            if let Err(e) = unsafe {
+                self.device
+                    .wait_for_fences(&self.in_flight_fences, true, 5_000_000_000)
+            } {
+                log::warn!("props: 有界等待在飞围栏失败或超时，保留旧缓冲: {e}");
+                return;
+            }
+        }
         unsafe {
             self.wait_idle_checked();
         }
         if growing {
-            // 2 的幂向上取整：地图尺寸只会小幅波动，避免每次重载都重建
-            let cap_v = need_v.next_power_of_two().max(65_536);
-            let cap_i = need_i.next_power_of_two().max(65_536);
             // 🏢 道具进 BLAS（2026-09-19，用户决策）：PT 的第二个三角形几何**零拷贝**
             //   直接引用这两个缓冲 ⇒ usage 必须叠加 SHADER_DEVICE_ADDRESS +
             //   ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY；顶点色还要给 PT 着色器当
             //   albedo ⇒ VB 再加 STORAGE_BUFFER。主 pass 不受影响（usage 只做加法）。
             //
-            // 🔴 2026-09-26 复查（与枪模 5585 起同一形态）：**先建新的，成功了再拆旧的**。
-            // 旧写法是「先 unmap/destroy/free 旧的 → 再 create 新的」，而 create 失败时只
-            // log + return ⇒ 句柄字段里留着**已销毁、却非 null** 的 VkBuffer：
-            //   ① 阴影 pass 只判 `!= null` 就把它绑上（10866 行那条）；
-            //   ② 下一次扩容 / 退出清理会对同一个句柄**二次 destroy_buffer**（双重释放）。
-            // 现在失败路径原样保留旧缓冲（降级 = 这一张图的道具不画，其余照常跑，
-            // 而且因为旧映射没动，下一次 set_props 还能自己恢复）；
-            // 成功路径多占一份旧显存，直到下面 swap 时销毁，代价可忽略。
+            // 🔴 **先建新的，成功了再拆旧的**，失败原样保留旧缓冲与旧绘制计数。
             let (vb, vm) = match self.create_host_buffer(
                 Self::prop_vertex_usage(self.rt_enabled),
                 cap_v as u64 * std::mem::size_of::<Vertex>() as u64,
             ) {
                 Ok(v) => v,
                 Err(e) => {
-                    log::error!("props: 顶点缓冲创建失败，跳过道具绘制: {e}");
+                    log::error!("props: 顶点缓冲创建失败，继续沿用旧缓冲: {e}");
                     return;
                 }
             };
@@ -1025,7 +1019,7 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
             ) {
                 Ok(v) => v,
                 Err(e) => {
-                    log::error!("props: 索引缓冲创建失败，跳过道具绘制: {e}");
+                    log::error!("props: 索引缓冲创建失败，继续沿用旧缓冲: {e}");
                     unsafe {
                         self.device.destroy_buffer(vb, None);
                         self.device.free_memory(vm, None);
@@ -1043,7 +1037,7 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
             } {
                 Ok(p) => p,
                 Err(e) => {
-                    log::error!("props: 顶点缓冲映射失败，跳过道具绘制: {e}");
+                    log::error!("props: 顶点缓冲映射失败，继续沿用旧缓冲: {e}");
                     unsafe {
                         self.device.destroy_buffer(vb, None);
                         self.device.free_memory(vm, None);
@@ -1053,7 +1047,7 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
                     return;
                 }
             };
-            // 新的三件套齐了，才拆旧的（前面已 `device_wait_idle()`，不会撞在飞帧）
+            // 新的三件套齐了，才拆旧的（前面已 wait_for_fences + wait_idle_checked）
             unsafe {
                 if self.prop_mapped != std::ptr::null_mut() {
                     self.device.unmap_memory(self.prop_vertex_memory);
@@ -1085,6 +1079,19 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
                     + cap_i as u64 * 4) as f64 / 1048576.0
             );
         }
+
+        // 先清除旧的 PT 属性表（等待已完成且新主缓冲已备好）
+        unsafe {
+            if self.prop_attr_buf != vk::Buffer::null() {
+                self.device.destroy_buffer(self.prop_attr_buf, None);
+                self.prop_attr_buf = vk::Buffer::null();
+            }
+            if self.prop_attr_mem != vk::DeviceMemory::null() {
+                self.device.free_memory(self.prop_attr_mem, None);
+                self.prop_attr_mem = vk::DeviceMemory::null();
+            }
+        }
+        self.prop_attr_tris = 0;
 
         // [f32;11]（pos/normal/uv/color）→ Vertex（pos/color/uv）。
         // normal 与枪模一样在上传时丢弃：本引擎的着色法线由屏幕空间导数重建，

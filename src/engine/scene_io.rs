@@ -736,11 +736,19 @@ pub fn validate_and_inspect_glb_bytes(
     validate_imported_mesh(&rel_path, &mesh)
 }
 
-/// 校验仓库内 GLB 资产并返回几何统计与相对路径。
-pub fn validate_and_inspect_glb_asset(raw: &str) -> Result<GlbInspectReport, String> {
-    let rel_path = normalize_repo_asset_path(raw)?;
-    let bytes = crate::engine::asset_source::global().read(&rel_path)?;
+/// 校验磁盘/工程内或全局仓库中的 GLB 资产并返回几何统计与相对路径。
+pub fn validate_and_inspect_glb_with_base(
+    base_dir: Option<&std::path::Path>,
+    raw: &str,
+) -> Result<GlbInspectReport, String> {
+    let (rel_path, bytes) = resolve_project_asset_bytes(base_dir, raw)?;
     validate_and_inspect_glb_bytes(rel_path, &bytes)
+}
+
+/// 校验仓库内 GLB 资产并返回几何统计与相对路径。
+#[cfg(test)]
+pub fn validate_and_inspect_glb_asset(raw: &str) -> Result<GlbInspectReport, String> {
+    validate_and_inspect_glb_with_base(None, raw)
 }
 
 /// 优先从工程目录读取相对资产字节，找不到再回退全局资产来源。

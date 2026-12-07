@@ -21,14 +21,69 @@
 字段用 ` | ` 分隔；`原`/`替换` 里不要出现 ` | `。
 """
 
+import hashlib
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get("INJECT_CHECK_ROOT") or Path(__file__).resolve().parent.parent).resolve()
 # `--manifest` 可覆盖（**为了能测“跑不成”与“无效注入”这两态**）
 MANIFEST = ROOT / "tools" / "injections.txt"
 REPORT = ROOT / "tools" / "injections_report.txt"
+BUILD_ARTIFACT_SOURCES = {"build.rs", "build_spv_rt.rs"}
+
+
+def collect_artifact_paths(root=ROOT):
+    """枚举构建触达的所有 SPIR-V 产物（assets/*.spv 与 assets/rt/*.spv）。"""
+    assets_dir = Path(root) / "assets"
+    if not assets_dir.is_dir():
+        return []
+    return sorted(p for p in assets_dir.rglob("*.spv") if p.is_file())
+
+
+def snapshot_artifacts(root=ROOT):
+    """记录构建期 .spv 产物的 sha256（相对 POSIX 路径 -> 64 位小写十六进制）。"""
+    out = {}
+    root = Path(root)
+    for p in collect_artifact_paths(root):
+        rel = p.relative_to(root).as_posix()
+        out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return out
+
+
+def diff_artifact_hashes(before, after):
+    """返回 sha256 不一致或缺失/多出的产物清单。"""
+    mismatches = []
+    for rel in sorted(set(before.keys()) | set(after.keys())):
+        b = before.get(rel)
+        a = after.get(rel)
+        if b != a:
+            bs = b[:12] if b else "<missing>"
+            as_ = a[:12] if a else "<missing>"
+            mismatches.append(f"{rel}: expected={bs} actual={as_}")
+    return mismatches
+
+
+def should_rebuild_artifacts(rel, pre_hashes, mid_hashes):
+    """命中 build.rs / build_spv_rt.rs / .glsl，或运行期间任意 .spv 发生变化即触发重编。"""
+    rel_norm = rel.replace("\\", "/")
+    if rel_norm in BUILD_ARTIFACT_SOURCES or (rel_norm.startswith("assets/rt/") and rel_norm.endswith(".glsl")):
+        return True
+    return bool(diff_artifact_hashes(pre_hashes, mid_hashes))
+
+
+def rebuild_artifacts(root=ROOT):
+    """恢复源码后重建 release 生成物（刷新 build.rs 产出的 assets/*.spv）。"""
+    p = subprocess.run(
+        ["cargo", "build", "--release"],
+        cwd=root, capture_output=True, text=True, timeout=1800,
+    )
+    if p.returncode != 0:
+        tail = "\n".join((p.stdout + p.stderr).splitlines()[-8:])
+        return False, f"cargo build --release 失败（rc={p.returncode}）：{tail}"
+    return True, "ok"
 
 
 def load(manifest):
@@ -137,8 +192,104 @@ def propose():
     return 0
 
 
+def self_test():
+    """自检：在隔离临时目录模拟 .spv 变更，验证恢复重编返回 0、破坏恢复必须返回 2 并点名文件。"""
+    with tempfile.TemporaryDirectory(prefix="inject_check_selftest_") as td:
+        tmp = Path(td)
+        (tmp / "assets" / "rt").mkdir(parents=True)
+        (tmp / "tools").mkdir(parents=True)
+        (tmp / "bin").mkdir(parents=True)
+
+        good_frag = b"GOOD_FRAG_SPV_BYTES_001"
+        bad_frag = b"INJECTED_FRAG_SPV_BYTES"
+        good_pt = b"GOOD_RT_PT_SPV_BYTES"
+        bad_pt = b"CORRUPTED_RT_PT_SPV"
+
+        frag_spv = tmp / "assets" / "triangle.frag.spv"
+        pt_spv = tmp / "assets" / "rt" / "pt_panorama.spv"
+        build_rs = tmp / "build.rs"
+        glsl_src = tmp / "assets" / "rt" / "pt_panorama.glsl"
+        manifest = tmp / "tools" / "injections.txt"
+
+        frag_spv.write_bytes(good_frag)
+        pt_spv.write_bytes(good_pt)
+        build_rs.write_text('fn gate() { let keep = "GOOD"; }\n', encoding="utf-8")
+        glsl_src.write_text("void main() { int k = 1; }\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+        subprocess.run(["git", "add", "."], cwd=tmp, check=True)
+
+        fake_cargo = tmp / "bin" / "cargo"
+        fake_cargo.write_text(
+            """#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+src = Path("build.rs").read_text(encoding="utf-8")
+spv = Path("assets/triangle.frag.spv")
+if len(sys.argv) >= 2 and sys.argv[1] == "test":
+    if "BAD" in src:
+        spv.write_bytes(b"INJECTED_FRAG_SPV_BYTES")
+        print("test result: FAILED. 0 passed; 1 failed")
+        sys.exit(101)
+    if os.environ.get("SELF_TEST_MUTATE_RT") == "1":
+        Path("assets/rt/pt_panorama.spv").write_bytes(b"CORRUPTED_RT_PT_SPV")
+    print("test result: ok.")
+    sys.exit(0)
+if len(sys.argv) >= 2 and sys.argv[1] == "build":
+    if os.environ.get("SELF_TEST_SKIP_REBUILD") == "1":
+        sys.exit(0)
+    if "GOOD" in src:
+        spv.write_bytes(b"GOOD_FRAG_SPV_BYTES_001")
+    sys.exit(0)
+sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        fake_cargo.chmod(0o755)
+        env = os.environ.copy()
+        env["PATH"] = f"{tmp / 'bin'}:{env.get('PATH', '')}"
+        env["INJECT_CHECK_ROOT"] = str(tmp)
+        script = str(Path(__file__).resolve())
+
+        manifest.write_text(
+            't_frag | build.rs | let keep = "GOOD"; | let keep = "BAD";\n',
+            encoding="utf-8",
+        )
+        p_ok = subprocess.run(
+            [sys.executable, script], cwd=tmp, env=env, capture_output=True, text=True
+        )
+        assert p_ok.returncode == 0, f"正常恢复重编应返回 0，实际 {p_ok.returncode}:\n{p_ok.stdout}{p_ok.stderr}"
+        assert "rebuilt=yes spv_sha256=MATCH" in p_ok.stdout, p_ok.stdout
+        assert frag_spv.read_bytes() == good_frag
+
+        env_bad = env.copy()
+        env_bad["SELF_TEST_SKIP_REBUILD"] = "1"
+        p_bad = subprocess.run(
+            [sys.executable, script], cwd=tmp, env=env_bad, capture_output=True, text=True
+        )
+        assert p_bad.returncode == 2, f"恢复未重编导致 spv 失配必须退出 2，实际 {p_bad.returncode}:\n{p_bad.stdout}{p_bad.stderr}"
+        assert "assets/triangle.frag.spv" in (p_bad.stdout + p_bad.stderr), p_bad.stdout
+
+        frag_spv.write_bytes(good_frag)
+        manifest.write_text(
+            't_rt | assets/rt/pt_panorama.glsl | int k = 1; | int k = 0;\n',
+            encoding="utf-8",
+        )
+        env_rt = env.copy()
+        env_rt["SELF_TEST_MUTATE_RT"] = "1"
+        p_rt = subprocess.run(
+            [sys.executable, script], cwd=tmp, env=env_rt, capture_output=True, text=True
+        )
+        assert p_rt.returncode == 2, f"assets/rt/*.spv 失配必须退出 2，实际 {p_rt.returncode}:\n{p_rt.stdout}{p_rt.stderr}"
+        assert "assets/rt/pt_panorama.spv" in (p_rt.stdout + p_rt.stderr), p_rt.stdout
+
+    print("INJECT_CHECK SELF_TEST: OK (0 on clean rebuild, 2 on spv & rt/*.spv mismatch)")
+    return 0
+
+
 def main():
     global MANIFEST
+    if "--self-test" in sys.argv:
+        return self_test()
     if "--manifest" in sys.argv:
         MANIFEST = Path(sys.argv[sys.argv.index("--manifest") + 1])
     if "--propose" in sys.argv:
@@ -146,6 +297,10 @@ def main():
 
     if not MANIFEST.exists():
         print(f"inject_check: 跑不成 —— 清单不存在 {MANIFEST}")
+        return 2
+    pre_hashes = snapshot_artifacts(ROOT)
+    if not pre_hashes:
+        print(f"inject_check: 跑不成 —— {ROOT / 'assets'} 下未发现任何 .spv 产物")
         return 2
     entries = load(MANIFEST)
     if entries is None:
@@ -159,6 +314,7 @@ def main():
         only = sys.argv[sys.argv.index("--only") + 1]
 
     results = []
+    artifact_failed = False
     for name, rel, find, repl, mode in entries:
         if only and only not in name:
             continue
@@ -167,12 +323,12 @@ def main():
         cnt = before.count(find)
         if cnt == 0 or (mode != "all" and cnt != 1):
             results.append(
-                (name, "SKIP", f"原文出现 {cnt} 次（one 模式要求恰好 1 次，all 模式要求 ≥1）")
+                (name, "SKIP", f"原文出现 {cnt} 次（one 模式要求恰好 1 次，all 模式要求 ≥1）", "no", f"MATCH({len(pre_hashes)})")
             )
             continue
         after = before.replace(find, repl) if mode == "all" else before.replace(find, repl, 1)
         if after == before:
-            results.append((name, "NO-OP", "替换没改变文件（这就是“无效注入”）"))
+            results.append((name, "NO-OP", "替换没改变文件（这就是“无效注入”）", "no", f"MATCH({len(pre_hashes)})"))
             continue
         # 🔴 **注入目标是注释 ⇒ 不算验证**：这个形态已出现三次
         # （`npcs.len() >= 0`、`tx.send`、`m *= local`）。替换"落盘"了但行为没变，
@@ -180,43 +336,74 @@ def main():
         hit_line = next((l for l in before.splitlines() if find in l), "")
         if hit_line.strip().startswith("//"):
             results.append(
-                (name, "COMMENT-ONLY", f"注入目标是注释行：{hit_line.strip()[:60]}")
+                (name, "COMMENT-ONLY", f"注入目标是注释行：{hit_line.strip()[:60]}", "no", f"MATCH({len(pre_hashes)})")
             )
             continue
         path.write_text(after, encoding="utf-8")
+        rebuilt = "no"
+        sha_note = f"MATCH({len(pre_hashes)})"
+        status_note = None
         try:
             # 双保险：文件确实变了
             diff = subprocess.run(
                 ["git", "diff", "--stat", rel], cwd=ROOT, capture_output=True, text=True
             ).stdout.strip()
             if not diff:
-                results.append((name, "NO-OP", "git diff 为空"))
-                continue
-            passed, summary = run_test(name)
-            if summary == "编译失败" and mode == "compile":
-                # 编译期断言的声称：**编译失败就是它该有的证据**
-                results.append((name, "RED-COMPILE", "编译期断言按声称拦住（编译失败即验证通过）"))
-                continue
-            if summary == "编译失败":
-                # 🔴 **编译失败不是"变红"**：判据根本没跑。当成 RED 会把
-                # "注入写坏了" 记成 "判据有效" —— 与假账等价。
-                results.append((name, "BROKEN", "注入导致编译失败（判据没跑，不能算验证过）"))
-            elif passed:
-                results.append((name, "NOT-RED", f"注入后仍然通过 —— {summary}"))
+                status_note = ("NO-OP", "git diff 为空")
             else:
-                results.append((name, "RED", summary))
+                passed, summary = run_test(name)
+                if summary == "编译失败" and mode == "compile":
+                    # 编译期断言的声称：**编译失败就是它该有的证据**
+                    status_note = ("RED-COMPILE", "编译期断言按声称拦住（编译失败即验证通过）")
+                elif summary == "编译失败":
+                    # 🔴 **编译失败不是"变红"**：判据根本没跑。当成 RED 会把
+                    # "注入写坏了" 记成 "判据有效" —— 与假账等价。
+                    status_note = ("BROKEN", "注入导致编译失败（判据没跑，不能算验证过）")
+                elif passed:
+                    status_note = ("NOT-RED", f"注入后仍然通过 —— {summary}")
+                else:
+                    status_note = ("RED", summary)
         finally:
             path.write_text(before, encoding="utf-8")
+            os.utime(path, None)
+            mid_hashes = snapshot_artifacts(ROOT)
+            if should_rebuild_artifacts(rel, pre_hashes, mid_hashes):
+                rebuilt = "yes"
+                ok_build, build_err = rebuild_artifacts(ROOT)
+                post_hashes = snapshot_artifacts(ROOT)
+                mismatches = diff_artifact_hashes(pre_hashes, post_hashes)
+                if not ok_build:
+                    sha_note = f"MISMATCH({'; '.join(mismatches) if mismatches else build_err})"
+                    artifact_failed = True
+                elif mismatches:
+                    sha_note = f"MISMATCH({'; '.join(mismatches)})"
+                    artifact_failed = True
+            else:
+                mismatches = diff_artifact_hashes(pre_hashes, mid_hashes)
+                if mismatches:
+                    sha_note = f"MISMATCH({'; '.join(mismatches)})"
+                    artifact_failed = True
+
+        st, note = status_note or ("BROKEN", "未知状态")
+        if artifact_failed and sha_note.startswith("MISMATCH"):
+            st = "ARTIFACT-MISMATCH"
+        results.append((name, st, note, rebuilt, sha_note))
+        if artifact_failed:
+            break
 
     lines = []
-    for name, status, note in results:
-        lines.append(f"{status:8s} {name} — {note}")
+    for name, status, note, rebuilt, sha_note in results:
+        lines.append(f"{status:17s} {name} — rebuilt={rebuilt} spv_sha256={sha_note} — {note}")
     text = "\n".join(lines)
     print(text)
     REPORT.write_text(text + "\n", encoding="utf-8")
 
+    if artifact_failed:
+        print("\ninject_check: 跑不成 —— 构建产物 .spv 恢复后 sha256 与运行前不一致（明细见 injections_report.txt）")
+        return 2  # spv_sha256_mismatch
+
     bad = [
-        r for r in results if r[1] in ("NOT-RED", "SKIP", "NO-OP", "BROKEN", "COMMENT-ONLY")
+        r for r in results if r[1] in ("NOT-RED", "SKIP", "NO-OP", "BROKEN", "COMMENT-ONLY", "ARTIFACT-MISMATCH")
     ]
     red = [r for r in results if r[1] == "RED"]
     print(f"\ninject_check: {len(red)} 条确认变红 / {len(results)} 条；"

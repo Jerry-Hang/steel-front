@@ -3720,3 +3720,28 @@ fn atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored() {
         "FS_SPIRV 缺少 OpImageSampleExplicitLod（textureSampleGrad 可能被死代码裁掉，count={explicit_lod_ops}）"
     );
 }
+
+/// 🔴 第 10 批任务 1（`inject_check.py` 构建产物闭环自检）：
+/// 注入改写 `build.rs` / `assets/rt/*.glsl` 并在恢复后触发重编，校验所有 `assets/*.spv` 与
+/// `assets/rt/*.spv` 的 SHA-256；若恢复路径未重编导致产物失配，必须点名文件并退出 2。
+///
+/// 反向验证：在 `tools/inject_check.py` 把 `return 2  # spv_sha256_mismatch`
+/// 改成 `return 0  # spv_sha256_mismatch` ⇒ `.spv` 哈希失配时不再退出 2，本判据红。
+#[test]
+fn inject_check_rebuilds_and_fails_with_exit_2_on_spv_mismatch() {
+    let out = std::process::Command::new("python3")
+        .args(["tools/inject_check.py", "--self-test"])
+        .output()
+        .expect("执行 python3 tools/inject_check.py --self-test 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "inject_check --self-test 失败（rc={:?}）：\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        out.status.code()
+    );
+    assert!(
+        stdout.contains("INJECT_CHECK SELF_TEST: OK"),
+        "缺少自检成功标记：\n{stdout}"
+    );
+}

@@ -207,3 +207,7 @@ atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored | build.rs |    
 scene_set_atlas_roundtrips_bitwise_and_undoes | src/engine/scene_io.rs |         scene.set_atlas_cell(new, ac, uvs).ok(); |         scene.set_atlas_cell(new, None, 1.0).ok();
 duplicate_subtree_and_clipboard_remap_parent_and_undo_atomically | src/engine/scene.rs |                 let mapped_parent = Self::remap_duplicated_parent(*orig_parent, &id_map); |                 let mapped_parent = *orig_parent;
 project_export_packages_only_referenced_assets_checksums_and_fails_closed | src/engine/scene_io.rs |     let assets = collect_exported_asset_paths(scene)?; |     let assets = crate::engine::asset_source::global().list_dir("assets/props")?;
+inject_check_rebuilds_and_fails_with_exit_2_on_spv_mismatch | tools/inject_check.py |         return 2  # spv_sha256_mismatch |         return 0  # spv_sha256_mismatch
+asset_place_aligns_bottom_y_within_1e3_and_rejects_missing_without_mutation | src/engine/plugin.rs |             let spawn_y = pos.y - info.bounds_min[1] * scale; |             let spawn_y = pos.y;
+duplicate_count_spaces_along_x_and_undoes_atomically | src/engine/plugin.rs |                 for copy_i in 1..=count { |                 for copy_i in 1..=1usize.min(count) {
+asset_reload_gates_edit_mode_updates_buffers_and_preserves_old_on_failure | src/engine/props.rs |             Err(e) => return Err(format!("热重载校验失败：{e}")), |             Err(e) => { self.meshes.clear(); return Err(format!("热重载校验失败：{e}")); }

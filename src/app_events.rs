@@ -43,6 +43,7 @@ impl GameApp {
         ctx.tree_filter = self.tree_filter;
         ctx.view = Some(view);
         ctx.clipboard = Some(&mut self.editor_clipboard);
+        ctx.edit_mode = self.mode.is_edit();
         match self.plugins.run_command(name, args, &mut ctx) {
             Ok(msg) => log::info!("key→{name}: {msg}"),
             Err(e) => log::warn!("key→{name} 失败：{e}"),
@@ -52,6 +53,7 @@ impl GameApp {
         self.gizmo_mode = ctx.gizmo_mode;
         self.tree_filter = ctx.tree_filter;
         let bakes = std::mem::take(&mut ctx.bake_requests);
+        let reloads = std::mem::take(&mut ctx.reload_requests);
         let proj_loaded = ctx.project_loaded;
         drop(ctx);
         if proj_loaded {
@@ -59,6 +61,7 @@ impl GameApp {
             self.prop_map_gen = u64::MAX;
         }
         self.apply_bake_requests(bakes);
+        self.apply_reload_requests(reloads);
     }
 
     /// 应用恢复/启动：建窗口与渲染器；Android 上还要从 surface 丢失里恢复。

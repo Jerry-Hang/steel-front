@@ -86,6 +86,10 @@ pub struct PluginCtx<'a> {
     pub fallback_clipboard: Vec<String>,
     /// 当前命令表中的注册命令总数（供 `project.export` 写入 `manifest.toml`）。
     pub command_count: usize,
+    /// 调用方当前是否处于编辑态（`RV3D_EDIT=1` / `Mode::Edit`；`asset.reload` 门控）。
+    pub edit_mode: bool,
+    /// 待在主渲染帧应用的 GLB 热重载请求队列（资产相对路径）。
+    pub reload_requests: Vec<String>,
 }
 
 impl<'a> PluginCtx<'a> {
@@ -116,6 +120,8 @@ impl<'a> PluginCtx<'a> {
             clipboard: None,
             fallback_clipboard: Vec::new(),
             command_count: 0,
+            edit_mode: false,
+            reload_requests: Vec::new(),
         }
     }
 
@@ -1556,8 +1562,19 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "scene.duplicate",
-        "复制实体及其子树（可指定次数）：scene.duplicate <id> [count]",
+        "复制实体及其子树并沿 +X 等距排开：scene.duplicate [id] [count]",
         |ctx, args| {
+            const DUPLICATE_STEP_X: f32 = 1.5;
+            let parse_count = |raw: &str| -> Result<usize, String> {
+                let s = raw.strip_prefix("count=").unwrap_or(raw);
+                let c: usize = s
+                    .parse()
+                    .map_err(|_| format!("复制次数不是正整数：{raw}"))?;
+                if c == 0 || c > 1024 {
+                    return Err(format!("复制次数越界（期望 1..=1024）：{c}"));
+                }
+                Ok(c)
+            };
             let (targets, count) = if args.is_empty() {
                 let ids = ctx.selected_ids();
                 if ids.is_empty() {
@@ -1565,28 +1582,39 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 }
                 ensure_editable_targets(ctx.scene, &ids)?;
                 (ids, 1usize)
+            } else if args.len() == 1 && args[0].starts_with("count=") {
+                let ids = ctx.selected_ids();
+                if ids.is_empty() {
+                    return Err("没有选中实体".to_string());
+                }
+                ensure_editable_targets(ctx.scene, &ids)?;
+                (ids, parse_count(args[0])?)
             } else {
                 let id = resolve_entity_arg(ctx.scene, args[0])?;
                 reject_readonly(ctx.scene, id)?;
-                let count: usize = match args.get(1) {
-                    Some(raw) => raw
-                        .parse()
-                        .map_err(|_| format!("复制次数不是正整数：{raw}"))?,
+                let count = match args.get(1) {
+                    Some(raw) => parse_count(raw)?,
                     None => 1,
                 };
-                if count == 0 || count > 1024 {
-                    return Err(format!("复制次数越界（期望 1..=1024）：{count}"));
-                }
                 (vec![id], count)
             };
             let mut new_roots = Vec::new();
             let mut created_total = 0usize;
-            for _ in 0..count {
-                for &target in &targets {
+            for &target in &targets {
+                let orig_local = ctx
+                    .scene
+                    .local(target)
+                    .map_err(|_| "源实体句柄失效".to_string())?;
+                for copy_i in 1..=count {
                     let (new_root, created) = ctx
                         .scene
                         .duplicate_subtree(target)
                         .map_err(|e| format!("复制实体失败：{e:?}"))?;
+                    if let Ok(mut tr) = ctx.scene.local(new_root) {
+                        tr.translation.x =
+                            orig_local.translation.x + DUPLICATE_STEP_X * (copy_i as f32);
+                        let _ = ctx.scene.set_local(new_root, tr);
+                    }
                     created_total += created.len();
                     new_roots.push(new_root);
                 }
@@ -1598,7 +1626,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .collect::<Vec<_>>()
                 .join(",");
             Ok(format!(
-                "duplicated roots=[{list}] created={created_total} entities={}",
+                "duplicated roots=[{list}] created={created_total} step_x={DUPLICATE_STEP_X:.1} entities={}",
                 ctx.scene.len()
             ))
         },
@@ -1897,6 +1925,52 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             ))
         },
     );
+    fn parse_pos_yaw_scale(
+        args: &[&str],
+        usage: &str,
+        allow_scale: bool,
+    ) -> Result<(glam::Vec3, f32, f32), String> {
+        let valid_len = matches!(args.len(), 1 | 4 | 5) || (allow_scale && args.len() == 6);
+        if !valid_len {
+            return Err(format!("用法：{usage}"));
+        }
+        let mut xyz = [0.0f32; 3];
+        if args.len() >= 4 {
+            for i in 0..3 {
+                let v: f32 = args[i + 1]
+                    .parse()
+                    .map_err(|_| format!("第 {} 个坐标不是数字：{}", i + 1, args[i + 1]))?;
+                if !v.is_finite() {
+                    return Err(format!("坐标分量必须有限：{}", args[i + 1]));
+                }
+                xyz[i] = v;
+            }
+        }
+        let yaw = if let Some(ys) = args.get(4) {
+            let v: f32 = ys.parse().map_err(|_| format!("yaw 不是数字：{ys}"))?;
+            if !v.is_finite() {
+                return Err(format!("yaw 必须有限：{ys}"));
+            }
+            v
+        } else {
+            0.0
+        };
+        let scale = if allow_scale {
+            if let Some(ss) = args.get(5) {
+                let v: f32 = ss.parse().map_err(|_| format!("scale 不是数字：{ss}"))?;
+                if !v.is_finite() || v <= 0.0 {
+                    return Err(format!("scale 必须为正有限数：{ss}"));
+                }
+                v
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        Ok((glam::Vec3::new(xyz[0], xyz[1], xyz[2]), yaw, scale))
+    }
+
     reg.add_command(
         "asset.import",
         "校验并导入仓库内 GLB 为场景实体：asset.import <路径> [x y z] [yaw]",
@@ -1904,37 +1978,12 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             if args.is_empty() {
                 return Err("参数不足：需要 GLB 路径".to_string());
             }
-            let (pos, yaw) = match args.len() {
-                1 => (glam::Vec3::ZERO, 0.0f32),
-                4 | 5 => {
-                    let mut xyz = [0.0f32; 3];
-                    for i in 0..3 {
-                        let v: f32 = args[i + 1]
-                            .parse()
-                            .map_err(|_| format!("第 {} 个坐标不是数字：{}", i + 1, args[i + 1]))?;
-                        if !v.is_finite() {
-                            return Err(format!("坐标分量必须有限：{}", args[i + 1]));
-                        }
-                        xyz[i] = v;
-                    }
-                    let y = if let Some(ys) = args.get(4) {
-                        let v: f32 = ys.parse().map_err(|_| format!("yaw 不是数字：{ys}"))?;
-                        if !v.is_finite() {
-                            return Err(format!("yaw 必须有限：{ys}"));
-                        }
-                        v
-                    } else {
-                        0.0
-                    };
-                    (glam::Vec3::new(xyz[0], xyz[1], xyz[2]), y)
-                }
-                _ => {
-                    return Err(
-                        "用法：asset.import <路径> [x y z] [yaw]".to_string()
-                    );
-                }
-            };
-            let info = crate::engine::scene_io::validate_and_inspect_glb_asset(args[0])?;
+            let (pos, yaw, _) =
+                parse_pos_yaw_scale(args, "asset.import <路径> [x y z] [yaw]", false)?;
+            let info = crate::engine::scene_io::validate_and_inspect_glb_with_base(
+                ctx.scene.project_base_dir(),
+                args[0],
+            )?;
             let id = ctx.scene.spawn(
                 None,
                 crate::engine::scene::Transform {
@@ -1975,6 +2024,138 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 info.bounds_max[2],
                 ctx.scene.len()
             ))
+        },
+    );
+    reg.add_command(
+        "asset.place",
+        "按道具名放置到场景并对齐 AABB 底面到落点 y：asset.place <name> [x y z] [yaw] [scale]",
+        |ctx, args| {
+            let raw_name = args
+                .first()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "参数不足：需要资产名 <name>".to_string())?;
+            if raw_name.contains('/') || raw_name.contains('\\') || raw_name.contains("..") {
+                return Err(format!("asset.place 仅接受裸资产名（stem）：{raw_name}"));
+            }
+            let stem = raw_name
+                .strip_suffix(".glb")
+                .or_else(|| raw_name.strip_suffix(".GLB"))
+                .unwrap_or(raw_name);
+            if stem.is_empty() {
+                return Err("资产名不能为空".to_string());
+            }
+            let (pos, yaw, scale) = parse_pos_yaw_scale(
+                args,
+                "asset.place <name> <x> <y> <z> [yaw] [scale]",
+                true,
+            )?;
+            let raw_path = format!("assets/props/{stem}.glb");
+            let info = crate::engine::scene_io::validate_and_inspect_glb_with_base(
+                ctx.scene.project_base_dir(),
+                &raw_path,
+            )?;
+            let spawn_y = pos.y - info.bounds_min[1] * scale;
+            let bottom_y = spawn_y + info.bounds_min[1] * scale;
+            let id = ctx.scene.spawn(
+                None,
+                crate::engine::scene::Transform {
+                    translation: glam::Vec3::new(pos.x, spawn_y, pos.z),
+                    rotation: glam::Quat::from_rotation_y(yaw),
+                    scale: glam::Vec3::splat(scale),
+                },
+            );
+            ctx.scene.set_mesh(id, Some(info.rel_path.clone())).ok();
+            ctx.scene
+                .set_tint(id, crate::engine::scene::DEFAULT_PROP_TINT)
+                .ok();
+            ctx.set_single_selection(Some(id));
+            let idx = ctx.scene.index_of(id);
+            log::info!(
+                "asset.place: {stem} -> #{idx} path={} target_y={:.4} spawn_y={:.4} bottom_y={:.4} scale={scale:.3}",
+                info.rel_path, pos.y, spawn_y, bottom_y
+            );
+            Ok(format!(
+                "placed #{idx} name={stem} path={} pos=({:.3},{:.3},{:.3}) target_y={:.4} bottom_y={:.4} scale={scale:.3} entities={}",
+                info.rel_path,
+                pos.x,
+                spawn_y,
+                pos.z,
+                pos.y,
+                bottom_y,
+                ctx.scene.len()
+            ))
+        },
+    );
+    reg.add_command(
+        "asset.reload",
+        "编辑态热重载磁盘 GLB 并安全替换渲染缓冲：asset.reload [name]",
+        |ctx, args| {
+            if !ctx.edit_mode {
+                return Err("asset.reload 仅允许在编辑态（RV3D_EDIT=1）触发".to_string());
+            }
+            if args.len() > 1 {
+                return Err("用法：asset.reload [name]".to_string());
+            }
+            let mut candidates: Vec<String> = Vec::new();
+            if let Some(raw) = args.first().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                if raw.contains('/') || raw.contains('\\') || raw.ends_with(".glb") || raw.ends_with(".GLB") {
+                    candidates.push(raw.to_string());
+                } else {
+                    for (id, _) in ctx.scene.iter_alive() {
+                        if ctx.scene.is_readonly(id) {
+                            continue;
+                        }
+                        if let Some(m) = ctx.scene.mesh_of(id) {
+                            if crate::engine::props::PropSet::asset_stem(&m) == raw
+                                && !candidates.contains(&m)
+                            {
+                                candidates.push(m);
+                            }
+                        }
+                    }
+                    if candidates.is_empty() {
+                        candidates.push(format!("assets/props/{raw}.glb"));
+                    }
+                }
+            } else if let Some(sel) = ctx.selection {
+                if let Some(m) = ctx.scene.mesh_of(sel) {
+                    candidates.push(m);
+                }
+            } else {
+                for (id, _) in ctx.scene.iter_alive() {
+                    if ctx.scene.is_readonly(id) {
+                        continue;
+                    }
+                    if let Some(m) = ctx.scene.mesh_of(id) {
+                        if !candidates.contains(&m) {
+                            candidates.push(m);
+                        }
+                    }
+                }
+            }
+            if candidates.is_empty() {
+                return Err("asset.reload 未找到可重载资产（请指定资产名或先选中带网格实体）".to_string());
+            }
+            let mut reports = Vec::with_capacity(candidates.len());
+            for path in &candidates {
+                let info = crate::engine::scene_io::validate_and_inspect_glb_with_base(
+                    ctx.scene.project_base_dir(),
+                    path,
+                )?;
+                reports.push(info);
+            }
+            let mut summary = Vec::with_capacity(reports.len());
+            for info in reports {
+                summary.push(format!(
+                    "{}(verts={},indices={})",
+                    info.rel_path, info.vertices, info.indices
+                ));
+                if !ctx.reload_requests.contains(&info.rel_path) {
+                    ctx.reload_requests.push(info.rel_path);
+                }
+            }
+            Ok(format!("reloaded {}", summary.join(",")))
         },
     );
     reg.add_command(
@@ -3438,5 +3619,291 @@ mod tests {
         assert_eq!(reloaded.project_base_dir(), Some(dest.as_path()));
         assert_eq!(scene_dump_hash(&reloaded), expected_hash);
         let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    /// 🔴 第 10 批任务 2（实例化底面对齐与缺资产拒绝）：
+    /// `asset.place` 对 3 个不同资产均使渲染世界 AABB 底面 y 与落点 y 之差 `< 1e-3`（含 `min_y != 0` 资产如 `capture_flag`），
+    /// 自动把资产写入工程引用集合；不存在的资产名返回 `Err` 且场景 `dump_lines` 哈希完全不变。
+    ///
+    /// 反向验证：在 `plugin.rs` 的 `asset.place` 把 `let spawn_y = pos.y - info.bounds_min[1] * scale;`
+    /// 改成 `let spawn_y = pos.y;` ⇒ `capture_flag` 等非零底面资产浮空偏离超过 1e-3，本判据红。
+    #[test]
+    fn asset_place_aligns_bottom_y_within_1e3_and_rejects_missing_without_mutation() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("project.new", &["place_test"], &mut ctx).unwrap();
+        let specs = [
+            ("barrel_metal", 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32),
+            ("capture_flag", 2.0f32, 0.25f32, -1.0f32, 0.5f32, 1.5f32),
+            ("rubble_pile", -2.0f32, -0.5f32, 1.5f32, 0.2f32, 2.0f32),
+        ];
+        for (idx, &(stem, x, target_y, z, yaw, scale)) in specs.iter().enumerate() {
+            let xs = x.to_string();
+            let ys = target_y.to_string();
+            let zs = z.to_string();
+            let yaws = yaw.to_string();
+            let scs = scale.to_string();
+            let out = reg
+                .run_command("asset.place", &[stem, &xs, &ys, &zs, &yaws, &scs], &mut ctx)
+                .unwrap();
+            assert!(out.contains(&format!("name={stem}")));
+            let eid = ctx.scene.entity_at_index(idx).unwrap();
+            let mesh_path = ctx.scene.mesh_of(eid).unwrap();
+            assert_eq!(mesh_path, format!("assets/props/{stem}.glb"));
+            let info = crate::engine::scene_io::validate_and_inspect_glb_asset(&mesh_path).unwrap();
+            let local = ctx.scene.local(eid).unwrap();
+            let actual_bottom = local.translation.y + info.bounds_min[1] * local.scale.y;
+            assert!(
+                (actual_bottom - target_y).abs() < 1e-3,
+                "{stem} 底面 y={actual_bottom} 应与落点 {target_y} 误差 < 1e-3（spawn_y={}, min_y={}）",
+                local.translation.y,
+                info.bounds_min[1]
+            );
+        }
+
+        // 不存在资产必须 Err 且不改场景哈希
+        let hash_before = scene_dump_hash(ctx.scene);
+        assert!(reg
+            .run_command("asset.place", &["no_such_prop_999", "0", "0", "0"], &mut ctx)
+            .is_err());
+        assert_eq!(ctx.scene.len(), 3);
+        assert_eq!(scene_dump_hash(ctx.scene), hash_before);
+
+        // 自动进入工程资产引用集合
+        let refs = crate::engine::scene_io::collect_exported_asset_paths(ctx.scene).unwrap();
+        assert_eq!(
+            refs,
+            vec![
+                "assets/props/barrel_metal.glb".to_string(),
+                "assets/props/capture_flag.glb".to_string(),
+                "assets/props/rubble_pile.glb".to_string(),
+            ]
+        );
+    }
+
+    /// 🔴 第 10 批任务 2（`scene.duplicate count` 沿 +X 排开与单步撤销）：
+    /// `scene.duplicate 0 3` 后实体精确 `+3`，沿 +X 等距 `1.5m`（落在 `1..2m` 内）排开，
+    /// 单次 `scene.undo` 退回到 `0` 新增且 `dump_lines` 哈希完全还原。
+    ///
+    /// 反向验证：在 `plugin.rs` 的 `scene.duplicate` 把 `for copy_i in 1..=count {`
+    /// 改成 `for copy_i in 1..=1usize.min(count) {` ⇒ `count=3` 时少生成 2 个，本判据红。
+    #[test]
+    fn duplicate_count_spaces_along_x_and_undoes_atomically() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        reg.run_command("asset.place", &["barrel_metal", "-1.0", "0.0", "2.0"], &mut ctx)
+            .unwrap();
+        assert_eq!(ctx.scene.len(), 1);
+        let before_hash = scene_dump_hash(ctx.scene);
+
+        let out = reg.run_command("scene.duplicate", &["0", "3"], &mut ctx).unwrap();
+        assert!(out.contains("created=3"));
+        assert_eq!(ctx.scene.len(), 4, "count=3 后实体数必须 +3");
+
+        let xs: Vec<f32> = (0..4)
+            .map(|i| {
+                let id = ctx.scene.entity_at_index(i).unwrap();
+                let tr = ctx.scene.local(id).unwrap();
+                assert!((tr.translation.y - 0.0).abs() < 1e-6);
+                assert!((tr.translation.z - 2.0).abs() < 1e-6);
+                tr.translation.x
+            })
+            .collect();
+        for w in xs.windows(2) {
+            let step = w[1] - w[0];
+            assert!(
+                (1.0..=2.0).contains(&step) && (step - 1.5).abs() < 1e-4,
+                "相邻副本沿 +X 间距必须为 1.5m（1..2m 内），实际 {xs:?}"
+            );
+        }
+
+        // 单步 undo 必须一次退回所有 3 个复制实体
+        reg.run_command("scene.undo", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 1, "单步 undo 必须回到 0 新增");
+        assert_eq!(scene_dump_hash(ctx.scene), before_hash);
+
+        // 也验证选中态下的 `scene.duplicate count=2`
+        reg.run_command("scene.select_many", &["0"], &mut ctx).unwrap();
+        reg.run_command("scene.duplicate", &["count=2"], &mut ctx).unwrap();
+        assert_eq!(ctx.scene.len(), 3);
+    }
+
+    /// 🔴 第 10 批任务 3（编辑态热重载、容量同步与失败保旧）：
+    /// 播放态调用 `asset.reload` 报错；编辑态重载改动后的 GLB 副本使 `dump_lines` 哈希不变、
+    /// `PropSet` 与合并/上传缓冲顶点数与新容量精确对齐；喂入坏 GLB 或超上限 GLB 时返回 `Err` 且继续用旧网格。
+    ///
+    /// 反向验证：在 `props.rs` 的 `reload_mesh_from_bytes` 把
+    /// `Err(e) => return Err(format!("热重载校验失败：{e}")),`
+    /// 改成 `Err(e) => { self.meshes.clear(); return Err(format!("热重载校验失败：{e}")); }`
+    /// ⇒ 热重载失败时把旧网格清空导致续用顶点数归零，本判据红。
+    #[test]
+    fn asset_reload_gates_edit_mode_updates_buffers_and_preserves_old_on_failure() {
+        fn build_valid_grid_glb(tri_pairs: usize) -> Vec<u8> {
+            // 每对三角 4 顶点 + 6 索引，可精确构造任意顶点数（含 > 65_536 触发扩容）
+            let vcount = tri_pairs * 4;
+            let icount = tri_pairs * 6;
+            let mut bin = Vec::with_capacity(vcount * 12 + icount * 4);
+            for p in 0..tri_pairs {
+                let x = (p % 64) as f32 * 0.05;
+                let z = (p / 64) as f32 * 0.05;
+                for [vx, vy, vz] in [
+                    [x, 0.0f32, z],
+                    [x + 0.04, 0.0, z],
+                    [x + 0.04, 0.5, z],
+                    [x, 0.5, z],
+                ] {
+                    bin.extend_from_slice(&vx.to_le_bytes());
+                    bin.extend_from_slice(&vy.to_le_bytes());
+                    bin.extend_from_slice(&vz.to_le_bytes());
+                }
+            }
+            let idx_offset = bin.len();
+            for p in 0..tri_pairs {
+                let b = (p * 4) as u32;
+                for idx in [b, b + 1, b + 2, b, b + 2, b + 3] {
+                    bin.extend_from_slice(&idx.to_le_bytes());
+                }
+            }
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
+            let max_x = ((tri_pairs.min(64) as f32) * 0.05).max(0.05);
+            let max_z = (((tri_pairs / 64) as f32 + 1.0) * 0.05).max(0.05);
+            let json = format!(
+                r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{}}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{}}},{{"buffer":0,"byteOffset":{},"byteLength":{}}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":{},"type":"VEC3","min":[0,0,0],"max":[{max_x:.3},0.5,{max_z:.3}]}},{{"bufferView":1,"componentType":5125,"count":{},"type":"SCALAR"}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}]}}"#,
+                bin.len(),
+                idx_offset,
+                idx_offset,
+                icount * 4,
+                vcount,
+                icount
+            );
+            let mut jb = json.into_bytes();
+            while jb.len() % 4 != 0 {
+                jb.push(b' ');
+            }
+            let total = 12 + 8 + jb.len() + 8 + bin.len();
+            let mut out = Vec::with_capacity(total);
+            out.extend_from_slice(b"glTF");
+            out.extend_from_slice(&2u32.to_le_bytes());
+            out.extend_from_slice(&(total as u32).to_le_bytes());
+            out.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+            out.extend_from_slice(&jb);
+            out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+            out.extend_from_slice(&bin);
+            out
+        }
+
+        let dir = std::env::temp_dir().join(format!("rv3d_b10_reload_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("assets/props")).unwrap();
+        let copy_glb = dir.join("assets/props/barrel_metal.glb");
+        std::fs::copy("assets/props/barrel_metal.glb", &copy_glb).unwrap();
+
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        ctx.edit_mode = true;
+        ctx.scene.set_project_base_dir(Some(dir.clone()));
+
+        reg.run_command("project.new", &["reload_demo"], &mut ctx).unwrap();
+        ctx.scene.set_project_base_dir(Some(dir.clone()));
+        reg.run_command("asset.place", &["barrel_metal", "0", "0", "0"], &mut ctx)
+            .unwrap();
+        let saved_path = dir.join("project.toml");
+        reg.run_command("project.save", &[&saved_path.to_string_lossy()], &mut ctx)
+            .unwrap();
+        reg.run_command("project.load", &[&saved_path.to_string_lossy()], &mut ctx)
+            .unwrap();
+
+        let mut props = crate::engine::props::PropSet::default();
+        assert!(props.ensure_imported_mesh_with_base(
+            "assets/props/barrel_metal.glb",
+            Some(dir.as_path())
+        ));
+        let pls_old = vec![crate::engine::props::PropPlacement::new(
+            0, 0.0, 0.0, 0.0, 1.0, false,
+        )];
+        let merged_old = crate::engine::props::merge_binned(&props, &pls_old, 10.0, |_, _| 0.0);
+        let old_verts = merged_old.verts.len();
+        assert_eq!(old_verts, 654);
+
+        // 播放态必须拒接 asset.reload
+        ctx.edit_mode = false;
+        let play_err = reg
+            .run_command("asset.reload", &["barrel_metal"], &mut ctx)
+            .expect_err("播放态必须拒接 asset.reload");
+        assert!(play_err.contains("编辑态"), "错误应提示编辑态：{play_err}");
+
+        // 写回改动后的 GLB（顶点数 654 -> 66,000，跨越 65,536 触发扩容）
+        ctx.edit_mode = true;
+        let hash_before = scene_dump_hash(ctx.scene);
+        let large_glb = build_valid_grid_glb(16_500);
+        std::fs::write(&copy_glb, &large_glb).unwrap();
+
+        let reload_ok = reg
+            .run_command("asset.reload", &["barrel_metal"], &mut ctx)
+            .unwrap();
+        assert!(reload_ok.contains("verts=66000"), "{reload_ok}");
+        assert_eq!(
+            scene_dump_hash(ctx.scene),
+            hash_before,
+            "热重载后 dump_lines 哈希必须一丝不变"
+        );
+        assert_eq!(
+            ctx.reload_requests,
+            vec!["assets/props/barrel_metal.glb".to_string()]
+        );
+
+        let (rv, ri) = props
+            .reload_mesh_with_base("assets/props/barrel_metal.glb", Some(dir.as_path()))
+            .unwrap();
+        assert_eq!(rv, 66_000);
+        assert_eq!(ri, 99_000);
+        let merged_new = crate::engine::props::merge_binned(&props, &pls_old, 10.0, |_, _| 0.0);
+        assert_eq!(merged_new.verts.len(), 66_000);
+        let (growing, cap_v, cap_i) = crate::engine::renderer::plan_prop_buffer_capacity(
+            merged_new.verts.len() as u32,
+            merged_new.indices.len() as u32,
+            65_536,
+            65_536,
+            true,
+        );
+        assert!(growing);
+        assert_eq!(cap_v, 131_072);
+        assert_eq!(cap_i, 131_072);
+
+        // 喂入坏 GLB：命令层与 PropSet 层必须都返回 Err 且继续用旧网格（66,000 顶点，不能清零）
+        std::fs::write(&copy_glb, b"broken-not-a-glb").unwrap();
+        ctx.reload_requests.clear();
+        assert!(
+            reg.run_command("asset.reload", &["barrel_metal"], &mut ctx).is_err(),
+            "损坏 GLB 必须报错拒绝"
+        );
+        assert!(ctx.reload_requests.is_empty());
+        assert!(
+            props
+                .reload_mesh_with_base("assets/props/barrel_metal.glb", Some(dir.as_path()))
+                .is_err()
+        );
+        let merged_after_err = crate::engine::props::merge_binned(&props, &pls_old, 10.0, |_, _| 0.0);
+        assert_eq!(
+            merged_after_err.verts.len(),
+            66_000,
+            "失败后渲染几何必须继续沿用旧网格（66000 顶点，绝不能变 0）"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -57,12 +57,14 @@ impl GameApp {
             ctx.wave_info = Some(wave_now);
             ctx.view = Some(view);
             ctx.clipboard = Some(&mut self.editor_clipboard);
+            ctx.edit_mode = self.mode.is_edit();
             self.plugins.run_frame(&mut ctx);
             self.selections = ctx.selected_ids();
             self.selection = ctx.selection.or_else(|| self.selections.first().copied());
             self.gizmo_mode = ctx.gizmo_mode;
             self.tree_filter = ctx.tree_filter;
             let bakes = std::mem::take(&mut ctx.bake_requests);
+            let reloads = std::mem::take(&mut ctx.reload_requests);
             let focus = std::mem::take(&mut ctx.focus_to);
             let wave = std::mem::take(&mut ctx.wave_spawn);
             let proj_loaded = ctx.project_loaded;
@@ -75,6 +77,7 @@ impl GameApp {
                 self.prop_map_gen = u64::MAX;
             }
             self.apply_bake_requests(bakes);
+            self.apply_reload_requests(reloads);
             self.apply_focus(focus);
             if let Some(n) = wave {
                 self.game.force_wave(n);
@@ -85,12 +88,14 @@ impl GameApp {
         // 顺序很关键：先跑完本帧的插件系统与场景同步，再处理 AI 命令 —— 这样 AI 拿到的
         // 回执与它下一帧读到的上报是**同一个世界状态**，不会出现"命令说改了、上报还是旧的"。
         let mut pending_bakes = Vec::new();
+        let mut pending_reloads = Vec::new();
         let mut pending_focus = None;
         let mut pending_wave = None;
         if let Some(aipc) = self.aipc.as_mut() {
             // 先把要用的标量取出来（都是 Copy），避免同时借 `game` 的两块。
             let time = self.game.time;
             let dt = self.game.last_dt.max(1e-4);
+            let edit_mode = self.mode.is_edit();
             let plugins = &self.plugins;
             let view = crate::engine::gizmo::ViewInfo {
                 eye: self.camera.position(),
@@ -114,6 +119,7 @@ impl GameApp {
             ctx.wave_info = Some(wave_now);
             ctx.view = Some(view);
             ctx.clipboard = Some(&mut self.editor_clipboard);
+            ctx.edit_mode = edit_mode;
             aipc.pump(|name, args| {
                 let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
                 plugins.run_command(name, &argv, &mut ctx)
@@ -124,6 +130,7 @@ impl GameApp {
             self.gizmo_mode = ctx.gizmo_mode;
             self.tree_filter = ctx.tree_filter;
             let bakes = std::mem::take(&mut ctx.bake_requests);
+            let reloads = std::mem::take(&mut ctx.reload_requests);
             pending_focus = std::mem::take(&mut ctx.focus_to);
             pending_wave = std::mem::take(&mut ctx.wave_spawn);
             let proj_loaded = ctx.project_loaded;
@@ -133,6 +140,7 @@ impl GameApp {
                 self.prop_map_gen = u64::MAX;
             }
             pending_bakes = bakes;
+            pending_reloads = reloads;
             // 上报：机读 key=value，字段与 `RV3D_SCENE_DIAG` 的日志**同源同义**。
             let e = self.game.player_entity();
             let world = self
@@ -151,6 +159,7 @@ impl GameApp {
             ));
         }
         self.apply_bake_requests(pending_bakes);
+        self.apply_reload_requests(pending_reloads);
         self.apply_focus(pending_focus);
         if let Some(n) = pending_wave {
             self.game.force_wave(n);
@@ -177,6 +186,7 @@ impl GameApp {
                 ctx.tree_filter = self.tree_filter;
                 ctx.view = Some(view);
                 ctx.clipboard = Some(&mut self.editor_clipboard);
+                ctx.edit_mode = self.mode.is_edit();
                 for one in cmd.split(';') {
                     let mut it = one.split_whitespace();
                     let name = it.next().unwrap_or("");
@@ -195,6 +205,7 @@ impl GameApp {
                 self.gizmo_mode = ctx.gizmo_mode;
                 self.tree_filter = ctx.tree_filter;
                 let bakes = std::mem::take(&mut ctx.bake_requests);
+                let reloads = std::mem::take(&mut ctx.reload_requests);
                 let focus = std::mem::take(&mut ctx.focus_to);
                 let proj_loaded = ctx.project_loaded;
                 drop(ctx);
@@ -203,6 +214,7 @@ impl GameApp {
                     self.prop_map_gen = u64::MAX;
                 }
                 self.apply_bake_requests(bakes);
+                self.apply_reload_requests(reloads);
                 self.apply_focus(focus);
             }
         }

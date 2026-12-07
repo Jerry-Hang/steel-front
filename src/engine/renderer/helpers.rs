@@ -554,6 +554,25 @@ pub(crate) fn prop_buffer_growth_needed(
 ) -> bool {
     !mapped_ok || need_v > cap_v || need_i > cap_i
 }
+
+/// 规划热重载或重传时的道具缓冲目标容量：仅在超出当前容量或未映射时按 2 的幂向上扩容。
+pub(crate) fn plan_prop_buffer_capacity(
+    need_v: u32,
+    need_i: u32,
+    cur_cap_v: u32,
+    cur_cap_i: u32,
+    mapped_ok: bool,
+) -> (bool, u32, u32) {
+    if prop_buffer_growth_needed(need_v, cur_cap_v, need_i, cur_cap_i, mapped_ok) {
+        (
+            true,
+            need_v.next_power_of_two().max(65_536),
+            need_i.next_power_of_two().max(65_536),
+        )
+    } else {
+        (false, cur_cap_v, cur_cap_i)
+    }
+}
 /// 启动时要不要构建 PT 常驻资源（纯函数，可单测）。
 ///
 /// 🔴 2026-09-25 修：`RV3D_PT_LIVE=1` 自称"强制开"，但它**只**改 `pt_live_enabled`，
