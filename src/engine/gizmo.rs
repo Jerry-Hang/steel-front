@@ -526,7 +526,7 @@ pub fn mouse_drag_translate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::scene::{EntityId, Scene, Transform};
+    use crate::engine::scene::{Scene, Transform};
 
     fn approx(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4

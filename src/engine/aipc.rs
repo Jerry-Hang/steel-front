@@ -313,7 +313,7 @@ mod tests {
     fn aipc_roundtrip_executes_commands_via_main_thread_channel() {
         let mut server = AiServer::start(0).expect("应能绑定 127.0.0.1:0");
         let addr = format!("127.0.0.1:{}", server.port);
-        let mut c = Client::connect(&addr).expect("应能连上");
+        let c = Client::connect(&addr).expect("应能连上");
         c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut r = BufReader::new(c.try_clone().unwrap());
         let mut line = String::new();

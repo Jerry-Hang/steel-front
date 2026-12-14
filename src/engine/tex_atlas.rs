@@ -491,7 +491,7 @@ mod tests {
                 geo.extend_from_slice(&f.to_le_bytes());
             }
         }
-        let uv_len = geo.len() - uv_off;
+        let _uv_len = geo.len() - uv_off;
         let idx_off = geo.len();
         for i in idx {
             geo.extend_from_slice(&i.to_le_bytes());
