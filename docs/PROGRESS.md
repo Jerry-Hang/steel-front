@@ -8144,3 +8144,30 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 （+rdv 1）/ 测试编译 **0 警告**；`spv_check`、`judge_audit`（含 `--self-test`）、`repo_consistency`（含 `--self-test`）、
 `inject_check --self-test`、`cjk_cover_check`、`commit_guard --scan .` 全过。Windows 测试总数 1153 vs Linux 1160
 （差 7 = 平台门控测试，`cfg(unix/target_os)` 76 处），非漏测。`AGENTS.md` 58,346 B / 65,536（余量 7,190）。
+
+### 2026-12-14（发行版 v0.3.0 Windows）：引擎化 15 批进发行包 + 启动器更新（编辑器入口 / 玩家路径环境 / 警告清零）
+
+距 v0.2.0（11-22）三周，把 144 个引擎化提交（编辑器 / AIPC 71 命令 / 骨骼蒙皮与动画 / 预制体等）打进
+**v0.3.0** 发行包（`release_dist` 55.6 MB → zip **39.18 MB**、119 项）。
+
+- **启动器 v0.3.0**（`launcher/`）：
+  - 新增「编辑器」按钮：`RV3D_EDIT=1` + `RV3D_AUTOSTART=1`（跳过开始菜单直接进编辑态）；「启动游戏」固定
+    播放态（清掉 `RV3D_EDIT`）。两个变量只在 CreateProcess 时生效，返回前恢复；
+  - **玩家路径环境**：启动器此前直接 `CreateProcessW(steel-front.exe)` 没设任何环境变量 ⇒ 用户拿到的是
+    引擎默认 `IMMEDIATE`（真实显示器持续撕裂）+ 失焦不限帧（实测会拖垮桌面）。现与 `SteelFront.bat`
+    对齐：默认设 `RV3D_PRESENT_MODE=mailbox`、`RV3D_BG_FPS=20`（不覆盖用户已设值）；
+  - 标题/副标题显示版本 `v0.3.0`；**编译警告 59 → 0**（`#![allow(non_snake_case, static_mut_refs)]` +
+    删死代码：未用 extern/常量、`res_paths`、`verify_install`、`GdiplusShutdown`、未读 `App.hwnd`）；
+  - `release_assets\联机主机.bat` / `联机加入.bat` 也补上上述两个默认项。
+- **修上一版遗留**：`release_dist\README.txt` 里两个中文 bat 名是乱码（`make_release.ps1` 含中文字面量，
+  PS 5.1 按 GBK 读无 BOM 脚本）。改成 **ASCII-only**：bat 名从 `release_assets\` 目录动态读取
+  （按内容识别 host/join 描述），README.txt 用 UTF-8 无 BOM 写；zip 内 2 个中文条目 UTF-8 标志仍在。
+- 版本号 `0.2.0 → 0.3.0`（主 crate + 启动器）。
+- **自检（用发行包里的 exe）**：游戏模式 `RV3D_HEADLESS=1 RV3D_AUTOSTART=1 RV3D_SHOT_AT=7
+  RV3D_EXIT_AFTER=12` + 模拟启动器环境 `RV3D_PRESENT_MODE=mailbox RV3D_BG_FPS=20` ⇒ exit 0 / 正常退出 /
+  visible=18011/18011 / fps=19.9（BG_FPS=20 生效）；编辑器模式 `RV3D_EDIT=1 RV3D_AUTOSTART=1` ⇒ exit 0 /
+  `editor: 切到自由相机`；证据图 `screenshots\release_v0.3.0_headless_{game,editor}_*.png`。
+  启动器 GUI 冒烟：窗口标题 `钢铁前线 Steel Front - 启动器 v0.3.0` ✓。
+
+验收：`cargo build --release` 0 警告 / `cargo test --release` 1148 passed + 4 ignored / 测试编译 0 警告 /
+启动器 build 0 警告 / 6 道 Python 闸门全过 / zip `launcher=True game=True`、119 项。
