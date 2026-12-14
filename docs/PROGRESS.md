@@ -8119,3 +8119,28 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
   - 3 对 `A/A`（`new` vs `new`）：`newA=11.70 fps (极差 0.9%)`, `newB=11.50 fps (极差 0.9%)`，配对差中位数 **`-0.10 fps (-0.85%)`**；
   - 5 对 `A/B`（`base_1d181cb` vs `after`）：**`after` 中位 `11.60 fps`**（`[11.50, 11.40, 11.70, 11.70, 11.60]`，极差 `2.6%`） vs **`base (1d181cb)` 中位 `11.60 fps`**（`[11.60, 11.60, 11.60, 11.60, 11.70]`，极差 `0.9%`），配对差中位数 **`-0.10 fps (-0.86% of base)`**（`2/5` 对偏向 after，与 A/A 底噪绝对值相同，零性能退化）。
 - **门禁与收尾状态**：`AGENTS.md` 更新为 **71** 条生产命令（`grep -c add_command = 74`、`57,686 B`）与 `claim_coverage 239 / 241`；`cargo build --release` **0 警告**、`cargo test --release` 实测 **1156 passed（lib 1155 + rdv 1）、0 failed、4 pre-existing ignored**；`cjk_cover_check` / `commit_guard --scan .` / `judge_audit`（含 `--self-test`）/ `inject_check --self-test` / `spv_check`（含 `--self-test`）/ `repo_consistency`（含 `--self-test`）/ `audit_vk_resources` 全通过（0 新增未跟踪文件，未执行 `git commit` / `git push`）；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「本机不适用」**。
+
+### 2026-12-14（Windows 同步）：拉取 Linux 引擎化 144 提交 + 修 4 类 Windows 平台回归
+
+Linux 侧 2026-11-22 → 12-14 共 **144 个提交**（114 文件 +33,298/−928；引擎化第 1–15 批：编辑器 / AIPC 71 条命令 /
+gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。Windows 原生验收发现并修掉 4 类平台问题：
+
+1. **4 条 Python 闸门判据在 Windows 全红**（`spv_check` / `repo_consistency` ×2 / `inject_check`）：
+   - `tests_geom.rs` 7 处 `Command::new("python3")`：Windows 官方 Python 只有 `python`、没有 `python3` 别名 ⇒ `rc=9009`。
+     新增 `python_program()`（windows → `python`，其余 → `python3`）并全部改用它；
+   - `tools/inject_check.py --self-test` 的假 cargo 是 PATH 里的 shebang 脚本（`bin/cargo` + `PATH=bin:…`）：
+     Windows 的 CreateProcess 只解析 `.exe` ⇒ 找不到；且 `text=True` 按 UTF-8 解码 cargo 的中文 GBK 输出时
+     `UnicodeDecodeError`（stdout=None）。改为 `INJECT_CHECK_CARGO_CMD`（JSON 数组，自检注入
+     `[sys.executable, fake_cargo.py]`）+ 所有 `subprocess.run` 加 `encoding="utf-8", errors="replace"`，
+     子进程设 `PYTHONUTF8=1`；
+2. **测试目标 4 条编译警告**（"测试编译 0 警告"红线）：`gizmo.rs` 未用 `EntityId`、`aipc.rs` / `plugin.rs` 多余 `mut`、
+   `tex_atlas.rs` 未用 `uv_len`。清掉（`let _uv_len`）；
+3. 我加的中文注释里用了「闸」（U+95F8）不在字模表 ⇒ CJK 守门红（`source_cjk_codepoints_all_have_glyphs`）。
+   按规则**改文案**（闸门→工具），未加字模（闸门本身工作正常，是它抓到的）；
+4. **SPV 跨平台一致性**：Windows 重新生成后 `assets/*.spv` 与 Linux 入库版本**逐字节一致**（构建后 `git status` 干净，
+   `spv_manifest.txt` 8 项全匹配）。
+
+验收（Windows 原生）：`cargo build --release` **0 代码警告** / `cargo test --release` **1148 passed + 4 ignored**
+（+rdv 1）/ 测试编译 **0 警告**；`spv_check`、`judge_audit`（含 `--self-test`）、`repo_consistency`（含 `--self-test`）、
+`inject_check --self-test`、`cjk_cover_check`、`commit_guard --scan .` 全过。Windows 测试总数 1153 vs Linux 1160
+（差 7 = 平台门控测试，`cfg(unix/target_os)` 76 处），非漏测。`AGENTS.md` 58,346 B / 65,536（余量 7,190）。
