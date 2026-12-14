@@ -22,6 +22,7 @@
 """
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -33,6 +34,19 @@ ROOT = Path(os.environ.get("INJECT_CHECK_ROOT") or Path(__file__).resolve().pare
 MANIFEST = ROOT / "tools" / "injections.txt"
 REPORT = ROOT / "tools" / "injections_report.txt"
 BUILD_ARTIFACT_SOURCES = {"build.rs", "build_spv_rt.rs"}
+
+
+def cargo_command():
+    """运行 cargo 的命令前缀；`INJECT_CHECK_CARGO_CMD`（JSON 数组）可覆盖，供自检注入假 cargo。
+
+    为什么不用"往 PATH 里放一个假 `cargo` 脚本"：Windows 的 CreateProcess 只解析 `.exe`，
+    带 shebang 的脚本与 `.cmd` 都不被 `subprocess.run(["cargo", ...])` 找到 ⇒ 自检会误跑到
+    真实 cargo。改成显式命令前缀后，两个平台走同一条路径。
+    """
+    raw = os.environ.get("INJECT_CHECK_CARGO_CMD")
+    if raw:
+        return list(json.loads(raw))
+    return ["cargo"]
 
 
 def collect_artifact_paths(root=ROOT):
@@ -77,8 +91,9 @@ def should_rebuild_artifacts(rel, pre_hashes, mid_hashes):
 def rebuild_artifacts(root=ROOT):
     """恢复源码后重建 release 生成物（刷新 build.rs 产出的 assets/*.spv）。"""
     p = subprocess.run(
-        ["cargo", "build", "--release"],
+        cargo_command() + ["build", "--release"],
         cwd=root, capture_output=True, text=True, timeout=1800,
+        encoding="utf-8", errors="replace",
     )
     if p.returncode != 0:
         tail = "\n".join((p.stdout + p.stderr).splitlines()[-8:])
@@ -114,8 +129,9 @@ def load(manifest):
 def run_test(name):
     """跑单个测试，返回 (是否通过, 摘要)。"""
     p = subprocess.run(
-        ["cargo", "test", "--release", "--", name],
+        cargo_command() + ["test", "--release", "--", name],
         cwd=ROOT, capture_output=True, text=True, timeout=1800,
+        encoding="utf-8", errors="replace",
     )
     out = p.stdout + p.stderr
     passed = "test result: ok." in out
@@ -218,7 +234,9 @@ def self_test():
         subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
         subprocess.run(["git", "add", "."], cwd=tmp, check=True)
 
-        fake_cargo = tmp / "bin" / "cargo"
+        # 假 cargo 用"Python 脚本 + 显式命令前缀"而不是 PATH 里的可执行文件：
+        # Windows 的 CreateProcess 不解析 shebang / `.cmd`（详见 cargo_command 注释）。
+        fake_cargo = tmp / "bin" / "fake_cargo.py"
         fake_cargo.write_text(
             """#!/usr/bin/env python3
 import os, sys
@@ -244,9 +262,10 @@ sys.exit(0)
 """,
             encoding="utf-8",
         )
-        fake_cargo.chmod(0o755)
         env = os.environ.copy()
-        env["PATH"] = f"{tmp / 'bin'}:{env.get('PATH', '')}"
+        env["INJECT_CHECK_CARGO_CMD"] = json.dumps([sys.executable, str(fake_cargo)])
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
         env["INJECT_CHECK_ROOT"] = str(tmp)
         script = str(Path(__file__).resolve())
 
@@ -255,7 +274,8 @@ sys.exit(0)
             encoding="utf-8",
         )
         p_ok = subprocess.run(
-            [sys.executable, script], cwd=tmp, env=env, capture_output=True, text=True
+            [sys.executable, script], cwd=tmp, env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
         )
         assert p_ok.returncode == 0, f"正常恢复重编应返回 0，实际 {p_ok.returncode}:\n{p_ok.stdout}{p_ok.stderr}"
         assert "rebuilt=yes spv_sha256=MATCH" in p_ok.stdout, p_ok.stdout
@@ -264,7 +284,8 @@ sys.exit(0)
         env_bad = env.copy()
         env_bad["SELF_TEST_SKIP_REBUILD"] = "1"
         p_bad = subprocess.run(
-            [sys.executable, script], cwd=tmp, env=env_bad, capture_output=True, text=True
+            [sys.executable, script], cwd=tmp, env=env_bad, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
         )
         assert p_bad.returncode == 2, f"恢复未重编导致 spv 失配必须退出 2，实际 {p_bad.returncode}:\n{p_bad.stdout}{p_bad.stderr}"
         assert "assets/triangle.frag.spv" in (p_bad.stdout + p_bad.stderr), p_bad.stdout
@@ -277,7 +298,8 @@ sys.exit(0)
         env_rt = env.copy()
         env_rt["SELF_TEST_MUTATE_RT"] = "1"
         p_rt = subprocess.run(
-            [sys.executable, script], cwd=tmp, env=env_rt, capture_output=True, text=True
+            [sys.executable, script], cwd=tmp, env=env_rt, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
         )
         assert p_rt.returncode == 2, f"assets/rt/*.spv 失配必须退出 2，实际 {p_rt.returncode}:\n{p_rt.stdout}{p_rt.stderr}"
         assert "assets/rt/pt_panorama.spv" in (p_rt.stdout + p_rt.stderr), p_rt.stdout
@@ -346,7 +368,8 @@ def main():
         try:
             # 双保险：文件确实变了
             diff = subprocess.run(
-                ["git", "diff", "--stat", rel], cwd=ROOT, capture_output=True, text=True
+                ["git", "diff", "--stat", rel], cwd=ROOT, capture_output=True, text=True,
+                encoding="utf-8", errors="replace",
             ).stdout.strip()
             if not diff:
                 status_note = ("NO-OP", "git diff 为空")
