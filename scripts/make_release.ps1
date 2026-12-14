@@ -7,12 +7,12 @@
 #  Usage:
 #     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make_release.ps1
 #     ... -SkipBuild            reuse target\release\*.exe
-#     ... -Version v0.2.0       override the version printed in README/zip name
+#     ... -Version v0.3.0       override the version printed in README/zip name
 #
 #  Output layout (matches the launcher's expectations and the v0.1.0 package):
 #     release_dist\SteelFrontLauncher.exe
 #     release_dist\README.txt  README.md  LICENSE
-#     release_dist\game\steel-front.exe  rdv.exe  assets\  logs\  联机主机.bat  联机加入.bat
+#     release_dist\game\steel-front.exe  rdv.exe  assets\  logs\  <multiplayer bat files>
 #
 #  The zip itself is produced by scripts\package_windows_zip.ps1 (root entries
 #  must stay exactly like this folder: the launcher's updater looks for game\).
@@ -76,23 +76,38 @@ $readme += "Steel Front - portable build ($Version, $(Get-Date -Format 'yyyy-MM-
 $readme += '================================================='
 $readme += ''
 $readme += '1. Run SteelFrontLauncher.exe (first run shows the install wizard).'
-$readme += '2. The launcher copies game\ to a folder of your choice and creates a desktop shortcut.'
-$readme += '3. Or run game\steel-front.exe directly (portable: keep assets\ next to the exe).'
+$readme += '2. "Start Game" launches the game; "Editor" launches the engine editor (RV3D_EDIT=1).'
+$readme += '3. The launcher copies game\ to a folder of your choice and creates a desktop shortcut.'
+$readme += '4. Or run game\steel-front.exe directly (portable: keep assets\ next to the exe).'
+$readme += ''
+$readme += 'The launcher sets RV3D_PRESENT_MODE=mailbox and RV3D_BG_FPS=20 (tear-free present,'
+$readme += 'background frame cap) unless you override them in the environment.'
 $readme += ''
 $readme += 'Multiplayer:'
-$readme += '  game\联机主机.bat   host on 0.0.0.0:27015'
-$readme += '  game\联机加入.bat   join a host (asks for IP:port)'
+$bats = @()
+if (Test-Path $relAssets) {
+    $bats = @(Get-ChildItem $relAssets -Filter '*.bat' | Sort-Object Name)
+}
+foreach ($b in $bats) {
+    $txt = Get-Content $b.FullName -Raw -Encoding UTF8
+    $desc = if ($txt -match 'RV3D_NET=server') { 'host on 0.0.0.0:27015' }
+            elseif ($txt -match 'RV3D_NET=client') { 'join a host (asks for IP:port)' }
+            else { 'multiplayer helper' }
+    $readme += ('  game\' + $b.Name + '   ' + $desc)
+}
 $readme += '  game\rdv.exe         tiny UDP rendezvous for NAT punching (optional)'
 $readme += ''
 $readme += 'Settings are written to %USERPROFILE%\.steel_front.cfg on first run.'
 $readme += 'Controls and troubleshooting: README.md (Chinese).'
 $readme += 'Feedback: https://github.com/Jerry-Hang/steel-front/issues/new'
-Set-Content -Path (Join-Path $dist 'README.txt') -Encoding UTF8 -Value $readme
+# UTF-8 without BOM (PS 5.1 Set-Content -Encoding UTF8 would add a BOM).
+[IO.File]::WriteAllLines((Join-Path $dist 'README.txt'), [string[]]$readme, (New-Object Text.UTF8Encoding($false)))
 
 Write-Host '[4/4] sanity checks'
 $need = @(
     'SteelFrontLauncher.exe',
     'game\steel-front.exe',
+    'game\rdv.exe',
     'game\assets\mesh.spv',
     'game\assets\triangle.frag.spv',
     'game\assets\maps\index.toml',

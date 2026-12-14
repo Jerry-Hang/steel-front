@@ -5,6 +5,8 @@ cd /d "%~dp0"
 set RV3D_NET=server
 set RV3D_NET_ADDR=0.0.0.0:27015
 set RV3D_AUTOSTART=1
+if not defined RV3D_PRESENT_MODE set "RV3D_PRESENT_MODE=mailbox"
+if not defined RV3D_BG_FPS set "RV3D_BG_FPS=20"
 start "" steel-front.exe
 echo.
 echo Steel Front host started on UDP 27015 (all interfaces).
