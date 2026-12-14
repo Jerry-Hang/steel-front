@@ -3721,6 +3721,16 @@ fn atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored() {
     );
 }
 
+/// 本仓的工具脚本是 Python 写的：Unix 上标准名是 `python3`，而 Windows 的官方安装器只提供
+/// `python`（没有 `python3` 这个别名）⇒ 按平台取名；改这里时两个平台的判据都要能跑。
+fn python_program() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
 /// 🔴 第 10 批任务 1（`inject_check.py` 构建产物闭环自检）：
 /// 注入改写 `build.rs` / `assets/rt/*.glsl` 并在恢复后触发重编，校验所有 `assets/*.spv` 与
 /// `assets/rt/*.spv` 的 SHA-256；若恢复路径未重编导致产物失配，必须点名文件并退出 2。
@@ -3729,10 +3739,10 @@ fn atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored() {
 /// 改成 `return 0  # spv_sha256_mismatch` ⇒ `.spv` 哈希失配时不再退出 2，本判据红。
 #[test]
 fn inject_check_rebuilds_and_fails_with_exit_2_on_spv_mismatch() {
-    let out = std::process::Command::new("python3")
+    let out = std::process::Command::new(python_program())
         .args(["tools/inject_check.py", "--self-test"])
         .output()
-        .expect("执行 python3 tools/inject_check.py --self-test 失败");
+        .expect("执行 python tools/inject_check.py --self-test 失败");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -3753,7 +3763,7 @@ fn inject_check_rebuilds_and_fails_with_exit_2_on_spv_mismatch() {
 /// 改成 `if False:` ⇒ 经 `judge_audit.py` 检查 `.spv` 漂移时不再返回 1，本判据红。
 #[test]
 fn spv_check_detects_manifest_drift_and_missing_manifest_as_distinct_states() {
-    let out = std::process::Command::new("python3")
+    let out = std::process::Command::new(python_program())
         .args(["tools/spv_check.py", "--self-test"])
         .output()
         .expect("执行 python3 tools/spv_check.py --self-test 失败");
@@ -3797,7 +3807,7 @@ fn spv_check_detects_manifest_drift_and_missing_manifest_as_distinct_states() {
     std::fs::copy("tools/spv_manifest.txt", tmp.join("tools/spv_manifest.txt")).unwrap();
 
     let run_judge = || {
-        std::process::Command::new("python3")
+        std::process::Command::new(python_program())
             .arg("tools/judge_audit.py")
             .env("JUDGE_AUDIT_ROOT", &tmp)
             .output()
@@ -3847,7 +3857,7 @@ fn spv_check_detects_manifest_drift_and_missing_manifest_as_distinct_states() {
 /// 2（缺 cargo 或缺清单）三种退出态，且 `judge_audit --consistency` 面对缺失 `Cargo.toml` 目录返回 2。
 #[test]
 fn repo_consistency_detects_spv_drift_and_missing_cargo() {
-    let out = std::process::Command::new("python3")
+    let out = std::process::Command::new(python_program())
         .args(["tools/repo_consistency.py", "--self-test"])
         .output()
         .expect("运行 repo_consistency.py --self-test 失败");
@@ -3879,7 +3889,7 @@ fn repo_consistency_detects_spv_drift_and_missing_cargo() {
         }
     }
     std::fs::copy("tools/spv_manifest.txt", tmp.join("tools/spv_manifest.txt")).unwrap();
-    let miss = std::process::Command::new("python3")
+    let miss = std::process::Command::new(python_program())
         .arg("tools/repo_consistency.py")
         .env("REPO_CONSISTENCY_ROOT", &tmp)
         .output()
@@ -3890,7 +3900,7 @@ fn repo_consistency_detects_spv_drift_and_missing_cargo() {
         "缺少 Cargo.toml 时 repo_consistency 必须退出 2：\n{}",
         String::from_utf8_lossy(&miss.stdout)
     );
-    let judge_miss = std::process::Command::new("python3")
+    let judge_miss = std::process::Command::new(python_program())
         .args(["tools/judge_audit.py", "--consistency"])
         .env("JUDGE_AUDIT_ROOT", &tmp)
         .output()
@@ -3912,7 +3922,7 @@ fn repo_consistency_detects_spv_drift_and_missing_cargo() {
 /// 改为 `if False:` ⇒ 构建后 `assets/` 仍非空时漏放为 0，本判据立即红。
 #[test]
 fn repo_consistency_allows_single_run_recovery_and_rejects_dirty_assets_after_build() {
-    let out = std::process::Command::new("python3")
+    let out = std::process::Command::new(python_program())
         .args(["tools/repo_consistency.py", "--self-test"])
         .output()
         .expect("运行 repo_consistency.py --self-test 失败");
