@@ -1,6 +1,5 @@
 //! 自动更新：GitHub releases API 检查 + curl 下载 + 解压替换
 use std::os::windows::process::CommandExt;
-use std::ffi::c_void;
 
 const REPO: &str = "Jerry-Hang/steel-front";
 

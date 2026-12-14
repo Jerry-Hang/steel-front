@@ -16,7 +16,6 @@ struct GdiplusStartupInput {
 #[link(name = "gdiplus")]
 extern "system" {
     fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: *mut c_void) -> GpStatus;
-    fn GdiplusShutdown(token: usize);
     fn GdipLoadImageFromFile(filename: *const u16, image: *mut *mut c_void) -> GpStatus;
     fn GdipGetImageWidth(image: *mut c_void, width: *mut u32) -> GpStatus;
     fn GdipGetImageHeight(image: *mut c_void, height: *mut u32) -> GpStatus;

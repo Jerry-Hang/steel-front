@@ -57,8 +57,3 @@ pub fn install_to(dest: &str) -> Result<(), String> {
     }
     Err("未找到安装源（启动器旁需有 game/ 文件夹或 game.zip）".to_string())
 }
-
-/// 检查目标路径是否已可玩
-pub fn verify_install(dest: &str) -> bool {
-    std::path::Path::new(&format!("{}\\steel-front.exe", dest)).exists()
-}

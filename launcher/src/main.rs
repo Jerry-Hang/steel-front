@@ -1,8 +1,11 @@
 //! 钢铁前线启动器（零依赖 Win32 原生 GUI）
-//! 功能：启动 / 安装向导 / 自动更新 / 桌面快捷方式 / 反馈 / 壁纸(用户选图) / 资源路径导向
+//! 功能：启动（游戏/编辑器） / 安装向导 / 自动更新 / 桌面快捷方式 / 反馈 / 壁纸(用户选图) / 资源路径导向
 
 #![cfg(windows)]
 #![windows_subsystem = "windows"]
+// 单线程 Win32 GUI：结构体字段名照系统头文件保留（non_snake_case），
+// APP 全局状态只在主线程访问（static_mut_refs）。其余警告一条不留。
+#![allow(non_snake_case, static_mut_refs)]
 
 mod config;
 mod install;
@@ -39,8 +42,6 @@ const ES_AUTOHSCROLL: u32 = 0x0080;
 const SW_SHOWNORMAL: i32 = 1;
 const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
-const IMAGE_BITMAP: u32 = 0;
-const LR_LOADFROMFILE: u32 = 0x0010;
 
 const ID_BTN_START: i32 = 1001;
 const ID_BTN_FEEDBACK: i32 = 1003;
@@ -67,6 +68,8 @@ const ID_BTN_SAVE: i32 = 1021;
 const ID_BTN_INSTALL: i32 = 1022;
 const ID_BTN_INSTALL_BROWSE: i32 = 1023;
 const ID_EDIT_INSTALL: i32 = 1024;
+// 编辑器入口（引擎化后：RV3D_EDIT=1 进入编辑态）
+const ID_BTN_EDITOR: i32 = 1025;
 
 #[link(name = "user32")]
 extern "system" {
@@ -87,10 +90,8 @@ extern "system" {
     fn GetWindowTextW(h: HWND, buf: *mut u16, len: i32) -> i32;
     fn BeginPaint(h: HWND, ps: *mut PAINTSTRUCT) -> HDC;
     fn EndPaint(h: HWND, ps: *const PAINTSTRUCT) -> i32;
-    fn GetWindowRect(h: HWND, rect: *mut RECT) -> i32;
     fn GetClientRect(h: HWND, rect: *mut RECT) -> i32;
     fn MessageBoxW(h: HWND, text: LPCWSTR, caption: LPCWSTR, ty: u32) -> i32;
-    fn LoadImageW(inst: *mut c_void, name: LPCWSTR, ty: u32, w: i32, h: i32, flags: u32) -> *mut c_void;
     fn InvalidateRect(h: HWND, rect: *const c_void, erase: i32) -> i32;
 }
 
@@ -127,7 +128,6 @@ extern "system" {
         si: *const STARTUPINFO, pi: *mut PROCESS_INFORMATION,
     ) -> i32;
     fn CloseHandle(h: *mut c_void) -> i32;
-    fn GetModuleFileNameW(m: *mut c_void, buf: *mut u16, size: u32) -> u32;
     fn GetModuleHandleW(name: LPCWSTR) -> HINSTANCE;
 }
 
@@ -181,7 +181,6 @@ fn wstr(s: &str) -> Vec<u16> {
 
 struct App {
     page: i32,
-    hwnd: HWND,
     // 主页控件
     home: Vec<HWND>,
     h_edit_path: HWND,
@@ -234,6 +233,70 @@ fn switch_page(page: i32) {
     }
 }
 
+/// 玩家路径环境变量：与 `SteelFront.bat` 对齐（引擎默认值对基准测试友好、对真人不友好）。
+/// - `RV3D_PRESENT_MODE=mailbox`：引擎默认 IMMEDIATE 在真实显示器上持续撕裂；
+/// - `RV3D_BG_FPS=20`：失焦后不再以全速抢 GPU（实测会把桌面拖到像卡死）。
+/// 用户已显式设置过的值不覆盖。
+fn set_default_env(key: &str, value: &str) {
+    if std::env::var_os(key).is_none() {
+        std::env::set_var(key, value);
+    }
+}
+
+/// 启动游戏（`edit_mode = false`）或编辑器（`edit_mode = true`）。
+///
+/// 编辑器 = `RV3D_EDIT=1` + `RV3D_AUTOSTART=1`（跳过开始菜单直接进编辑态关卡）。
+/// 这两个变量只在本次 CreateProcess 时生效，返回前恢复，不影响同一启动器进程里的后续启动。
+fn launch_game(edit_mode: bool) {
+    if !config::game_installed() {
+        set_status("未检测到游戏，请先安装或设置路径");
+        return;
+    }
+    set_default_env("RV3D_PRESENT_MODE", "mailbox");
+    set_default_env("RV3D_BG_FPS", "20");
+
+    let prev_edit = std::env::var_os("RV3D_EDIT");
+    let prev_auto = std::env::var_os("RV3D_AUTOSTART");
+    if edit_mode {
+        std::env::set_var("RV3D_EDIT", "1");
+        std::env::set_var("RV3D_AUTOSTART", "1");
+    } else {
+        // 普通"启动游戏"固定走播放态（即使启动器自身环境里带了 RV3D_EDIT）。
+        std::env::remove_var("RV3D_EDIT");
+    }
+
+    let exe = wstr(&config::game_exe());
+    let mut si = unsafe { std::mem::zeroed::<STARTUPINFO>() };
+    si.cb = std::mem::size_of::<STARTUPINFO>() as u32;
+    let mut pi = unsafe { std::mem::zeroed::<PROCESS_INFORMATION>() };
+    let dir = wstr(&config::game_dir());
+    let ok = unsafe {
+        CreateProcessW(
+            exe.as_ptr(), ptr::null_mut(), ptr::null(), ptr::null(),
+            0, 0, ptr::null(), dir.as_ptr(), &si, &mut pi,
+        )
+    };
+
+    match prev_edit {
+        Some(v) => std::env::set_var("RV3D_EDIT", v),
+        None => std::env::remove_var("RV3D_EDIT"),
+    }
+    match prev_auto {
+        Some(v) => std::env::set_var("RV3D_AUTOSTART", v),
+        None => std::env::remove_var("RV3D_AUTOSTART"),
+    }
+
+    if ok != 0 {
+        unsafe {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        set_status(if edit_mode { "编辑器已启动（RV3D_EDIT=1）" } else { "游戏已启动" });
+    } else {
+        set_status("启动失败：请检查游戏路径");
+    }
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
         WM_PAINT => {
@@ -273,28 +336,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         WM_COMMAND => {
             let id = (wp & 0xFFFF) as i32;
             match id {
-                ID_BTN_START => {
-                    if config::game_installed() {
-                        let exe = wstr(&config::game_exe());
-                        let mut si = std::mem::zeroed::<STARTUPINFO>();
-                        si.cb = std::mem::size_of::<STARTUPINFO>() as u32;
-                        let mut pi = std::mem::zeroed::<PROCESS_INFORMATION>();
-                        let dir = wstr(&config::game_dir());
-                        let ok = CreateProcessW(
-                            exe.as_ptr(), ptr::null_mut(), ptr::null(), ptr::null(),
-                            0, 0, ptr::null(), dir.as_ptr(), &si, &mut pi,
-                        );
-                        if ok != 0 {
-                            CloseHandle(pi.hThread);
-                            CloseHandle(pi.hProcess);
-                            set_status("游戏已启动");
-                        } else {
-                            set_status("启动失败：请检查游戏路径");
-                        }
-                    } else {
-                        set_status("未检测到游戏，请先安装或设置路径");
-                    }
-                }
+                ID_BTN_START => launch_game(false),
+                ID_BTN_EDITOR => launch_game(true),
                 ID_BTN_BROWSE | ID_BTN_INSTALL_BROWSE => {
                     let is_install = id == ID_BTN_INSTALL_BROWSE;
                     let title = wstr("选择游戏安装目录");
@@ -435,7 +478,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
 
 /// 文件选择对话框（壁纸图片）——GetOpenFileName 简化：用文件对话框需要 commdlg，
 /// 这里用系统 PowerShell 的 OpenFileDialog 替代（零依赖）
-fn pick_image_file(hwnd: HWND) -> Option<String> {
+fn pick_image_file(_hwnd: HWND) -> Option<String> {
     let ps = "$d=New-Object Windows.Forms.OpenFileDialog;$d.Filter='图片 (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp';if($d.ShowDialog() -eq [Windows.Forms.DialogResult]::OK){$d.FileName}else{''}";
     let out = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms;", ps])
@@ -498,7 +541,7 @@ fn main() {
         };
         RegisterClassW(&wc);
 
-        let title = wstr("钢铁前线 Steel Front - 启动器");
+        let title = wstr(&format!("钢铁前线 Steel Front - 启动器 v{}", env!("CARGO_PKG_VERSION")));
         let hwnd = CreateWindowExW(
             0, class.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             100, 60, 760, 520, ptr::null_mut(), ptr::null_mut(), inst, ptr::null_mut(),
@@ -529,13 +572,18 @@ fn main() {
         };
 
         // ---- 主页 ----
-        let lbl_title = create_static(ID_LBL_TITLE, "钢铁前线 启动器", 24, 20, 400, 30);
+        let lbl_title = create_static(
+            ID_LBL_TITLE,
+            &format!("钢铁前线 启动器  v{}", env!("CARGO_PKG_VERSION")),
+            24, 20, 400, 30,
+        );
         let edit_path = create_edit(ID_EDIT_PATH, 24, 80, 540, 26);
         let browse = create_btn(ID_BTN_BROWSE, "浏览...", 580, 80, 110, 26);
-        let start = create_btn(ID_BTN_START, "启动游戏", 24, 140, 160, 44);
-        let feedback = create_btn(ID_BTN_FEEDBACK, "反馈 Bug", 196, 140, 110, 44);
-        let update = create_btn(ID_BTN_UPDATE, "检查更新", 318, 140, 120, 44);
-        let settings = create_btn(ID_BTN_SETTINGS, "设置", 450, 140, 90, 44);
+        let start = create_btn(ID_BTN_START, "启动游戏", 24, 140, 150, 44);
+        let editor = create_btn(ID_BTN_EDITOR, "编辑器", 186, 140, 110, 44);
+        let feedback = create_btn(ID_BTN_FEEDBACK, "反馈 Bug", 308, 140, 110, 44);
+        let update = create_btn(ID_BTN_UPDATE, "检查更新", 430, 140, 120, 44);
+        let settings = create_btn(ID_BTN_SETTINGS, "设置", 562, 140, 90, 44);
         let shortcut_btn = create_btn(ID_BTN_SHORTCUT, "创建桌面快捷方式", 24, 200, 190, 36);
         let status = create_static(ID_LBL_STATUS, "就绪", 24, 250, 640, 24);
 
@@ -562,7 +610,7 @@ fn main() {
         let btn_install = create_btn(ID_BTN_INSTALL, "开始安装", 24, 140, 160, 44);
 
         // 组装页面控件列表
-        let home = vec![lbl_title, edit_path, browse, start, feedback, update, settings, shortcut_btn, status];
+        let home = vec![lbl_title, edit_path, browse, start, editor, feedback, update, settings, shortcut_btn, status];
         let settings_v = vec![back, lbl_wp, edit_wp, btn_wp, btn_wp_clear, lbl_res, edit_maps, btn_maps, edit_sounds, btn_sounds, edit_models, btn_models, save];
         let install_v = vec![lbl_install, lbl_install2, edit_install, btn_install_browse, btn_install];
 
@@ -596,7 +644,7 @@ fn main() {
         }
 
         APP = Some(App {
-            page: 0, hwnd,
+            page: 0,
             home, h_edit_path: edit_path, h_status: status,
             settings: settings_v, h_edit_wallpaper: edit_wp, h_edit_maps: edit_maps,
             h_edit_sounds: edit_sounds, h_edit_models: edit_models,

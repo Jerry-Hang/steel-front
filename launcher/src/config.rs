@@ -69,18 +69,6 @@ pub fn game_installed() -> bool {
     std::path::Path::new(&game_exe()).exists()
 }
 
-/// 资源路径导向（启动器只写配置，游戏侧读取）
-pub fn res_paths() -> HashMap<String, String> {
-    let mut m = HashMap::new();
-    let cfg = load();
-    for k in ["maps_path", "sounds_path", "models_path"] {
-        if let Some(v) = cfg.get(k) {
-            m.insert(k.to_string(), v.clone());
-        }
-    }
-    m
-}
-
 /// 写资源路径到游戏目录 resource_paths.ini（游戏侧后续读取）
 pub fn write_resource_paths() {
     let cfg = load();
