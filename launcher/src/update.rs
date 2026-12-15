@@ -21,26 +21,44 @@ pub fn check_latest() -> Result<(String, Option<String>), String> {
         return Err("curl 下载失败".to_string());
     }
     let text = std::fs::read_to_string(&tmp).map_err(|_| "无法读取更新信息".to_string())?;
-    // 解析 tag_name 与 assets 下载链接
-    let mut tag = String::new();
-    let mut zip_url: Option<String> = None;
-    if let Some(i) = text.find("\"tag_name\":\"") {
-        let rest = &text[i + 13..];
-        tag = rest.chars().take_while(|c| *c != '"').collect();
+    let (tag, zip_url) = parse_release_json(&text)?;
+    Ok((tag, zip_url))
+}
+
+/// 从 GitHub `releases/latest` 的紧凑 JSON 里解析 `(tag_name, 资产 zip/exe 的 browser_download_url)`。
+///
+/// 存在理由（2026-12-15 复核 U-09）：旧实现手算偏移 —— `i + 13`（实际 `"tag_name":"` 长 12）
+/// 把 tag 首字符吃掉（`v0.3.0` → `0.3.0`，非 ASCII 首字符还会 panic 在非 char 边界）；
+/// `m.0 + 22`（实际 `"browser_download_url":"` 长 24）从 `":"` 中间开始截 ⇒ `zip_url` 恒 None
+/// ⇒ **自动更新永远不会下载 zip**。现在统一用「`"key":"` 前缀长度」计算偏移。
+fn parse_release_json(text: &str) -> Result<(String, Option<String>), String> {
+    let tag = json_string_field(text, "tag_name").unwrap_or_default();
+    if tag.is_empty() {
+        return Err("仓库暂无发布版本".to_string());
     }
-    // assets 里的 .zip 下载 URL（browser_download_url）
-    for m in text.match_indices("browser_download_url\":\"") {
-        let rest = &text[m.0 + 22..];
+    // assets 里的 .zip / .exe 下载 URL（browser_download_url），取第一个匹配的资产
+    let pat = "\"browser_download_url\":\"";
+    let mut zip_url: Option<String> = None;
+    let mut from = 0usize;
+    while let Some(rel) = text[from..].find(pat) {
+        let start = from + rel + pat.len();
+        let rest = &text[start..];
         let url: String = rest.chars().take_while(|c| *c != '"').collect();
         if url.ends_with(".zip") || url.ends_with(".exe") {
             zip_url = Some(url);
             break;
         }
-    }
-    if tag.is_empty() {
-        return Err("仓库暂无发布版本".to_string());
+        from = start + url.len();
     }
     Ok((tag, zip_url))
+}
+
+/// 取紧凑 JSON 里第一个 `"key":"..."` 的字符串值。
+fn json_string_field(text: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\":\"");
+    let i = text.find(&pat)?;
+    let rest = &text[i + pat.len()..];
+    Some(rest.chars().take_while(|c| *c != '"').collect())
 }
 
 /// 在解压目录里找"游戏目录"（含 `steel-front.exe` 的那一层）。
@@ -111,4 +129,32 @@ pub fn download_and_apply(zip_url: &str, game_dir: &str) -> Result<(), String> {
     let _ = crate::install::copy_dir_all_public(&exe_src, std::path::Path::new(game_dir));
     let _ = std::fs::remove_dir_all(&backup);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_release_json;
+
+    /// 真实 GitHub `releases/latest` 紧凑 JSON 形态（去掉无关字段；第一条资产不是 zip）。
+    const SAMPLE: &str = r#"{"url":"https://api.github.com/repos/Jerry-Hang/steel-front/releases/481904534","tag_name":"v0.3.0","name":"Steel Front v0.3.0 (Windows)","draft":false,"prerelease":false,"assets":[{"url":"https://api.github.com/repos/Jerry-Hang/steel-front/releases/assets/1","name":"notes.txt","browser_download_url":"https://github.com/Jerry-Hang/steel-front/releases/download/v0.3.0/notes.txt"},{"url":"https://api.github.com/repos/Jerry-Hang/steel-front/releases/assets/2","name":"steel-front-v0.3.0.zip","browser_download_url":"https://github.com/Jerry-Hang/steel-front/releases/download/v0.3.0/steel-front-v0.3.0.zip"}]}"#;
+
+    /// 旧实现手算偏移 off-by-one：tag 丢首字符、zip_url 恒 None ⇒ 自动更新永不下载（2026-12-15 复核 U-09）。
+    /// 反向验证（手工）：把 `json_string_field` 里的 `i + pat.len()` 改成 `i + pat.len() + 1`
+    /// ⇒ tag 变 `0.3.0`，本判据红。
+    #[test]
+    fn parses_tag_and_zip_asset_url_from_release_json() {
+        let (tag, zip) = parse_release_json(SAMPLE).expect("应能解析");
+        assert_eq!(tag, "v0.3.0", "tag 不能丢首字符（旧实现 i+13 丢 v）");
+        assert_eq!(
+            zip.as_deref(),
+            Some("https://github.com/Jerry-Hang/steel-front/releases/download/v0.3.0/steel-front-v0.3.0.zip"),
+            "必须从 browser_download_url 正确切出 zip 资产 URL（旧实现 +22 从中间截断）"
+        );
+    }
+
+    #[test]
+    fn reports_missing_tag_as_error() {
+        let err = parse_release_json("{}").expect_err("没有 tag_name 应报错");
+        assert!(err.contains("暂无发布版本"), "错误文案：{err}");
+    }
 }
