@@ -5,7 +5,7 @@
 //! （数据集采集：微调训练对的原始语料）。玩家无敌观战，兵力先耗尽方判负，
 //! 10 秒自动重置（游戏侧逻辑）。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,26 +37,76 @@ pub struct CompanyCmd {
     pub z: f32,
 }
 
-/// 一侧的独立上下文：态势 + 最新决策 + 轮回记忆
-struct SideCtx {
+/// 一侧的独立上下文状态（**整块**放在一把锁里）：态势 + 最新决策 + 轮回记忆 + 回合代号。
+///
+/// 🔴 存在理由（2026-12-15 复核 F-04）：此前拆成 `epoch`（原子）+ `situation` / `n_companies` /
+/// `latest` / `history` 四把锁，于是 `decide_side` 的「校验 epoch → 写 latest/history」与
+/// `clear_orders` 的「清 latest/history → epoch+1」不在同一临界区：旧回合在途响应可在重置后
+/// 写回新局；`push_*` 的态势与编制数也可能被读到一旧一新。收拢成一把锁后，读快照、
+/// 校验+提交、回合重置各自都是原子的。
+struct SideState {
     /// 回合代号：`clear_orders` 每增一次，**在途请求的返回值据此作废**
     /// （2026-10-19 外部复核第 6 条：回合重置后，上一轮还在飞的 HTTP 响应会把旧命令写回新局）。
-    epoch: AtomicU64,
-    situation: Mutex<String>,
-    n_companies: Mutex<usize>,
-    latest: Mutex<Option<Vec<CompanyCmd>>>,
-    history: Mutex<Vec<(String, String)>>, // (态势, 决策) 最近 4 轮
+    epoch: u64,
+    situation: String,
+    n_companies: usize,
+    latest: Option<Vec<CompanyCmd>>,
+    history: Vec<(String, String)>, // (态势, 决策) 最近 4 轮
+}
+
+struct SideCtx {
+    state: Mutex<SideState>,
 }
 
 impl SideCtx {
     fn new() -> Self {
         Self {
-            epoch: AtomicU64::new(0),
-            situation: Mutex::new(String::new()),
-            n_companies: Mutex::new(3),
-            latest: Mutex::new(None),
-            history: Mutex::new(Vec::new()),
+            state: Mutex::new(SideState {
+                epoch: 0,
+                situation: String::new(),
+                n_companies: 3,
+                latest: None,
+                history: Vec::new(),
+            }),
         }
+    }
+
+    /// 取锁；锁被 poison 后也恢复（`into_inner`）—— 全模块统一的策略（此前各处 `if let Ok`
+    /// 静默丢状态，语义不一致，见 2026-12-15 复核 F-12）。
+    fn lock(&self) -> std::sync::MutexGuard<'_, SideState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 取一个**原子快照**（回合代号, 态势, 编制数, 历史）。`decide_side` 请求前读它。
+    fn snapshot(&self) -> (u64, String, usize, Vec<(String, String)>) {
+        let s = self.lock();
+        (
+            s.epoch,
+            s.situation.clone(),
+            s.n_companies,
+            s.history.clone(),
+        )
+    }
+
+    /// 提交一份决策（`decide_side` 收到响应后调用）：`epoch` 与当前回合不一致 ⇒ 返回 `false`
+    /// 且**不写任何东西**（丢弃在途旧决策）。校验与写入在同一把锁内，与 `clear_orders` 互斥。
+    fn commit_decision(
+        &self,
+        epoch: u64,
+        cmds: &[CompanyCmd],
+        situation: &str,
+        content: &str,
+    ) -> bool {
+        let mut s = self.lock();
+        if s.epoch != epoch {
+            return false;
+        }
+        s.latest = Some(cmds.to_vec());
+        s.history.push((situation.to_string(), content.to_string()));
+        while s.history.len() > 4 {
+            s.history.remove(0);
+        }
+        true
     }
 }
 
@@ -616,17 +666,11 @@ pub(crate) fn pick_decision_text(resp: &str) -> String {
 
 fn decide_side(side: &SideCtx, name: &str, url: &str) {
     // 请求发出前记下回合代号：返回时若已变（回合重置过）⇒ 本份决策属于上一轮，必须丢弃
-    let epoch = side.epoch.load(Ordering::Acquire);
-    let situation = side.situation.lock().map(|s| s.clone()).unwrap_or_default();
+    // （一次锁内取完整快照：态势 / 编制数 / 历史与 epoch 必须是同一回合的）。
+    let (epoch, situation, n, history) = side.snapshot();
     if situation.trim().is_empty() {
         return;
     }
-    let n = *side.n_companies.lock().unwrap_or_else(|e| e.into_inner());
-    let history: Vec<(String, String)> = side
-        .history
-        .lock()
-        .map(|h| h.clone())
-        .unwrap_or_default();
     // messages：system + 历史轮回（自身上下文窗口）+ 最新态势
     let mut msgs = format!("{{\"role\":\"system\",\"content\":\"{}\"}},", json_escape(system_prompt()));
     for (h_s, h_d) in &history {
@@ -659,21 +703,12 @@ fn decide_side(side: &SideCtx, name: &str, url: &str) {
             }
             match parse_company_cmds(&content, n) {
                 Ok(cmds) => {
-                    // 🔴 跨回合作废：重置之后才返回的旧决策不许写回新局
-                    if side.epoch.load(Ordering::Acquire) != epoch {
+                    // 🔴 跨回合作废：重置之后才返回的旧决策不许写回新局。
+                    // 校验与写入在 `commit_decision` 的**同一临界区**内完成（2026-12-15 复核 F-04）。
+                    if !side.commit_decision(epoch, &cmds, &situation, &content) {
                         log::info!("llmcmd[{name}]: 决策属上一回合（已重置），丢弃");
                         log_decision(name, &situation, &content, false, "stale_epoch");
                         return;
-                    }
-                    if let Ok(mut m) = side.latest.lock() {
-                        *m = Some(cmds.clone());
-                    }
-                    // 记入本侧上下文历史（保持最近 4 轮）
-                    if let Ok(mut h) = side.history.lock() {
-                        h.push((situation.clone(), content.clone()));
-                        while h.len() > 4 {
-                            h.remove(0);
-                        }
                     }
                     log::info!(
                         "llmcmd[{name}]: 命令已采纳 {:?}",
@@ -756,21 +791,16 @@ impl LlmCommander {
     }
 
     pub fn push_red(&self, situation: &str, n: usize) {
-        if let Ok(mut s) = self.shared.red.situation.lock() {
-            *s = situation.to_string();
-        }
-        if let Ok(mut c) = self.shared.red.n_companies.lock() {
-            *c = n;
-        }
+        // 态势与编制数写在同一把锁里：后台 `snapshot()` 不会读到一旧一新。
+        let mut s = self.shared.red.lock();
+        s.situation = situation.to_string();
+        s.n_companies = n;
     }
 
     pub fn push_blue(&self, situation: &str, n: usize) {
-        if let Ok(mut s) = self.shared.blue.situation.lock() {
-            *s = situation.to_string();
-        }
-        if let Ok(mut c) = self.shared.blue.n_companies.lock() {
-            *c = n;
-        }
+        let mut s = self.shared.blue.lock();
+        s.situation = situation.to_string();
+        s.n_companies = n;
     }
 
     /// 红方**当前生效**的连长命令（最近一次推理的结果）。
@@ -789,12 +819,12 @@ impl LlmCommander {
     /// `latest` 此前**从不在回合重置时清空**（写点只有"初始化"与"写入新决策"两处）。
     /// 见 `clear_orders()`。
     pub fn red_orders(&self) -> Option<Vec<CompanyCmd>> {
-        self.shared.red.latest.lock().ok().and_then(|m| m.clone())
+        self.shared.red.lock().latest.clone()
     }
 
     /// 蓝方当前生效的连长命令（语义同 `red_orders`）。
     pub fn blue_orders(&self) -> Option<Vec<CompanyCmd>> {
-        self.shared.blue.latest.lock().ok().and_then(|m| m.clone())
+        self.shared.blue.lock().latest.clone()
     }
 
     /// **回合重开时清空两侧的命令。**
@@ -808,16 +838,18 @@ impl LlmCommander {
     /// 这正是"每轮从头开始"应有的样子。
     pub fn clear_orders(&self) {
         for side in [&self.shared.red, &self.shared.blue] {
-            if let Ok(mut m) = side.latest.lock() {
-                *m = None;
-            }
+            // 一把锁内完成：清命令 / 清历史 / 清态势 / 代号自增 —— 与 `commit_decision`
+            // 的「校验+写入」互斥（2026-12-15 复核 F-04）。
+            let mut s = side.lock();
+            s.latest = None;
             // 🔴 历史也必须清：上一轮的"态势→决策"对会被拼进新一轮的 prompt，
             // 让模型按上一轮的局面继续下令（2026-10-19 外部复核第 6 条）。
-            if let Ok(mut h) = side.history.lock() {
-                h.clear();
-            }
-            // 代号自增 ⇒ 正在飞的旧请求返回后会被 `decide_side` 丢弃
-            side.epoch.fetch_add(1, Ordering::AcqRel);
+            s.history.clear();
+            // 🔴 态势也清：重置后到下一次 `push_*` 之前（`sim` 暂停/编辑态时可无限长），
+            // 后台线程若醒来，不能拿上一回合的态势再发一次请求（`decide_side` 见空态势即返回）。
+            s.situation.clear();
+            // 代号自增 ⇒ 正在飞的旧请求返回后会被 `decide_side` / `commit_decision` 丢弃
+            s.epoch += 1;
         }
     }
 }
@@ -980,8 +1012,8 @@ mod tests {
         let mk = |o: LlmOrder| CompanyCmd { order: o, x: 1.0, z: 2.0 };
 
         // 前置：两侧各塞一份 —— 没有这一步，判据对"永远返回 None"的实现也成立
-        *shared.red.latest.lock().unwrap() = Some(vec![mk(LlmOrder::Assault)]);
-        *shared.blue.latest.lock().unwrap() = Some(vec![mk(LlmOrder::Hold)]);
+        shared.red.lock().latest = Some(vec![mk(LlmOrder::Assault)]);
+        shared.blue.lock().latest = Some(vec![mk(LlmOrder::Hold)]);
         assert!(l.red_orders().is_some(), "前置失败：红方命令没塞进去");
         assert!(l.blue_orders().is_some(), "前置失败：蓝方命令没塞进去");
         // 顺带钉住"持续生效"的语义：**连读两次都拿得到同一份**（这是刻意的，不是 take）
@@ -1276,21 +1308,71 @@ mod tests {
     /// 🔴 **回合重置必须：清 latest、清 history、代号自增**（防在途旧决策写回新局）。
     #[test]
     fn clear_orders_resets_history_and_bumps_epoch() {
-        use std::sync::atomic::Ordering as O;
         let shared = Arc::new(Shared {
             red: SideCtx::new(),
             blue: SideCtx::new(),
             stopped: AtomicBool::new(false),
         });
         let cmd = LlmCommander { shared: Arc::clone(&shared), handle: None };
-        shared.red.latest.lock().unwrap().replace(Vec::new());
-        shared.red.history.lock().unwrap().push(("s".into(), "d".into()));
-        let before = shared.red.epoch.load(O::Acquire);
+        {
+            let mut s = shared.red.lock();
+            s.latest = Some(Vec::new());
+            s.history.push(("s".into(), "d".into()));
+            s.situation = "old round".into();
+        }
+        let before = shared.red.lock().epoch;
         cmd.clear_orders();
-        assert!(shared.red.latest.lock().unwrap().is_none(), "latest 必须清空");
-        assert!(shared.red.history.lock().unwrap().is_empty(), "history 必须清空");
-        assert_eq!(shared.red.epoch.load(O::Acquire), before + 1, "代号必须自增");
-        assert_eq!(shared.blue.epoch.load(O::Acquire), 1);
+        {
+            let r = shared.red.lock();
+            assert!(r.latest.is_none(), "latest 必须清空");
+            assert!(r.history.is_empty(), "history 必须清空");
+            assert!(r.situation.is_empty(), "situation 必须清空（否则重置后后台会拿旧态势发请求）");
+            assert_eq!(r.epoch, before + 1, "代号必须自增");
+        }
+        assert_eq!(shared.blue.lock().epoch, 1);
+    }
+
+    /// 🔴 **回合重置后，在途旧决策必须被拒绝且不写回**（epoch 校验 + 写入同一临界区）。
+    ///
+    /// 存在理由（2026-12-15 复核 F-04）：旧实现 `decide_side` 先查 `epoch` 再写 `latest`/`history`
+    /// （两次独立加锁），与 `clear_orders` 之间是 TOCTOU；且 `clear_orders` 先清后自增。
+    /// 现由 `SideCtx::commit_decision` 在一把锁里完成「校验 epoch → 写 latest/history」。
+    ///
+    /// 反向验证：把 `commit_decision` 里的 `if s.epoch != epoch {` 改成 `if false {`
+    /// ⇒ 旧回合决策会被写回新局，本判据红。
+    #[test]
+    fn stale_epoch_decision_is_not_committed() {
+        let side = SideCtx::new();
+        let mk = |o: LlmOrder| CompanyCmd { order: o, x: 1.0, z: 2.0 };
+        // 1) 同一回合内提交成功：latest 与 history 都写入
+        let (epoch, _, _, _) = side.snapshot();
+        assert!(
+            side.commit_decision(epoch, &[mk(LlmOrder::Assault)], "第 1 回合态势", "{\"a\":1}"),
+            "同回合的决策应被采纳"
+        );
+        {
+            let s = side.lock();
+            assert_eq!(s.latest.as_ref().map(|v| v.len()), Some(1), "latest 应写入");
+            assert_eq!(s.history.len(), 1, "history 应写入");
+        }
+        // 2) 主线程重置（等价 clear_orders 对单侧做的事）：清 latest/history/situation，epoch+1
+        {
+            let mut s = side.lock();
+            s.latest = None;
+            s.history.clear();
+            s.situation.clear();
+            s.epoch += 1;
+        }
+        // 3) 后台线程拿着旧 epoch 的响应回来提交 ⇒ 必须拒绝且不写任何状态
+        assert!(
+            !side.commit_decision(epoch, &[mk(LlmOrder::Hold)], "旧回合态势", "{\"a\":2}"),
+            "回合已重置，旧 epoch 的决策必须被拒绝"
+        );
+        {
+            let s = side.lock();
+            assert!(s.latest.is_none(), "旧回合决策不许写回新局");
+            assert!(s.history.is_empty(), "旧回合历史不许写回新局");
+        }
     }
 
     /// 🔴 **Drop 必须通知后台线程退出**（旧实现 stopped 全文件没人置 true，也无 Drop）。
