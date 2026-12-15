@@ -229,6 +229,19 @@ mod win_topology {
         (sz as usize) >= 8 + std::mem::size_of::<T>()
     }
 
+    /// 变长条目的 8 字节头（`Relationship` + `Size`）。
+    ///
+    /// 🔴 2026-12-15 复核 U-08：旧 `walk` 在只保证 `off + 8 <= bytes` 时就直接
+    /// `&*(base.add(off) as *const InfoEx)` 建立 **48B** 引用 —— 缓冲若在条目中途被截断
+    /// （剩 8..47 字节）就是超出分配的引用（UB），而 `size` 的边界检查在解引用**之后**。
+    /// 现在只对 8 字节头做 `read_unaligned`（不产生整条引用）；数据解引用仍归调用方
+    /// 用 `entry_fits::<T>(sz)` 自行确认。
+    #[repr(C)]
+    struct InfoExHeader {
+        relationship: u32,
+        size: u32,
+    }
+
     /// 按 `Size` 遍历变长条目。`f(relationship, 条目数据指针, 条目字节数)`。
     ///
     /// 🔴 2026-09-13：**不能用固定跨度**。`GetLogicalProcessorInformationEx` 返回的是
@@ -244,12 +257,13 @@ mod win_topology {
         let mut off = 0usize;
         // 头部至少要有 relationship(4) + size(4) + 指针推进所需
         while off + 8 <= bytes {
-            let e = unsafe { &*(base.add(off) as *const InfoEx) };
-            let sz = e.size as usize;
+            // 只读 8 字节头（见 `InfoExHeader` 文档：不建立 48B 整条引用）
+            let hdr = unsafe { std::ptr::read_unaligned(base.add(off) as *const InfoExHeader) };
+            let sz = hdr.size as usize;
             if sz < 8 || off + sz > bytes {
                 break; // 越界/畸形：停止而不是继续读垃圾
             }
-            f(e.relationship, unsafe { base.add(off) }, e.size);
+            f(hdr.relationship, unsafe { base.add(off) }, hdr.size);
             off += sz;
         }
     }
@@ -346,6 +360,36 @@ mod win_topology {
                 need_cr > need_pr,
                 "缓存条目比核心条目长（09-13 那次错位就是按固定跨度扫出来的）"
             );
+        }
+
+        /// 截断/畸形条目：`walk` 只能读 8 字节头，不许在只保证 `off+8 <= bytes` 时建立 48B 引用。
+        ///
+        /// 修复前（`&*(... as *const InfoEx)`）在 8..40 字节的缓冲上会建立越界引用（Miri 可抓）；
+        /// 这里断言行为：不 panic、不越过声明长度、遇到非法 size 即停（2026-12-15 复核 U-08）。
+        #[test]
+        fn walk_stops_on_truncated_or_malformed_entries() {
+            use super::walk;
+            // 1) 缓冲只有 8..=40 字节，但条目声明 size=48（截断在中途）⇒ 必须直接停，不回调
+            for n in 1..=5usize {
+                let mut w = vec![0u64; n];
+                w[0] = (48u64 << 32) | 7; // 小端：低 32 位 relationship=7，高 32 位 size=48
+                let mut seen = 0;
+                walk(&w, |_, _, _| seen += 1);
+                assert_eq!(seen, 0, "{n} 个 u64 的缓冲不该被当成完整条目");
+            }
+            // 2) 第一条合法（rel=1, size=16），第二条声明 size=48 但缓冲只到 24B ⇒ 只回调第一条
+            let mut w = vec![0u64; 3];
+            w[0] = (16u64 << 32) | 1;
+            w[2] = (48u64 << 32) | 2;
+            let mut seen = Vec::new();
+            walk(&w, |rel, _, sz| seen.push((rel, sz)));
+            assert_eq!(seen, vec![(1u32, 16u32)], "只应回调第一条合法条目");
+            // 3) sz < 8（畸形）也停
+            let mut w = vec![0u64; 4];
+            w[0] = (4u64 << 32) | 3;
+            let mut seen = 0;
+            walk(&w, |_, _, _| seen += 1);
+            assert_eq!(seen, 0, "size<8 是畸形条目，必须停止");
         }
     }
 }
@@ -511,6 +555,9 @@ fn avx512_allowed_x86() -> bool {
 /// 供 SIMD 指令级 A/B 对比（shockwave 压力场 / 视锥剔除 / 地形 morph 共用）。
 /// 默认空 = 自动选路；非法值告警一次并回退自动选路；强制档位仍要求硬件支持
 /// （如强制 avx512 但 CPU 无 avx512f 则回退自动，防 SIGILL）。
+/// 🔴 强制 avx512 还受 `avx512_enabled()` 策略约束（`RV3D_DISABLE_AVX512=1`、Intel 11/12 代
+/// 型号过滤）—— 2026-12-15 复核 U-07：此前三处强制选路只查 `is_x86_feature_detected!`，
+/// 把安全开关绕了过去（`RV3D_DISABLE_AVX512=1 + RV3D_FORCE_SIMD=avx512` 仍跑 AVX-512）。
 // 🔴 2026-10-03：**只加这一行 cfg，没有碰本文件任何 CPU 亲和逻辑**
 // （cpu.rs 在 AGENTS.md 里标着只读，红线针对的是亲和/拓扑）。
 // 理由：三个生产调用点（simd.rs 的选路、renderer.rs 的 morph/剔除分派）**全都在
@@ -524,7 +571,7 @@ pub fn forced_simd_path() -> Option<&'static str> {
         return None;
     };
     let v = v.trim();
-    let known = matches!(v, "avx512" | "avx2" | "avx" | "sse4.2" | "neon" | "scalar");
+    let known = matches!(v, "avx512" | "avx2" | "avx" | "sse4.2" | "scalar");
     if !known {
         WARNED.get_or_init(|| {
             log::warn!("cpu: RV3D_FORCE_SIMD 值无效（{v}），忽略并回退自动选路");
@@ -1119,10 +1166,13 @@ impl CpuTopology {
     pub fn pin_current_thread(set: &[usize]) -> bool {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
-            let threads = topology().threads;
+            // 🔴 上界用**掩码容量**（16×u64 = 1024 位），不是在线核的**数量** `topology().threads`：
+            // 非连续在线核（如 "0,2,4"）时数量 3 会把编号 4/70 这类合法 vCPU 静默丢掉，
+            // 池内工作线程就绑不到目标核上（`pin_main_thread` 在 2026-10-19 已改成 1024，
+            // 这里当时漏改 —— 两处必须同一口径）。
             let mut mask = [0u64; 16];
             for &c in set {
-                if c < threads {
+                if c < 1024 {
                     mask[c / 64] |= 1u64 << (c % 64);
                 }
             }
@@ -1362,15 +1412,19 @@ impl ThreadPool {
         let fptr: SendPtr<u8> = SendPtr(&f as *const F as *const u8 as *mut u8);
         for w in 1..nw {
             let (start, end) = (bounds[w], bounds[w + 1]);
+            // 🔴 完成计数守卫必须**跟着作业走**（在派发处创建、被闭包捕获），不能建在闭包体内：
+            //    worker 刚 panic 时 `send` 仍可能返回 Ok（消息进了通道，rx 要等线程展开完才 drop），
+            //    该闭包永远不会被执行 —— 建在体内的计数器永不递减 ⇒ 调用线程在 `WaitOnDrop` 死转
+            //    （2026-12-15 复核 U-02：`dead_worker_segments_...` 的 150ms sleep 正好掩盖了这段窗口）。
+            //    守卫随闭包走：执行完 / 闭包 panic / 从未执行就被丢弃（SendError 或通道销毁）都恰好减一。
+            let sub = SubOnDrop(done_ptr);
             let send_result = self.senders[w - 1].send(PoolMsg::Run(Box::new(move || {
-                // 🔴 **第一句就建守卫**：这样后面 `fref(w, ..)` 无论正常返回还是 panic，
-                // 计数都会被递减（否则调用线程在无上界的 while 里死转）。见 `SubOnDrop`。
-                let _sub = SubOnDrop(done_ptr);
-                // SAFETY:
+                // SAFETY:（UB 论证不变）
                 // - ptr 指向 tail 的可变缓冲区，[start-off0, end-off0) 各段互不相交；
                 // - fptr 指向调用方闭包 f，done 计数器归零（AcqRel 同步）后调用方才返回，
                 //   因此任务执行期间 f 必然存活（同 thread::scope 生命周期论证）；
                 // - done_ptr 指向调用方栈上的计数器，join 后才被重新读取。
+                let _sub = sub;
                 let seg = unsafe {
                     std::slice::from_raw_parts_mut(
                         ptr.get().add((start - off0) * std::mem::size_of::<T>()) as *mut T,
@@ -1387,9 +1441,10 @@ impl ThreadPool {
                 // **静默跳过**（无日志、无报错）：一旦某个 worker spawn 失败或 panic 退出，
                 // 之后每一帧都会丢掉 `1/nw` 的剔除/并行 AI 工作。
                 // 兄弟函数 `run_sync` 一直有这层回退（同一个坑的另一半），这里补齐。
-                // 先补计数再执行：万一段内 panic，`_wait` 仍能等到其他 worker 收工。
+                // `drop(send_result)` 丢弃没送出的闭包 ⇒ 捕获的 `sub` 在此减计数（先补计数再执行，
+                // 万一段内 panic，`_wait` 仍能等到其他 worker 收工）。
+                drop(send_result);
                 unsafe {
-                    (*done_ptr.get()).fetch_sub(1, Ordering::AcqRel);
                     let seg = std::slice::from_raw_parts_mut(
                         ptr.get().add((start - off0) * std::mem::size_of::<T>()) as *mut T,
                         end - start,
