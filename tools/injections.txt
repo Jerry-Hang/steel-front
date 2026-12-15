@@ -15,7 +15,7 @@ scale_factor_is_clamped_away_from_zero | src/engine/gizmo.rs |     (1.0 + delta 
 # ── 2026-11-25 第二轮：声称里写明注入方式的 ──
 anim_step_holds_the_previous_keyframe | src/engine/anim.rs | Interp::Step => values[i], | Interp::Step => values[i + 1],
 anim_rotation_uses_slerp_not_lerp | src/engine/anim.rs | Interp::Linear => a.slerp(b, u), | Interp::Linear => a.lerp(b, u).normalize(),
-telemetry_keeps_only_the_latest_line | src/engine/aipc.rs |             q.clear(); |             // 注入：不 clear
+telemetry_keeps_only_the_latest_line | src/engine/aipc.rs |         slot.line = Some(line.into()); |         slot.line.get_or_insert_with(|| line.into());
 llm_orders_with_nan_or_out_of_grid_coordinates_are_ignored | src/engine/ai_command.rs | .all(|cmd| cmd.x.is_finite() && cmd.z.is_finite()) | .all(|_cmd| true)
 tests_never_open_the_real_audio_device | src/engine/game/session.rs | if cfg!(test) { | if false {
 # （手工注入：判据扫源码字面量，全局替换会改掉它自己的期望值，见 PROGRESS）
@@ -242,3 +242,26 @@ asset_list_tracks_missing_csv_sort_and_determinism | src/engine/scene_io.rs |   
 npc_state_switches_animation_clip_and_freezes_on_pause | src/engine/anim.rs |     let preferred: &[&str] = if true { // npc_clip_state_switch |     let preferred: &[&str] = if false { // npc_clip_state_switch
 inspector_anim_list_and_anim_plus_cycle_undo | src/engine/editor.rs |     if true { // anim_plus_cycle_clip |     if false { // anim_plus_cycle_clip
 exported_bundle_fails_closed_on_missing_asset_without_panic | src/engine/scene_io.rs |     let bytes = if true { // delivery_asset_fail_closed |     let bytes = if false { // delivery_asset_fail_closed
+
+# ── 2026-12-15 复核轮（AIPC 就绪/超时竞态）──
+aipc_commands_before_first_pump_wait_for_main_thread | src/engine/aipc.rs |                         while !ready.load(Ordering::Acquire) |                         while false
+aipc_timed_out_command_is_not_executed_later | src/engine/aipc.rs |             if req.abandoned.load(Ordering::Acquire) { |             if false {
+renderer_drop_releases_every_texture_handle_created_by_init_texture | src/engine/renderer/drop.rs |                     self.wall_image, |                     self.prop_atlas_image,
+wom_done_matches_mmsystem_header | src/audio_out.rs | pub(super) const WOM_DONE: u32 = 0x03BD; | pub(super) const WOM_DONE: u32 = 0x0003;
+aipc_slow_fragmented_command_survives_read_timeout | src/engine/aipc.rs |             Ok(LineRead::Timeout) => { |             Ok(LineRead::Timeout) => { pending.clear();
+aipc_overlong_line_is_rejected_with_err | src/engine/aipc.rs | const MAX_LINE_BYTES: usize = 16 * 1024; | const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+renderer_drop_releases_ssao_depth_resolve_chunk_and_prop_lods | src/engine/renderer/drop.rs |             let _ = self.destroy_ssao_swapchain_dependent(); |             // 注入：漏拆 SSAO
+pt_prop_vertex_stride_matches_the_44_byte_vertex | src/engine/renderer/pt_assets.rs |             ptri.vertex_stride = PT_PROP_VERTEX_STRIDE; |             ptri.vertex_stride = 32;
+hud_vertex_buffers_are_per_frame_slot_and_uploaded_after_fence_wait | src/engine/renderer/frame.rs |         self.upload_hud_vertices(); |         // 注入：不延时上传
+morph_heights_dispatch_rejects_mismatched_lengths | src/engine/renderer/geometry.rs |         assert_eq!(base.len(), out.len(), "morph_heights: base/out 不等长"); |         debug_assert_eq!(base.len(), out.len(), "morph_heights: base/out 不等长");
+cull_spheres_dispatch_rejects_mismatched_lengths | src/engine/renderer/instances.rs |         assert_eq!(cy.len(), cx.len(), "cull_spheres: cy/cx 不等长"); |         debug_assert_eq!(cy.len(), cx.len(), "cull_spheres: cy/cx 不等长");
+forced_avx512_respects_the_avx512_policy | src/engine/simd.rs |                 "avx512" => crate::engine::cpu::avx512_enabled(), |                 "avx512" => std::is_x86_feature_detected!("avx512f"),
+
+telemetry_is_broadcast_to_every_subscriber | src/engine/aipc.rs |                     slot.line.clone().map(|l| (slot.seq, l)) |                     slot.line.clone().filter(|_| false).map(|l| (slot.seq, l))
+
+texture_pixel_length_guard_rejects_mismatched_buffers | src/engine/renderer/textures.rs |     width as u64 * height as u64 * 4 == pixel_bytes as u64 |     width as u64 * height as u64 * 3 == pixel_bytes as u64
+
+terrain_lod_vertex_buffers_are_per_frame_slot | src/engine/renderer/record.rs |             let terrain_vertex_buffers = [mesh.vertex_buffers[self.current_frame]]; |             let terrain_vertex_buffers = [mesh.vertex_buffers[0]];
+ssao_requires_msaa_and_depth_resolve | src/engine/renderer/helpers.rs |     use_depth_resolve(depth_resolve_available, msaa) && ssao_env != Some("0") |     depth_resolve_available && ssao_env != Some("0")
+stale_epoch_decision_is_not_committed | src/llm_cmd.rs |         if s.epoch != epoch { |         if false {
