@@ -104,19 +104,15 @@ use engine::window;
 use net::{Client, Server};
 
 /// 绝对位置路径（CursorMoved）单次位移最大像素：超过视为光标传送伪事件
-/// （X 服务端 warp/焦点切换跳变），跳过该事件并重基准 last_cursor，
-/// 防止第一人称视角跳变/自转。仅用于非捕获态拖拽路径（菜单/设置预览）。
-/// 捕获态视角由 DeviceEvent::MouseMotion（XInput2 raw 相对增量）驱动，
-/// 不适用此像素阈值（raw 位移单位是设备原始计数，可远大于屏幕像素）。
+/// （warp/焦点切换跳变），跳过该事件并重基准 last_cursor，防止视角跳变/自转。
+/// Windows 捕获态走 `Confined` + 绝对位置（`RAW_MOUSE_MOTION=false`，见 `app_window.rs`），
+/// 也受此阈值约束；Linux 捕获态的 raw 相对增量才用 `MAX_RAW_LOOK_DELTA`。
 const MAX_LOOK_DELTA_PX: f64 = 512.0;
 
 /// raw 相对增量单事件上限：物理手速（1000Hz 采样下单事件 ≤ 几十计数）
 /// 不可能达到的量级；超过视为残留 warp 回声（X 服务端 warp 在个别栈上
 /// 也会产生 raw motion），跳过防止反馈环自转。
 const MAX_RAW_LOOK_DELTA: f64 = 1024.0;
-
-/// 本平台是否会投递 `DeviceEvent::MouseMotion`（raw 相对增量）。
-///
 
 /// 单帧预算（纳秒；`MAX_FPS = 0` 表示不设上限，预算为 0，不做 sleep/spin 节流）。
 ///
@@ -536,9 +532,9 @@ struct GameApp {
     /// **当前已上传到 GPU 的枪模对应的武器 key**（`None` = 未上传 / 已被清空）。
     ///
     /// 存在的理由（2026-10-13）：`set_first_person_gun_mesh` 原本**每帧**都被调用，
-    /// 而它会把整把枪（本仓 AK-12M = **63283 顶点 × 32B = 2.0MB** + 70479 索引 × 4B = 282KB）
+    /// 而它会把整把枪（本仓 AK-12M = **63283 顶点 × 44B ≈ 2.66MB** + 70479 索引 × 4B = 282KB）
     /// 拷进映射缓冲；上游 `first_person_gun_mesh()` 还先返回一份**带所有权**的副本
-    /// ⇒ 每帧约 **4.6MB 的无效搬运**。
+    /// ⇒ 每帧约 **6.2MB 的无效搬运**（克隆 + 上传各约 3.1MB）。
     /// 而枪模是**按武器 key 缓存**的、姿态走 `fp_gun_pre` 矩阵 ⇒ 同一把枪下逐帧完全相同。
     /// ⇒ 只在 key 变化时重建+上传。切到"不显示枪"时清空它，保证切回来会重传。
     gun_mesh_uploaded_key: Option<String>,
@@ -830,7 +826,7 @@ fn run_steel_front(android_app: Option<AndroidApp>) {
     // SetProcessDpiAwarenessContext 会与 winit 内部设置冲突，导致窗口尺寸/缩放错位
     // （曾出现：swapchain 2560x1600 但窗口实际 1898x1061 → 画面只显示左上角）。
 
-    // 中文字形按需惰性生成（font_cjk 缓存）；不预填充——GDI 光栅化会阻塞启动首帧
+    // 中文字形按需惰性生成（font_cjk 缓存）；不预填充——点阵光栅化会阻塞启动首帧
 
     log::info!("========================================");
     log::info!("  钢铁前线 (Steel Front) v{}", env!("CARGO_PKG_VERSION"));
@@ -927,8 +923,8 @@ fn run_steel_front(android_app: Option<AndroidApp>) {
     // 设置控制流为 Poll（持续轮询，适合游戏）
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    // 创建并运行游戏应用：捕获态视角一律由 XInput2 raw 相对增量驱动
-    // （与指针位置无关，无 warp 回声环）；绝对位置仅用于非捕获拖拽路径。
+    // 创建并运行游戏应用：捕获态视角来源由平台常量 `RAW_MOUSE_MOTION` 决定（`app_window.rs`）——
+    // Windows 走 `Confined` + 绝对位置（CursorMoved）；Linux/X11 走 raw 相对增量（DeviceEvent::MouseMotion）。
     let mut app = GameApp::new();
     // 菜单点击退出用的事件循环代理（app 创建后设置）
     app.event_proxy = Some(event_loop.create_proxy());

@@ -3,13 +3,11 @@
 //! 用**仓库自己的** immediate-mode quad + 点阵文本管线（`ui.rs`），不引入 egui ——
 //! 不新增第三方依赖是硬红线，而 HUD 这条路径已经能画框、画字、支持缩放，够做第一版面板。
 //!
-//! 这一版只做"能看见场景里有什么、哪一个是选中的"：
-//! - 右侧栏列出所有实体（id / 上下级 id / 世界坐标）；
-//! - 选中项整行高亮，底部显示选中句柄；
-//! - 行数超出面板高度时显示剩余条数（**不滚动**，滚动等鼠标输入接线之后再加）。
-//!
-//! 刻意不做的事：不做拖拽重排、不做多选、不做右键菜单 —— 那些要先把鼠标命中接线，
-//! 而这一版的目标是"编辑器态能看清场景"，看得见才说得上能改。
+//! 现状（P3b/P3h/P3i 起）：场景树 + 检视面板，已含：
+//! - 过滤（`F` / `editor.filter`）与滚动（`clamp_scroll` / `tree_window`）；
+//! - 多选（Ctrl 加选 / `scene.select_many`）与数值编辑（`InspectorNumericEdit`）；
+//! - gizmo 点选与拖拽/旋转/缩放（`EditorDrag`）、撤销重做、`Home` 对准选中。
+//! 绘制复用 `ui.rs` 的 quad + 点阵文本（不引 egui）。
 
 use crate::engine::scene::{EntityId, Scene};
 use crate::ui::{Color, Quad, Rect};
@@ -103,7 +101,6 @@ pub fn panel_quads_multi(
 
 /// 完整版场景树 + 检视面板 quad 生成（可附带数值直接输入状态）。
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 pub fn panel_quads_with_edit(
     scene: &Scene,
     selections: &[EntityId],
@@ -128,7 +125,6 @@ pub fn panel_quads_with_edit(
 }
 
 /// 完整版场景树 + 检视面板 quad 生成（支持传入含城市基线的实时 `SceneStats`）。
-#[allow(clippy::too_many_arguments)]
 pub fn panel_quads_with_stats(
     scene: &Scene,
     selections: &[EntityId],

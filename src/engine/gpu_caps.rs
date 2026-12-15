@@ -10,7 +10,7 @@
 //! - 枚举 device 扩展，按 光追 / 协作矩阵 / DLSS 私有 / 其它 分类；
 //! - `vkGetPhysicalDeviceFeatures2`/`Properties2` 查 RT 特性与管线属性；
 //! - 决定性测试：尝试创建启用光追扩展与特性的探测逻辑设备；
-//! - CUDA 直通检查（/usr/lib/wsl/lib），判断 Tensor Core 可编程访问路径。
+//! - CUDA 直通检查（/usr/lib/wsl/lib；WSL 遗留，原生平台恒 false，不作为 Tensor Core 判据）。
 
 use ash::vk;
 use std::ffi::CStr;

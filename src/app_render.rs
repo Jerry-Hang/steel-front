@@ -303,7 +303,6 @@ impl GameApp {
     /// **参数化的关联函数**而不是 `&self` 方法，是因为调用点在 `if let Some(renderer) =
     /// &mut self.renderer` 里面 —— 那时 `self` 已被可变借用，再取 `&self` 直接编译失败
     /// （E0502）。把"只读输入 + 可变输出"显式列出来，顺带说清了这段到底依赖什么。
-    #[allow(clippy::too_many_arguments)]
     fn append_hud_text_overlays(
         command_open: bool,
         state: GameState,
@@ -429,6 +428,21 @@ impl GameApp {
     }
     }
 
+    /// 整城 chunk 是否启用（**显式 opt-in**，2026-11-21）。
+    ///
+    /// 见 `build_world_markers` 里的长注释：目录存在就自动启用会把"可见面"交给一批
+    /// **与当前城市不同步**的 chunk（实测只有 10 块 / 364 KB），而 marker 被全关 ⇒
+    /// 围墙、隔离带这些没有 GLB 替代的结构变成**隐形墙**。
+    /// 现在两处（marker 侧 / 加载侧）共用这一个判据，避免只改一处。
+    ///
+    /// （2026-12-15：原位置在这里的 `build_world_markers` 文档 + `#[allow(clippy::too_many_arguments)]`
+    /// 错挂到本函数上 —— 外层属性/文档只会挂到下一个 item；已把本函数移到文档之前并删掉多余 allow。）
+    fn city_chunks_enabled() -> bool {
+        crate::syscfg::flag("RV3D_CITY_CHUNKS")
+            && !crate::syscfg::flag("RV3D_NO_CITY_CHUNKS")
+            && std::path::Path::new("assets/city_chunks").is_dir()
+    }
+
     /// 构建本帧的**世界 marker**（障碍盒 / 占领据点 / 自发光 / 弹孔）。
     ///
     /// 从 `render()` 整块抽出（2026-11-12，纯提取）。输出三条向量，`renderer.set_*` 留在调用点：
@@ -436,19 +450,6 @@ impl GameApp {
     ///
     /// 缓存按 `map_generation` 失效 —— 关卡不变时直接复用上一次的障碍 marker（省掉每帧几百次
     /// 矩阵构造）。
-    #[allow(clippy::too_many_arguments)]
-    /// 整城 chunk 是否启用（**显式 opt-in**，2026-11-21）。
-    ///
-    /// 见 `build_world_markers` 里的长注释：目录存在就自动启用会把"可见面"交给一批
-    /// **与当前城市不同步**的 chunk（实测只有 10 块 / 364 KB），而 marker 被全关 ⇒
-    /// 围墙、隔离带这些没有 GLB 替代的结构变成**隐形墙**。
-    /// 现在两处（marker 侧 / 加载侧）共用这一个判据，避免只改一处。
-    fn city_chunks_enabled() -> bool {
-        crate::syscfg::flag("RV3D_CITY_CHUNKS")
-            && !crate::syscfg::flag("RV3D_NO_CITY_CHUNKS")
-            && std::path::Path::new("assets/city_chunks").is_dir()
-    }
-
     fn build_world_markers(
         game: &crate::engine::game::Game,
         cache: &mut Vec<engine::renderer::WorldMarker>,
@@ -554,7 +555,7 @@ impl GameApp {
             [
                 // 立柱（旗杆）：0.4m 见方、高 4m、底面落在地面。
                 // 🔴 `from_scale` 传的是**半尺寸**（立方体模板 ±1，
-                // `renderer.rs:1019 obstacle_model` 用 `scale = half / tmpl`）。
+                // `renderer::obstacle_model` 用 `scale = half / tmpl`）。
                 // 旧值 (0.4, 4.0, 0.4) 是 2026-09-17 之前"scale = 全尺寸"的写法，
                 // 改约定后没跟着改 ⇒ 实际画出 0.8m 宽、8m 高、底部埋进地里 2m。
                 engine::renderer::WorldMarker {
@@ -935,11 +936,11 @@ crate::engine::ray_tracer::PtParams {
         // `gun_mesh_uploaded_key` 清成 `None` ⇒ 形成**反馈环**：
         //   `!show_gun` ⇒ 清 key ⇒ 下一帧 `gun_key_changed` **恒为 true**
         //   ⇒ 每帧调 `first_person_gun_mesh()` **克隆整把枪**
-        //     （AK-12M = 63283 顶点 × 32B + 70479 索引 × 4B ≈ **2.3MB**）
+        //     （AK-12M = 63283 顶点 × 44B ≈ **2.7MB** + 70479 索引 × 4B ≈ 0.28MB）
         //   ⇒ 然后在下面 `if show_gun { .. } else { .. }` 的 else 里**直接丢弃**。
         //
         // `!show_gun` 覆盖**开始菜单 / 结算画面 / 非检视的 Orbit·Flight 相机**
-        // ⇒ 在菜单里坐着不动，每帧白克隆 2.3MB（分配 + 拷贝 + 释放的churn）。
+        // ⇒ 在菜单里坐着不动，每帧白克隆约 3.1MB（分配 + 拷贝 + 释放的 churn）。
         //
         // 同一个表达式原来在本函数里**写了三遍**（这里一处、`fp_gun_pre` 一处、
         // 上传处一处）—— 现在收口成这一个变量。

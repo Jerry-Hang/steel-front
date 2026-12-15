@@ -299,7 +299,7 @@ impl Game {
                     _ => {}
                 }
             }
-            // 断线基本处理：超过 SERVER_TIMEOUT 无包的客户端移除注册（重连为后续 TODO）
+            // 断线基本处理：超过 SERVER_TIMEOUT 无包的客户端移除注册（客户端可用会话 token 走 Resume 重连）
             let removed = server.timeout_clients(SERVER_TIMEOUT);
             if !removed.is_empty() {
                 log::warn!("net: server 移除超时客户端: {:?}", removed);

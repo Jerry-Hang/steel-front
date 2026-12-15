@@ -6,9 +6,15 @@
 //! - `CollisionEvent` 回调机制：`World::add_listener` 注册 `CollisionListener`，碰撞发生时通知监听者
 //!
 //! 本模块仅使用 `std`，不引入外部依赖；如将来需要新依赖，在文件头部按 `// DEP: crate = version` 声明。
-//! 尚未接入 main.rs 主循环，整体允许 dead_code 警告。
-
+//! 已接入玩法主循环（`game.rs` / `game/session.rs` / `game/collisions.rs` 等）。
+//!
+//! 模块级 `dead_code` 压制保留说明（2026-12-15 复核）：试删 `#![allow(dead_code)]` 后浮出 6 项
+//! **仅测试/遗留 API** —— `Aabb::resolve`、`Sphere::resolve`、`Body::new`、`SphereBody::new` 与
+//! `PlayerBody` 的一组访问器（`pos`/`radius`/`eye_height`/`vel`/`grounded`/`collides`）：生产碰撞
+//! 已改走 `game` 的 `support_height` / `push_out_of_aabb` 等路径，这些是迁移后留作测试契约/访问器的
+//! 旧接口（不是"规划中的新接口"）。逐项删或接线属独立清理，本轮不混入；清单见 `docs/PROGRESS.md`。
 #![allow(dead_code)]
+
 
 /// 三维向量（std 轻量实现，避免引入线性代数依赖）
 #[derive(Debug, Clone, Copy, PartialEq)]

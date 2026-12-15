@@ -189,7 +189,7 @@ pub struct PropSet {
     pub meshes: Vec<PropMesh>,
     /// **LOD1（低模）网格**（2026-10-31）：文件名约定 `<base>_lod1.glb`，`name` 存去掉后缀的基名。
     /// 它们**不进 `CONTRACT_SIZES`**（尺寸契约只约束可见那一档；低模只是同一件东西的简化版，
-    /// 占地必须与整模一致 —— 由 `lod1_matches_full_footprint` 判据钉住）。
+    /// 占地应与整模一致 —— 目前**无自动化守卫**；`lod_bins_align_with_full_bins` 只验分桶顺序）。
     pub lod1: Vec<PropMesh>,
     /// **LOD2（更远一档）**：约定 `<base>_lod2.glb`。没有就回退 `lod1`，再没有回退整模 ——
     /// 于是"只有两档资产"的件在三档管线下行为与两档一致。
@@ -1024,8 +1024,8 @@ fn merge_binned_impl(
             let (sy, cy) = (p.yaw.sin(), p.yaw.cos());
             let gy = ground(p.x, p.z) + p.y;
             // 同型号内部的差异：见 placement_tint。
-            // 🔴 chunk 是**世界坐标**几何，不许随机染色（十二块之间会出现明显色差）——
-            //    判据 `chunks_are_not_tinted`。
+            // 🔴 chunk 是**世界坐标**几何，不许随机染色（十二块之间会出现明显色差）：
+            //    `mesh.name.starts_with("chunk_")` 时 tint 固定 [1,1,1]（目前**无自动化守卫**）。
             let tint = if mesh.name.starts_with("chunk_") {
                 [1.0, 1.0, 1.0]
             } else {

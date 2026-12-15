@@ -260,7 +260,8 @@ fn baked_light(x: f32, z: f32, height_at: &dyn Fn(f32, f32) -> f32) -> f32 {
 
 /// 生成世界空间地面纹理（RGBA8，`size * size * 4` 字节）。
 ///
-/// `height_at` 为地形高度采样器（renderer 传入 `terrain_height`），用于烘焙 AO 与天光。
+/// `height_at` 为地形高度采样器，用于烘焙 AO 与天光。**本函数是旧通用路径，仅单测调用**；
+/// 生产宏观地面纹理走 `generate_city_ground_texture`（`renderer/textures.rs`）。
 /// 结果确定性：相同 `size`/`seed`/`height_at` 恒同输出。
 #[allow(dead_code)] // 旧程序化纹理 A/B 保留
 pub fn generate_ground_texture(
@@ -293,7 +294,7 @@ pub fn generate_ground_texture(
     out
 }
 
-/// 默认参数生成（测试与 renderer 共用）。
+/// 默认参数生成（仅测试用；`generate_default_ground_texture` 当前全仓无调用方）。
 #[allow(dead_code)] // 旧程序化纹理 A/B 保留
 pub fn generate_default_ground_texture(
     height_at: &dyn Fn(f32, f32) -> f32,

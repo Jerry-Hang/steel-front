@@ -7,8 +7,9 @@
 //! 快照一旦生成就与场景断开：渲染线程/后续阶段改动场景不会回头影响这一帧的画面 ——
 //! 这正是编辑器"播放时改场景不该撕裂当前帧"所需要的性质。
 //!
-//! 现在快照里只放"可见实体 + 世界矩阵 + 包围盒 + 色调"。等 P4 有了网格组件再扩字段，
-//! 但**结构不变**：新增能力 = 往 `SceneDrawItem` 加字段，而不是让渲染器回头去读 Scene。
+//! 快照只含**无 mesh** 的可见实体（model/half_extent/tint）；带 mesh 的实体由
+//! `app_render.rs` 转 `PropPlacement` 走 GLB 道具管线（`extract_for_camera` 过滤 `mesh_of`），
+//! 不重复产出方块代理。结构不变：新增能力 = 往 `SceneDrawItem` 加字段，而不是让渲染器回头去读 Scene。
 
 use crate::engine::scene::Scene;
 use glam::{Mat4, Vec3};

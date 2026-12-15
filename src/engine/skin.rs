@@ -1,8 +1,8 @@
 //! GLB 骨骼（skin）解析与骨骼变换数学（引擎化 P4 第一步，见 `docs/ENGINE-PLAN.md`）。
 //!
-//! 现状：`assets.rs` 的 GLB 读取只取 `POSITION` / `NORMAL` / `COLOR_0` / UV / 索引，
-//! **完全不认识 `skins`、`JOINTS_0`、`WEIGHTS_0`、`animations`** —— 实测本仓 **53 件 GLB
-//! 一件骨骼都没有**（`skins=0`、`animations=0`），所以这条能力必须先把"读"和"算"建起来。
+//! 历史：立项时 `assets.rs` 只取 `POSITION` / `NORMAL` / `COLOR_0` / UV / 索引，
+//! **不认识 `skins` / `JOINTS_0` / `WEIGHTS_0` / `animations`**（当时 53 件道具 GLB 无骨骼）；
+//! `assets.rs` / `props.rs` 现已接入骨骼解析（全仓 GLB 共 72 件，含士兵/枪械）。
 //!
 //! 骨骼变换公式（glTF 2.0 规范）：
 //! ```text

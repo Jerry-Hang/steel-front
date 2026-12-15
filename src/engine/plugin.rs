@@ -6,9 +6,10 @@
 //!
 //! 三张表，**同一份数据两个入口**（用户要求的"人机共编"）：
 //! - `systems`：按阶段顺序执行的每帧系统；
-//! - `commands`：具名命令 —— 编辑器按钮、`RV3D_PLUGIN_CMD` 诊断、将来的 AI 接口
-//!   调的都是**同一张表里的同一个函数**，不允许有"只有 API 能做"的暗路（铁律 4）；
-//! - `names`：注册了哪些插件（诊断与编辑器面板用）。
+//! - `commands`：具名命令 —— 编辑器按钮、`RV3D_PLUGIN_CMD` 诊断、AIPC `CMD` 入口
+//!   （`app_events.rs` / `app_update.rs`）调的都是**同一张表里的同一个函数**，
+//!   不允许有"只有 API 能做"的暗路（铁律 4）；
+//! - `plugins`：注册了哪些插件（`plugin.list` 与编辑器面板用）。
 
 use crate::engine::scene::Scene;
 use glam::Vec3;
@@ -1156,9 +1157,9 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     // ---- P3i：把资产实例化进场景（导入模型的数据层）----
     //
-    // 这一步做的是"场景里记住用的是哪个模型 + 尺寸与资产一致"，
-    // **还不负责画**（渲染要等 `SceneDrawItem` 接上网格引用，那是下一步）。
-    // 分两步做是有意的：仿真实体尺寸对不对可以精确判，而"画得像不像"不能。
+    // 这一步做的是"场景里记住用的是哪个模型 + 尺寸与资产一致"。
+    // 已接线：带 mesh 的实体由 `app_render.rs::scene_prop_placements` 转 `PropPlacement` 走 GLB
+    // 道具管线（继承上层世界变换与图集槽位）；`SceneView` 有意跳过它们，避免真模上再叠方块代理。
     reg.add_command(
         "scene.instantiate",
         "按资产路径实例化：scene.instantiate <assets/props/x.glb>",

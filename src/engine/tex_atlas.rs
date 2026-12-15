@@ -28,12 +28,13 @@
 //! 3. **无贴图不许变白模**：没有贴图时回退到顶点色（不是白色）。
 //! 4. **绑定编号与池计数同源**：`PROP_ATLAS_BINDING` 与 descriptor pool 的
 //!    `SAMPLED_IMAGE` 计数必须一起改（历史上"三处副本不同步 = 静默越界读"）。
-//!    这条用**源码扫描判据**钉住，见 `binding_and_pool_count_are_in_sync`。
+//!    目前**无自动化守卫**：改 `PROP_ATLAS_BINDING` 时必须同步核对 `descriptors.rs` 的
+//!    `SAMPLED_IMAGE` 池计数（`pool_sizes`）。
 
-// 🔴 本模块**现在只被测试使用**：那是刻意的 —— 先写可执行契约，再动承重结构。
-// 接线（把模型贴图打进图集并置特征位）是下一步。**接上之后必须删掉下面那行 allow**：
-// 判据就是编译器 —— 删掉后若仍 0 警告，说明真被生产代码用上了（铁律 F 的清理口径）。
-#![allow(dead_code)]
+// 生产路径已接线：`asset.atlas_pack`（`plugin.rs`）与 `props.rs` 的 `RV3D_PROP_ATLAS_PACKED`
+// 加载期重映射，图集经 `PROP_ATLAS_BINDING`（binding 12）上屏。
+// 仅测试覆盖的纯策略函数若仍触发 dead_code，按项加 `#[allow(dead_code)]` 并写清理由；
+// 判据是编译器（`cargo build --release` 0 警告），不是文本匹配。
 
 /// 图集里的一个矩形格（UV 空间，`[0,1]²` 内）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,7 +49,8 @@ impl AtlasRect {
     pub const fn new(u0: f32, v0: f32, u1: f32, v1: f32) -> Self {
         Self { u0, v0, u1, v1 }
     }
-    /// 整张图集（= 不重映射）。
+    /// 整张图集（= 不重映射）。仅测试用作恒等对照（生产用 `cell_rect`）。
+    #[cfg(test)]
     pub const FULL: Self = Self::new(0.0, 0.0, 1.0, 1.0);
     pub fn width(&self) -> f32 {
         self.u1 - self.u0
@@ -74,11 +76,14 @@ pub fn remap_uv(uv: [f32; 2], rect: AtlasRect) -> [f32; 2] {
 
 /// 着色器里决定"是否采样作者贴图"的特征位。
 ///
-/// 🔴 与 `build.rs` 的 `(feature_bits & 32u)` **必须同值**；判据
-/// `feature_bit_matches_the_shader` 扫源码核对。
+/// 🔴 与 `build.rs` 的 `(feature_bits & 32u)` 以及 `view.rs` 的 `bits += 32.0` **必须同值**；
+/// 判据 `feature_bit_matches_the_shader` 扫源码核对。
+/// 仅测试期使用（生产两侧都用字面量）⇒ `#[cfg(test)]`，不是靠 `allow(dead_code)` 压警告。
+#[cfg(test)]
 pub const FEATURE_AUTHORED_TEX: u32 = 32;
 
-/// 着色器里判断"UV 有意义"的阈值（`length(input.uv) > 1e-4`）。
+/// 着色器里判断"UV 有意义"的阈值（`length(input.uv) > 1e-4`）。仅测试期契约镜像。
+#[cfg(test)]
 pub const UV_EPSILON_SQRT: f32 = 1e-4;
 
 /// 这一片元是否应当采样作者贴图。
@@ -89,7 +94,8 @@ pub const UV_EPSILON_SQRT: f32 = 1e-4;
 /// ```
 /// 注意着色器用的是 `length()`（欧几里得长度），不是逐分量比较 —— 两者对
 /// `uv=(0,0.5)` 的判定不同（长度 0.5 > 1e-4 会采样；而 `max` 逐分量也 > 1e-4）。
-/// 这里用 `length` 与着色器一致。
+/// 这里用 `length` 与着色器一致。仅测试期契约镜像（生产由着色器执行）。
+#[cfg(test)]
 pub fn should_sample(uv: [f32; 2], feature_bits: u32) -> bool {
     let len = (uv[0] * uv[0] + uv[1] * uv[1]).sqrt();
     len > UV_EPSILON_SQRT && (feature_bits & FEATURE_AUTHORED_TEX) != 0
@@ -101,6 +107,8 @@ pub fn should_sample(uv: [f32; 2], feature_bits: u32) -> bool {
 /// shaded = shaded * mix(vec3(1.0), tex * 1.9, 0.85);
 /// ```
 /// ⇒ `shaded * ((1-0.85) + 0.85 * tex * 1.9)` = `shaded * (0.15 + 1.615 * tex)`
+/// 仅测试期契约镜像（生产由着色器执行）。
+#[cfg(test)]
 pub fn modulate_albedo(vertex_color: [f32; 3], tex: [f32; 3]) -> [f32; 3] {
     const MIX: f32 = 0.85;
     const GAIN: f32 = 1.9;
@@ -114,7 +122,8 @@ pub fn modulate_albedo(vertex_color: [f32; 3], tex: [f32; 3]) -> [f32; 3] {
 /// 没有贴图时的反照率 —— **回退顶点色，绝不回退白色**。
 ///
 /// 白模是最糟的失败形态：看起来像"贴图丢了"而不是"这个模型本来没贴图"，
-/// 而且白模在明亮场景里会直接过曝，掩盖其它问题。
+/// 而且白模在明亮场景里会直接过曝，掩盖其它问题。仅测试期契约镜像。
+#[cfg(test)]
 pub fn fallback_albedo(vertex_color: [f32; 3]) -> [f32; 3] {
     vertex_color
 }
@@ -149,8 +158,8 @@ impl AtlasGrid {
     /// 🔴 **V 轴方向**：图集图像的 v 从**上**往下增长？本引擎的 UV 约定见
     /// `props` 的采样（`texture_sampler` 是 REPEAT+LINEAR），GLB 的 UV 原点在**左上**，
     /// 而图像行序是**从上到下** ⇒ 直接用 `row / rows` 作为 v 起点即可，不做翻转。
-    /// 判据 `grid_cells_cover_the_atlas_without_overlap` 只验几何覆盖，
-    /// 方向由真实采样图（`tex_atlas_v_direction_matches_the_image_rows`）钉住。
+    /// 判据 `grid_cells_cover_the_atlas_without_overlap` 只验几何覆盖；
+    /// V 方向目前**无自动化守卫**，靠实机采样图回归核对。
     pub fn cell_rect(&self, index: u32) -> Option<AtlasRect> {
         if self.cols == 0 || self.rows == 0 || index >= self.cell_count() {
             return None;
@@ -226,6 +235,8 @@ impl RgbaImage {
         Self { width, height, data }
     }
 
+    /// 仅测试用（打包/采样判据取像素）；生产路径不逐像素读。
+    #[cfg(test)]
     pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
         if x >= self.width || y >= self.height {
             return None;
@@ -291,6 +302,10 @@ pub fn blit_into_atlas(
 ///
 /// 这条"没有贴图 ⇒ 特征位 0"的约定是关键：如果无条件置位，
 /// 没有贴图的件会去采样图集底板（白）⇒ 被整体提亮 1.765 倍，肉眼可见地变白。
+///
+/// 仅测试用：生产打包走 `pack_props_into_atlas` + 加载期 `apply_prop_atlas_uvs`（本函数是
+/// 单件包干形态的契约对照，由 tex_atlas 单测覆盖）。
+#[cfg(test)]
 pub fn pack_glb_into_atlas(
     bytes: &[u8],
     grid: AtlasGrid,

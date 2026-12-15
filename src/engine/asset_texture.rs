@@ -1,9 +1,8 @@
 //! GLB 内嵌贴图导入（CPU 侧）。
 //!
-//! 现状（2026-11-25 起）：引擎的材质只有顶点色 + 程序化贴图，**完全不读 GLB 的
-//! `images` / `textures` / `materials[].pbrMetallicRoughness.baseColorTexture`**。
-//! 本模块先把"能读出来、能解码、能验证"做完整（纯 CPU，不碰渲染管线），
-//! 上屏是下一步的事 —— 因为共享 mesh 着色器是承重结构（铁律 A），要单独立项。
+//! 现状（2026-11-26 更新）：本模块负责从 GLB 内嵌 `bufferView` 解 PNG/JPEG 为 RGBA8。
+//! **已接入**：`asset.atlas_pack`（`plugin.rs`）与 `props.rs` 加载期 UV 重映射
+//! （`RV3D_PROP_ATLAS_PACKED`）经 `prop_atlas` binding 12 上屏；士兵 GLB 贴图解析目前只写日志。
 //!
 //! 数据流：
 //! ```text

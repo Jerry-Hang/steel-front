@@ -2,7 +2,7 @@
 //!
 //! 把 weapons / ai / physics / ui / audio / network 模块接进主循环：
 //! - 每帧 `update(dt, camera, fire)` 推进物理、武器、AI、音频、网络
-//! - 渲染前由 main.rs 取 HUD quad 列表与光照 uniform
+//! - 渲染前由 app_render 取 HUD quad 列表与光照 uniform
 //!
 //! 本文件只做模块间编排与少量胶水逻辑，具体算法仍留在各模块内。
 
@@ -73,7 +73,7 @@ const SHAKE_STRENGTH: f32 = 0.35;
 const SHAKE_DURATION: f32 = 0.3;
 /// 玩家移动速度（米/秒，第一人称 WASD）
 const PLAYER_SPEED: f32 = 6.0;
-/// 跳跃初速（m/s，~0.55m 跳高——真实二战士兵跳跃感，2026-08-15 从 4.6 调低去除"月球漫步"）
+/// 跳跃初速（m/s，~0.55m 跳高 —— 真实士兵的跳跃感，2026-08-15 从 4.6 调低去除"月球漫步"）
 const JUMP_SPEED: f32 = 3.3;
 
 /// 冲刺速度倍率。只在「站立 + 前进 + 未开镜 + 在地面」时生效，条件见 `GameState::sprinting`。
@@ -548,7 +548,7 @@ pub struct Game {
     event_buf: Arc<Mutex<Vec<CollisionEvent>>>,
     /// 上次碰撞日志时间（限频用）
     last_event_log_time: f32,
-    /// 武器架：多把弹匣武器 + 切换计时（M1 Rifle + Thompson SMG，数字键 1/2 或滚轮切换）
+    /// 武器架：多把弹匣武器 + 切换计时（35 把武器，数字键/滚轮切换；见 `weapon_data.rs`）
     weapons: WeaponRack,
     /// 手榴弹库存（默认 2，上限 2；G 投掷，补给键补充）
     grenades: u32,

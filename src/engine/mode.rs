@@ -8,8 +8,9 @@
 //! 语义（与 Unity 的 Edit/Play 对齐）：
 //! - **Edit**：玩法不推进（物理/AI/波次/武器都不动），场景与相机仍可编辑；
 //! - **Play**：正常推进（就是今天的行为）；
-//! - **暂停**（`Play` + `paused`）：推进但时间步为 0 —— 单帧步进调试用（本次不接线，
-//!   先留语义与判据，接线等编辑器壳做按钮时再加，避免"死代码"）。
+//! - **暂停**（`Play` + `paused`）：本帧不推进（`next_step` 返回 `(false, 0.0)`）；
+//!   `sim.step` 置 `pending_steps` 后每次推进固定 `FIXED_STEP_DT = 1/60s`；`sim.time_scale`
+//!   缩放非暂停帧的 dt。已接线（`app_update::update` 调 `SimControl::next_step`）。
 
 /// 编辑器/播放态。默认 **Play** —— 玩家直接跑游戏时行为和改造前一模一样。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

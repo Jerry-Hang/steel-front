@@ -1276,11 +1276,10 @@ mod tests {
         assert!(s.set_local(fresh, Transform::IDENTITY).is_ok());
     }
 
-    /// 🔴 **分层上限**：真引擎目录不许依赖玩法目录（见 `docs/ENGINE-PLAN.md` §3）。
+    /// 🔴 **分层硬零**：真引擎目录不许依赖玩法目录（见 `docs/ENGINE-PLAN.md` §3）。
     ///
-    /// 今天 `src/engine/renderer.rs:18` 还 `use crate::engine` + `::game::{MapObstacle, ObstacleKind}`（故意拆开写，免得判据自己命中自己）
-    /// —— 那是 P1 要消掉的目标（把这两个类型提到 `engine::scene`/`engine::geom`）。
-    /// 所以在把那个数降到 0 之前，这条判据用**上限**约束：引用行数不许超过 1，
+    /// P1a 已完成：`renderer.rs` 只从 `engine::world` 取世界几何类型，对 `engine::game`
+    /// 的引用为 0 ⇒ 本判据的 `RENDERER_BASELINE = 0` 为硬零（不再是"上限 1"），
     /// 且**新增的 `engine/scene.rs` 自身必须是 0**。
     ///
     /// 反向验证：在 `engine/renderer/` 任一新文件里加一行 `use crate::engine` + `::game::Npc;`

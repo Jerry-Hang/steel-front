@@ -11,10 +11,10 @@
 //! - ✅ 文件系统实现 `FsSource`（桌面）。
 //! - ✅ 内存实现 `MemSource` + 全局 `install()` + `RV3D_ASSETS_FROM_MEMORY=1`
 //!   （用内存来源替代文件系统，用于在桌面上先把这条路跑通，见 `docs/HANDOFF-mobile.md` §4.3）。
-//! - ⏳ 待接：Android `AAssetManager` 实现（真机阶段）。
+//! - ✅ Android `AndroidAssetSource`（`lib.rs` 按 cfg 安装）。
 //!
-//! 覆盖范围：`load_spirv`（着色器）/ `load_map`（关卡 TOML）/ GLB 探测。
-//! 尚未覆盖（仍直接读盘）：`PropSet::load_dir`（目录枚举）、GLB 实际字节读取。
+//! 覆盖：着色器 / 关卡 / GLB 字节读取与 `PropSet` / `ChunkSet` 目录枚举。
+//! 设计上不覆盖写盘（日志 / 截图 / 配置）。
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

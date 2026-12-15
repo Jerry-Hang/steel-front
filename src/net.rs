@@ -33,18 +33,30 @@
 //! - 超时判定：客户端 3s 未收到任何数据报视为断线（`snapshot_timeout`）；
 //!   服务端 5s 未收到某客户端数据报则移除其注册（`timeout_clients`）
 //!
-//! 限制与后续 TODO：单数据报不做分片/重组（快照 NPC 上限 MAX_SNAPSHOT_NPCS，超出截断）。
+//! 限制：单数据报不做分片/重组（快照 NPC 上限 MAX_SNAPSHOT_NPCS，超出截断）。
 //! **已接线**（2026-09-26 复查逐条对过代码，别再照旧条目找）：远端实体插值渲染
-//! （`main.rs` 按 `entity_state_at` 取平滑位置）、自身位置上行校正（`game.rs`，水平差 >3m
-//! 硬对齐）、断线自动重连（`reset_connection` + `retry_join`；重连后按**新 id** 加入
-//! ⇒ **会话恢复**未做）、中继注册/解析 + 打洞探测包（`rdv_register` / `rdv_resolve`，第一步）。
-//! **未做**：NAT 双进程真机验证、快照增量压缩、输入预测/回滚、真实两机实战场。
+//! （`app_render.rs` 用 `entity_state_at` 取平滑位置）、自身位置上行校正（`game.rs`，水平差 >3m
+//! 硬对齐）、断线自动重连（`reset_connection` + `retry_join`）、中继注册/解析 + 打洞探测包
+//! （`rdv_register` / `rdv_resolve`，第一步）。
+//!
+//! **S2 握手与会话恢复（2026-11 起已实现并接线）**：`Challenge(0x09)` → `JoinProof(0x0A)` →
+//! `Welcome(0x0B)`（会话 token）/ `Sealed(0x0C)`（加密载荷）；`Resume(0x13)` 带 token 重连
+//! （服务端不认则回 `Challenge`，客户端退回正常 Join 握手）。其余已实现报文：
+//! `SnapshotQ(0x10)` / `SnapshotD(0x11)` / `SnapAck(0x12)` / `InputAck(0x14)`（快照分片/应答/
+//! 输入确认，见 `game/net.rs` 的收发循环）。快照增量压缩（`SnapshotD` 基于 `SnapAck` 历史）
+//! 已实现。**未做**：NAT 双进程真机验证、输入预测/回滚、真实两机实战场。
 //!
 //! 本模块仅使用 `std`，不引入外部依赖；如将来需要新依赖，在文件头部按
 //! `// DEP: crate = version` 声明。
-//! 网络层由 RV3D_NET env 开关接入 main.rs/game.rs，未启用时整体允许 dead_code 警告。
-
+//! 网络层由 RV3D_NET env 开关接入 app / game。
+//!
+//! 模块级 `dead_code` 压制保留说明（2026-12-15 复核）：试删 `#![allow(dead_code)]` 后浮出 9 项
+//! **仅测试/遗留 API** —— `set_full_every`/`forget`/`tracked`、`parse_rdv_reply`/`rdv_register`、
+//! `client_id`/`retired_count`/`recv_timeout`/`handle_punch_port`/`exchange_peer_hints`、
+//! `player_id` 字段等：网络主路径已改走 `game/net.rs` 的收发循环，这些是中继/打洞第一步与测试
+//! 统计用的旧入口（不是"规划中的新接口"）。逐项删或接线属独立清理，本轮不混入；清单见 `docs/PROGRESS.md`。
 #![allow(dead_code)]
+
 
 use std::collections::HashMap;
 use std::fmt;
@@ -149,7 +161,7 @@ fn snapshot_capacity_hint(n: usize) -> usize {
 pub const MAX_OBJECTIVE_POINTS: usize = 64;
 /// 客户端断线判定：超过该时长未收到任何数据报视为超时（UDP 尽力而为，无重传）
 pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(3);
-/// 服务端超时判定：客户端超过该时长无数据报则移除注册（断线重连为后续 TODO）
+/// 服务端超时判定：客户端超过该时长无数据报则移除注册（客户端可凭会话 token 走 `Resume` 重连）
 pub const SERVER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 快照里**远端玩家**的 id 区：服务端发 `NET_PLAYER_BASE + player_id`，客户端据此把这些

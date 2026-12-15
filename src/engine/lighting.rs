@@ -10,7 +10,8 @@
 //!   深度 bias、采样坐标/深度投影与比较逻辑
 //!
 //! `LightUniform` 的布局与 build.rs 的 WGSL `LightUniform` 保持一致
-//! （vec4 对齐，共 352 字节）；默认全零 = 光照关闭（向后兼容）。
+//! （vec4 对齐，共 400 字节 = `LIGHT_UBO_SIZE`；weather/env 加入后由 352 增至 400）；
+//! 默认全零 = 光照关闭（向后兼容）。
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
@@ -242,7 +243,7 @@ impl ShadowConfig {
 }
 
 // ============================================================
-// WGSL `LightUniform` 布局镜像（vec4 对齐，共 352 字节）
+// WGSL `LightUniform` 布局镜像（vec4 对齐，共 400 字节 = `LIGHT_UBO_SIZE`）
 // ============================================================
 
 /// 方向光 Uniform（与 WGSL `DirectionalLight` 一致）

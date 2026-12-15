@@ -9,7 +9,6 @@
 //!
 //! 本模块仅依赖 std；`game.rs` 每帧按「感知填充 → 状态机 → 战术决策 → `advance_npc` 推进」接线。
 
-#![allow(dead_code)]
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -996,6 +995,10 @@ pub fn wave_profile(n: u32) -> WaveProfile {
 
 /// 确定性伪随机判断某 NPC 是否本波执行包抄：
 /// 由 `npc_id` 与 `wave` 生成 0..100 的伪随机数，与 `flank_chance` 比较。
+///
+/// 仅测试期契约（2026-12-15 清理模块级 dead_code 时实测：生产已改走 `game::npc_ai` 的
+/// `Tactic::Flank` 路径，本函数只被单测调用 ⇒ `#[cfg(test)]`，不是靠 allow 压警告）。
+#[cfg(test)]
 pub fn should_flank(flank_chance: f32, npc_id: u32, wave: u32) -> bool {
     let r = ((npc_id as u64 * 7 + wave as u64 * 13) % 100) as f32 / 100.0;
     r < flank_chance
@@ -1050,7 +1053,10 @@ pub enum Tactic {
     CoverAdvance,
     /// 低血量撤向遮挡掩体
     Retreat,
-    /// 站定开火（Attack 态）
+    /// 站定开火（Attack 态）—— 匹配臂已覆盖；当前生产不构造（Tactic 由
+    /// `Advance/Suppress/CoverAdvance/CoverSeek/Retreat` 覆盖）⇒ 2026-12-15 清理模块级
+    /// dead_code 时改为逐项 allow（状态位保留，不删枚举值以免匹配臂与诊断口径改变）。
+    #[allow(dead_code)]
     Hold,
     /// 掩体利用：接近射程边缘时先移动到障碍环带掩体，再从掩体推进开火。
     /// 由 game.rs 在 Chase 态按距离把 Advance/Suppress 覆盖为 CoverSeek
@@ -1705,6 +1711,12 @@ mod tests {
         assert_eq!(flank_goal(&map, same, same, -1, 4), same, "两侧都应如此");
     }
 
+    /// 包抄目标点：绕玩家旋转 90° 并夹在网格内。
+    ///
+    /// 🔴 2026-12-15 复核补回 `#[test]`：此前缺这一行，而模块级 `#![allow(dead_code)]` 把
+    /// "函数从未被调用"的警告压住了 ⇒ 这条判据**从未真正运行过**（死代码压制掩盖丢失的 #[test]
+    /// 的实例；教训 14/46 同形）。删掉模块级 allow 后编译器立刻浮出它。
+    #[test]
     fn flank_goal_rotates_and_clamps() {
         let map = GridMap::new(10, 10);
         // 本单位在玩家东侧（u=(1,0)）：顺时针 90° → +y

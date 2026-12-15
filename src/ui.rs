@@ -6,13 +6,13 @@
 //! - `layout_elements()`：纯函数，输出元素级数据模型（供测试/调试/自定义拍平）
 //! - 内置 5x7 位图字体（ASCII 0x20..=0x7E），`render_text()` 把字符串展开为小 quad
 //!   列表，自绘文本，无需任何外部字体或依赖
-//! - `handle_event()`：输入透传接口，UI 层一律返回"不消费输入"，绝不拦截游戏输入
+//! - `handle_event()`：输入透传契约（**仅测试覆盖**；主循环的输入由 `app_events.rs` 直接处理）
 //!
 //! 本模块仅使用 `std`，不引入外部依赖；如将来需要新依赖，在文件头部按
 //! `// DEP: crate = version` 声明。
-//! 尚未接入 main.rs 主循环，整体允许 dead_code 警告。
+//! 已接入主循环：HUD 布局/绘制（app_render）、菜单/设置/键位面板（app_events/app_update）；
+//! 编辑器的 quad/点阵文本也复用本模块。
 
-#![allow(dead_code)]
 
 /// 2D 颜色（RGBA，分量范围 0.0..=1.0）
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,6 +29,8 @@ impl Color {
     }
 
     pub const WHITE: Color = Color::new(1.0, 1.0, 1.0, 1.0);
+    /// 仅测试用（生产配色不取纯黑）；2026-12-15 清理模块级 dead_code 时收进 `cfg(test)`。
+    #[cfg(test)]
     pub const BLACK: Color = Color::new(0.0, 0.0, 0.0, 1.0);
     pub const GREEN: Color = Color::new(0.2, 0.9, 0.3, 1.0);
     pub const YELLOW: Color = Color::new(0.95, 0.8, 0.2, 1.0);
@@ -587,7 +589,7 @@ pub struct HudState {
     pub music_volume: f32,
     /// 鼠标灵敏度（0..=1，默认 0.5）
     pub sensitivity: f32,
-    /// 分辨率索引（0..=3，对应 RESOLUTIONS；默认按显示器宽高比取 0=1280x720 或 1=1280x800）
+    /// 分辨率索引（0..=4，对应 5 档 `RESOLUTIONS`；默认按显示器宽高比取 0=1280x720 或 1=1280x800）
     pub resolution_index: u8,
     /// 画质索引（0..=2，对应 QUALITY_LABELS；默认 1 = MEDIUM）
     pub quality_index: u8,
@@ -598,9 +600,9 @@ pub struct HudState {
     pub pt_exposure: f32,
     /// 键位配置（默认 WASD + R + ESC + SPACE）
     pub key_bindings: KeyBindings,
-    /// 设置面板当前选中项（0=音量 / 1=灵敏度 / 2=音乐 / 3=分辨率 / 4=画质 / 5..=11=键位，Tab 循环）
+    /// 设置面板当前选中项（0=音量 / 1=灵敏度 / 2=音乐 / 3=分辨率 / 4=画质 / 5..=12=键位，Tab 循环）
     pub settings_selection: u8,
-    /// 当前武器名（HUD 弹药行显示，如 "M1 Rifle" / "Thompson SMG"）
+    /// 当前武器名（HUD 弹药行显示，如 "AK-12 风暴 7.62×39mm"）
     pub weapon_name: String,
     /// 是否处于切枪计时（切换期间禁用开火/换弹）
     pub switching: bool,
@@ -1662,6 +1664,10 @@ impl HudState {
     /// 输入事件透传：HUD 目前是纯显示层，不消费任何输入。
     ///
     /// 始终返回 `false`（不消费），调用方（主循环）应继续把事件交给游戏输入逻辑。
+    ///
+    /// 仅测试期契约：主循环未接本接口（输入由 `app_events.rs` 直接处理）；2026-12-15 清理模块级
+    /// dead_code 时收进 `cfg(test)`（保留它是为了钉住"UI 不消费输入"这条约定）。
+    #[cfg(test)]
     pub fn handle_event(&mut self, _event: &UiEvent) -> bool {
         let _ = _event;
         false
@@ -1687,7 +1693,7 @@ impl HudState {
         self.sensitivity = (self.sensitivity + delta).clamp(0.0, 1.0);
     }
 
-    /// 循环切换分辨率索引（0=1280x720 → 1=1280x800 → 2=1600x900 → 3=1920x1080 → 0）
+    /// 循环切换分辨率索引（0=1280x720 → 1=1280x800 → 2=1600x900 → 3=1920x1080 → 4=2560x1600 → 0）
     pub fn cycle_resolution(&mut self) {
         self.resolution_index = (self.resolution_index + 1) % RESOLUTIONS.len() as u8;
     }
@@ -1718,21 +1724,21 @@ impl HudState {
 
     /// 开始等待重新绑定指定动作（设置面板进入"等待按键"状态）
     ///
-    /// 预留：尚未接入 main.rs，由其在设置面板按 ENTER 时接线调用。
+    /// 已接线：设置面板在键位行按 ENTER 时调用（见 `app_events.rs` 的重绑流程）。
     pub fn begin_rebind(&mut self, action: BindingAction) {
         self.rebinding = Some(action);
     }
 
     /// 当前正在等待重新绑定的动作（无则 None）
     ///
-    /// 预留：尚未接入 main.rs，由其在等待按键时读取。
+    /// 已接线：等待按键期间由事件循环读取（`app_events.rs`）。
     pub fn rebinding_action(&self) -> Option<BindingAction> {
         self.rebinding
     }
 
     /// 完成重新绑定：若正在等待按键，则把 `code` 绑定到该动作并返回该动作；否则 None
     ///
-    /// 预留：尚未接入 main.rs，由其在收到键码后调用。
+    /// 已接线：收到键码后调用（`app_events.rs`）。
     pub fn complete_rebind(&mut self, code: u32) -> Option<BindingAction> {
         let action = self.rebinding?;
         self.key_bindings.bind(action, code);
@@ -1742,7 +1748,7 @@ impl HudState {
 
     /// 取消正在进行的重新绑定（ESC 取消）
     ///
-    /// 预留：尚未接入 main.rs，由其在等待按键收到 ESC 时调用。
+    /// 已接线：等待按键收到 ESC 时调用（`app_events.rs`）。
     pub fn cancel_rebind(&mut self) {
         self.rebinding = None;
     }
@@ -1761,7 +1767,7 @@ impl HudState {
     /// 当前选中项对应的键位动作：`settings_selection` 落在键位行区间时返回
     /// 第 (selection - SETTINGS_KEY_ROW_BASE) 个动作（顺序 = `ALL_ACTIONS`），否则 None
     ///
-    /// 预留：尚未接入 main.rs，由其在设置面板按 ENTER 时决定重绑定哪个动作。
+    /// 已接线：设置面板按 ENTER 时决定重绑定哪个动作（`app_events.rs`）。
     pub fn selected_action(&self) -> Option<BindingAction> {
         (SETTINGS_KEY_ROW_BASE..SETTINGS_ROW_COUNT)
             .contains(&self.settings_selection)
@@ -1799,7 +1805,10 @@ impl HudState {
 /// UI 层输入事件的最小描述（与 winit 类型解耦，保持模块纯 std、可独立单测）。
 ///
 /// 接入时可在主循环把 winit 事件转换为 `UiEvent` 后调用 `HudState::handle_event`。
+///
+/// 仅测试期契约（与 `handle_event` 同批收进 `cfg(test)`；主循环未接）。
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg(test)]
 pub enum UiEvent {
     /// 键盘按键（`code` 为物理键码，`pressed` 为按下/抬起）
     Key { code: u32, pressed: bool },
@@ -2017,6 +2026,9 @@ pub fn typographic_fallback(ch: char) -> Option<char> {
 ///
 /// 与 `render_text` 的判定**同源**：ASCII 可打印 → 可以；CJK 且字模在表里 → 可以；
 /// 否则看 [`typographic_fallback`] 有没有映射。判据用这个函数，而不是另写一套规则。
+///
+/// 仅测试期契约（2026-12-15：生产文案由 `cjk_cover_check.py` / 字模守门测试覆盖）。
+#[cfg(test)]
 pub fn char_renders(ch: char) -> bool {
     if (' '..='~').contains(&ch) {
         return true;
@@ -2039,6 +2051,7 @@ pub fn char_renders(ch: char) -> bool {
 ///
 /// 单独抽出来是为了让 `char_renders` 只需一层：回退链不做递归
 /// （映射表里有 `→` 映射到 `->` 这类多字符写法，递归反而容易写出死循环）。
+#[cfg(test)]
 fn renders_on_its_own(ch: char) -> bool {
     (' '..='~').contains(&ch) || (is_cjk(ch) && glyph_cjk(ch).is_some())
 }
@@ -2047,6 +2060,9 @@ fn renders_on_its_own(ch: char) -> bool {
 ///
 /// 存在的理由：`?` 是**静默降级** —— 画面只是多了一个问号，没有任何日志、没有任何测试会红。
 /// 把判定做成可调用的函数，判据才能直接问"这段文案有没有问题"。
+///
+/// 仅测试期契约（2026-12-15：与 `char_renders` 同批收进 `cfg(test)`）。
+#[cfg(test)]
 pub fn unrenderable_chars(text: &str) -> Vec<char> {
     let mut out: Vec<char> = Vec::new();
     for ch in text.chars() {
