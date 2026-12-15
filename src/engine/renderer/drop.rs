@@ -110,11 +110,16 @@ impl Drop for Renderer {
             if self.hud_pipeline_layout != vk::PipelineLayout::null() {
                 self.device.destroy_pipeline_layout(self.hud_pipeline_layout, None);
             }
-            if self.hud_vertex_buffer != vk::Buffer::null() {
-                self.device.destroy_buffer(self.hud_vertex_buffer, None);
+            // HUD 顶点缓冲按在飞帧槽位各一份（2026-12-15 复核 UR-03）
+            for &buffer in &self.hud_vertex_buffers {
+                if buffer != vk::Buffer::null() {
+                    self.device.destroy_buffer(buffer, None);
+                }
             }
-            if self.hud_vertex_buffer_memory != vk::DeviceMemory::null() {
-                self.device.free_memory(self.hud_vertex_buffer_memory, None);
+            for &memory in &self.hud_vertex_buffers_memory {
+                if memory != vk::DeviceMemory::null() {
+                    self.device.free_memory(memory, None);
+                }
             }
             // 🧊 释放 HUD 磨砂玻璃的那套资源（2026-09-26 补）：图像 / 内存 / 视图 / 采样器 /
             // 描述符池 + set layout。**这五样是当天新加的，当时没进释放清单** ——
@@ -241,6 +246,12 @@ impl Drop for Renderer {
             if self.shadow_framebuffer != vk::Framebuffer::null() {
                 self.device.destroy_framebuffer(self.shadow_framebuffer, None);
             }
+            // 动态阴影图的 framebuffer 同样引用 `shadow_render_pass`，必须与静态那张一起
+            // 先于 render pass 销毁（2026-12-15 复核 UR-04：原来它在 :296 才销毁，晚于 :253 的
+            // `destroy_render_pass`，与上一条注释自相矛盾）。
+            if self.shadow_dyn_framebuffer != vk::Framebuffer::null() {
+                self.device.destroy_framebuffer(self.shadow_dyn_framebuffer, None);
+            }
             if self.shadow_skin_pipeline != vk::Pipeline::null() {
                 self.device.destroy_pipeline(self.shadow_skin_pipeline, None);
             }
@@ -292,10 +303,7 @@ impl Drop for Renderer {
             if self.shadow_image_memory != vk::DeviceMemory::null() {
                 self.device.free_memory(self.shadow_image_memory, None);
             }
-            // 动态阴影图（第二张）：与静态图同一套顺序（framebuffer → view → image → memory）
-            if self.shadow_dyn_framebuffer != vk::Framebuffer::null() {
-                self.device.destroy_framebuffer(self.shadow_dyn_framebuffer, None);
-            }
+            // 动态阴影图（第二张）：framebuffer 已在上面随静态图先拆；这里拆 view → image → memory
             if self.shadow_dyn_image_view != vk::ImageView::null() {
                 self.device.destroy_image_view(self.shadow_dyn_image_view, None);
             }
@@ -356,6 +364,39 @@ impl Drop for Renderer {
                 .scene_images
                 .iter()
                 .zip(self.scene_image_memory.iter())
+            {
+                self.device.destroy_image(image, None);
+                self.device.free_memory(memory, None);
+            }
+
+            // ---- SSAO 资源（2026-12-15 复核 UR-05 补）----------------------------
+            // ① 按交换链尺寸分配的（framebuffer / view / image / descriptor set）：走统一拆卸函数
+            //    （原先只有 `destroy_swapchain` 调它，Drop 没调 ⇒ 默认桌面 SSAO 开+MSAA4 每局退出都漏）；
+            // ② 一次性对象（pool / set_layout / pipeline / pipeline_layout / render_pass）从没被销毁过。
+            let _ = self.destroy_ssao_swapchain_dependent();
+            if self.ssao_pool != vk::DescriptorPool::null() {
+                self.device.destroy_descriptor_pool(self.ssao_pool, None);
+            }
+            if self.ssao_set_layout != vk::DescriptorSetLayout::null() {
+                self.device.destroy_descriptor_set_layout(self.ssao_set_layout, None);
+            }
+            if self.ssao_pipeline != vk::Pipeline::null() {
+                self.device.destroy_pipeline(self.ssao_pipeline, None);
+            }
+            if self.ssao_pipeline_layout != vk::PipelineLayout::null() {
+                self.device.destroy_pipeline_layout(self.ssao_pipeline_layout, None);
+            }
+            if self.ssao_render_pass != vk::RenderPass::null() {
+                self.device.destroy_render_pass(self.ssao_render_pass, None);
+            }
+            // 深度 resolve 目标（SSAO 前置）：与 `swapchain.rs::destroy_swapchain` 同一套顺序
+            for &view in &self.depth_resolve_views {
+                self.device.destroy_image_view(view, None);
+            }
+            for (&image, &memory) in self
+                .depth_resolve_images
+                .iter()
+                .zip(self.depth_resolve_memory.iter())
             {
                 self.device.destroy_image(image, None);
                 self.device.free_memory(memory, None);
@@ -422,17 +463,47 @@ impl Drop for Renderer {
             }
             // 释放地形 LOD 网格（顶点/索引缓冲）
             for mesh in &self.terrain_lods {
-                if mesh.vertex_buffer != vk::Buffer::null() {
-                    self.device.destroy_buffer(mesh.vertex_buffer, None);
+                for &buffer in &mesh.vertex_buffers {
+                    if buffer != vk::Buffer::null() {
+                        self.device.destroy_buffer(buffer, None);
+                    }
                 }
-                if mesh.vertex_memory != vk::DeviceMemory::null() {
-                    self.device.free_memory(mesh.vertex_memory, None);
+                for &memory in &mesh.vertex_buffers_memory {
+                    if memory != vk::DeviceMemory::null() {
+                        self.device.free_memory(memory, None);
+                    }
                 }
                 if mesh.index_buffer != vk::Buffer::null() {
                     self.device.destroy_buffer(mesh.index_buffer, None);
                 }
                 if mesh.index_memory != vk::DeviceMemory::null() {
                     self.device.free_memory(mesh.index_memory, None);
+                }
+            }
+            // 道具分块（chunk）与道具 LOD 缓冲（2026-12-15 复核 UR-05 补；此前从未销毁）
+            for (b, m) in [
+                (self.chunk_vertex_buffer, self.chunk_vertex_memory),
+                (self.chunk_index_buffer, self.chunk_index_memory),
+            ] {
+                if b != vk::Buffer::null() {
+                    self.device.destroy_buffer(b, None);
+                }
+                if m != vk::DeviceMemory::null() {
+                    self.device.free_memory(m, None);
+                }
+            }
+            for set in &self.prop_lods {
+                if set.vertex_buffer != vk::Buffer::null() {
+                    self.device.destroy_buffer(set.vertex_buffer, None);
+                }
+                if set.vertex_memory != vk::DeviceMemory::null() {
+                    self.device.free_memory(set.vertex_memory, None);
+                }
+                if set.index_buffer != vk::Buffer::null() {
+                    self.device.destroy_buffer(set.index_buffer, None);
+                }
+                if set.index_memory != vk::DeviceMemory::null() {
+                    self.device.free_memory(set.index_memory, None);
                 }
             }
             for &buffer in &self.instance_buffers {
@@ -482,7 +553,9 @@ impl Drop for Renderer {
             if self.texture_image_memory != vk::DeviceMemory::null() {
                 self.device.free_memory(self.texture_image_memory, None);
             }
-            // 释放 marker/NPC 程序化皮肤纹理 + 地面微细节层
+            // 释放 marker/NPC 程序化皮肤纹理 + 地面微细节层 + 建筑立面贴图
+            // 🔴 wall_* 三项是 2026-12-15 由 `tools/audit_vk_resources.py` 抓到的遗漏：
+            //    textures.rs 里创建并赋值，但这张表当时只列了四组，退出/Drop 时没销毁。
             for (img, mem, view) in [
                 (
                     self.skin_marker_image,
@@ -503,6 +576,11 @@ impl Drop for Renderer {
                     self.prop_atlas_image,
                     self.prop_atlas_memory,
                     self.prop_atlas_image_view,
+                ),
+                (
+                    self.wall_image,
+                    self.wall_memory,
+                    self.wall_image_view,
                 ),
             ] {
                 if view != vk::ImageView::null() {

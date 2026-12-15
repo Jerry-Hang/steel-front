@@ -5,11 +5,13 @@
 // 以 MIN 模式解析出来的单采样深度）。输出：每交换链图像一张 `ssao_images`（格式同交换链，
 // `finalLayout = TRANSFER_SRC_OPTIMAL`），随后那条升采样 blit 改为从它取源。
 //
-// **默认关**（`RV3D_SSAO=1` 才启用；不可用设备自动关闭）⇒ 未开启时渲染路径与旧版逐字节一致。
+// **默认开**（`RV3D_SSAO=0` 关闭；设备不支持 depth resolve / MSAA 关闭 / LOW 画质自动关闭）
+// ⇒ 未开启时渲染路径与旧版逐字节一致。
 use super::*;
 
 impl Renderer {
-    /// SSAO 是否启用（默认关）。三条件：显式开关 + 设备支持深度 resolve + MSAA 开启。
+    /// SSAO 是否启用（默认开）。条件：未显式关闭（`RV3D_SSAO=0`）+ 设备支持深度 resolve
+    /// + MSAA 开启（三者合成 `ssao_enabled`，见 `helpers::ssao_should_enable`），且非 LOW 画质。
     pub(crate) fn ssao_active(&self) -> bool {
         // LOW 画质档不跑 SSAO（见 helpers::ssao_should_run 的文档）
         ssao_should_run(self.ssao_enabled, self.quality)

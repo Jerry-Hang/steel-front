@@ -346,12 +346,9 @@ impl Renderer {
         log::info!("Descriptor 初始化完成（{} 帧）", max_frames);
         Ok(())
     }
-    /// 上传 HUD quad 列表（屏幕像素坐标 → NDC 顶点）；render 前调用，随主 command buffer 绘制
+    /// 记录本帧 HUD quad 列表（屏幕像素坐标 → NDC 顶点的换算推迟到 `upload_hud_vertices`）；
+    /// render 前调用，随主 command buffer 绘制。
     pub(crate) fn set_hud_quads(&mut self, quads: &[crate::ui::Quad]) {
-        let (w, h) = (
-            self.swapchain_extent.width.max(1) as f32,
-            self.swapchain_extent.height.max(1) as f32,
-        );
         let count = quads.len().min(self.hud_capacity_quads as usize);
         // 2026-09-22 复查补：HUD 是全仓**最后一处静默截断** —— NPC / 尸体 / 道具那几处
         // 早就有一次性告警闩（`warn_npc_cap_once` 形态），只有这里超容不提示。
@@ -377,18 +374,38 @@ impl Renderer {
         // 若这里留真值，主 pass 那份 HUD 会被跳过而 PT 那份又采不到正确的模糊图。
         let glass_on = self.menu_glass_enabled && !self.pt_live_enabled;
         self.hud_has_glass = glass_on && quads.iter().take(count).any(|q| q.glass);
-        if count == 0 || self.hud_mapped.is_null() {
+        // 只记录待上传的 quads（**不在这里写映射缓冲**）：真正写进 `hud_mapped[current_frame]`
+        // 推迟到 `render()` 等完本槽位围栏之后（`upload_hud_vertices`）—— 否则会与另一在飞帧
+        // 仍在读的 HUD 缓冲竞争（2026-12-15 复核 UR-03；旧注释还误称「按在飞帧槽位分开」）。
+        self.hud_quads.clear();
+        self.hud_quads.extend_from_slice(&quads[..count]);
+    }
+
+    /// 把本帧 HUD quads 写进**当前在飞帧槽位**的映射顶点缓冲（2026-12-15 复核 UR-03）。
+    ///
+    /// 🔴 必须在 `render()` 里 `wait_for_fences(in_flight_fences[current_frame])` **之后**调用：
+    /// 那之后本槽位（上一次使用是两帧前）的 GPU 工作已全部完成，写 `hud_mapped[current_frame]`
+    /// 才不会与在飞帧的 device 读竞争；另一槽位由另一份缓冲隔开。
+    /// 直接写映射缓冲（不经临时 `Vec`）沿用 2026-10-13 的省拷贝做法。
+    pub(crate) fn upload_hud_vertices(&mut self) {
+        let count = self.hud_quads.len().min(self.hud_capacity_quads as usize);
+        if count == 0 {
             return;
         }
-        // 🔴 **直接写进映射缓冲，不再先写进临时 `Vec`**（2026-10-13）：
-        // 原来每帧 `Vec::with_capacity(count * 6)` + push + `copy_nonoverlapping` ——
-        // 真机实测这一步约 **200~410µs**（`[prep-diag]` 的「HUD上传 − HUD构建」），
-        // 因为 HUD 的 quad 数量是**几千级**（文字逐字成片），按带宽反推约 1~2MB/帧。
-        // 而 HUD 顶点缓冲本来就是**映射内存**、且按在飞帧槽位分开 ⇒ 直接写既省分配也省那次拷贝。
-        // 越界由 `count` 夹住（容量 `hud_capacity_quads`），与旧写法同一个上界。
-        let dst = self.hud_mapped as *mut HudVertex;
+        let Some(&base) = self.hud_mapped.get(self.current_frame) else {
+            return;
+        };
+        if base.is_null() {
+            return;
+        }
+        let (w, h) = (
+            self.swapchain_extent.width.max(1) as f32,
+            self.swapchain_extent.height.max(1) as f32,
+        );
+        let glass_on = self.menu_glass_enabled && !self.pt_live_enabled;
+        let dst = base as *mut HudVertex;
         let mut vi: usize = 0;
-        for q in quads.iter().take(count) {
+        for q in self.hud_quads.iter().take(count) {
             let x0 = q.rect.x / w * 2.0 - 1.0;
             let y0 = 1.0 - q.rect.y / h * 2.0;
             let x1 = (q.rect.x + q.rect.w) / w * 2.0 - 1.0;

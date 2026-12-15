@@ -270,7 +270,7 @@ impl Renderer {
         // 枪模 + HUD**。没有这条开关就只能猜 —— 而"猜瓶颈"在本仓是明令禁止的（第 37 轮起）。
         if !self.void_mode && !crate::syscfg::is_set("RV3D_NO_TERRAIN") {
         if let Some(mesh) = self.terrain_lods.get(terrain_lod) {
-            let terrain_vertex_buffers = [mesh.vertex_buffer];
+            let terrain_vertex_buffers = [mesh.vertex_buffers[self.current_frame]];
             let offsets = [0u64];
             unsafe {
                 self.device.cmd_bind_vertex_buffers(
@@ -1124,7 +1124,7 @@ impl Renderer {
             && self.hud_pipeline != vk::Pipeline::null()
             && !self.hud_needs_overlay()
         {
-            let hud_vertex_buffers = [self.hud_vertex_buffer];
+            let hud_vertex_buffers = [self.hud_vertex_buffers[self.current_frame]];
             let hud_offsets = [0u64];
             let hud_sets = [self.hud_glass_set];
             unsafe {
@@ -1503,7 +1503,7 @@ impl Renderer {
                         .extent(self.swapchain_extent);
                     self.device.cmd_set_viewport(command_buffer, 0, &[hud_vp]);
                     self.device.cmd_set_scissor(command_buffer, 0, &[hud_sc]);
-                    let hud_vb = [self.hud_vertex_buffer];
+            let hud_vb = [self.hud_vertex_buffers[self.current_frame]];
                     let hud_off = [0u64];
                     let hud_sets = [self.hud_glass_set];
                     self.device.cmd_bind_pipeline(
@@ -1659,7 +1659,7 @@ impl Renderer {
                         &hud_sets,
                         &[],
                     );
-                    let vb = [self.hud_vertex_buffer];
+            let vb = [self.hud_vertex_buffers[self.current_frame]];
                     let offs = [0u64];
                     self.device.cmd_bind_vertex_buffers(command_buffer, 0, &vb, &offs);
                     self.device.cmd_draw(command_buffer, self.hud_vertex_count, 1, 0, 0);

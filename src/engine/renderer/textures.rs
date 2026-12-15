@@ -3,6 +3,15 @@
 // `use super::*;` 把上一层的名字（含它的 use 绑定）转发进来。
 use super::*;
 
+/// 纹理像素缓冲长度是否**严格等于** `width × height × 4`（RGBA8）。
+///
+/// 🔴 2026-12-15 复核 UR-13：`create_sampled_image` / `init_texture` 把 `pixels.len()` 字节
+/// 直接 `copy_nonoverlapping` 进 `w*h*4` 的映射内存 —— 长度多出就写越映射窗口（Rust 侧 UB，
+/// Vulkan 不报 VUID）。当前调用点恰好等长，但这是隐式前提，必须在入口挡住。
+pub(crate) fn texture_pixel_len_ok(width: u32, height: u32, pixel_bytes: usize) -> bool {
+    width as u64 * height as u64 * 4 == pixel_bytes as u64
+}
+
 /// 读取 `assets/textures/marker_skin_bricks.png`（CC0 / ambientCG Bricks075A）当作墙体皮肤。
 ///
 /// 引擎的 marker（墙/沙袋/护栏）走**皮肤贴图 + 顶点色 tint**：贴图必须是 sRGB 编码的 RGB，
@@ -143,7 +152,18 @@ impl Renderer {
         height: u32,
         format: vk::Format,
     ) -> Result<(vk::Image, vk::DeviceMemory, vk::ImageView), String> {
-        let image_size = (width * height * 4) as u64;
+        let image_size = width as u64 * height as u64 * 4;
+        // 🔴 像素长度必须与尺寸严格相等（2026-12-15 复核 UR-13）：下面用 `pixels.len()` 字节直接
+        // 拷进 `w*h*4` 的映射窗口 —— 多出来就越过映射写（Rust 侧 UB、Vulkan 不报 VUID）。
+        if !texture_pixel_len_ok(width, height, pixels.len()) {
+            return Err(format!(
+                "纹理像素长度不匹配：{}x{}×4={} 字节，实际 {} 字节",
+                width,
+                height,
+                image_size,
+                pixels.len()
+            ));
+        }
         // mip 链级别数：按长边逐次减半直至 1
         let mut mip_levels = 1u32;
         let mut largest = width.max(height);
@@ -488,7 +508,17 @@ impl Renderer {
                 .to_rgba8();
             (img.width(), img.height(), img.as_raw().clone())
         };
-        let image_size = (width * height * 4) as u64;
+        let image_size = width as u64 * height as u64 * 4;
+        // 同 `create_sampled_image`：像素长度必须严格等于 `w*h*4`（UR-13）。
+        if !texture_pixel_len_ok(width, height, pixels.len()) {
+            return Err(format!(
+                "纹理像素长度不匹配：{}x{}×4={} 字节，实际 {} 字节",
+                width,
+                height,
+                image_size,
+                pixels.len()
+            ));
+        }
         // mip 链级别数：按长边逐次减半直至 1
         let mut mip_levels = 1u32;
         let mut largest = width.max(height);

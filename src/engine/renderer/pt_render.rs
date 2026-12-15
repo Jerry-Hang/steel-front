@@ -128,6 +128,12 @@ impl Renderer {
             Some(a) => a,
             None => return Ok(()),
         };
+        // 🔴 写 `mat_buf` 之前先等设备静默（2026-12-15 复核 UR-09）：上一帧的 PT compute 可能
+        // 仍在读同一块映射内存；旧实现先 `pt_fill_geom` 写、到 `pt_scene_rebuild` 末尾才
+        // `device_wait_idle` ⇒ host 写 / device 读竞争。末尾那次等待仍保留（等本次 AS 构建提交）。
+        unsafe {
+            self.wait_idle_checked();
+        }
         let res = self.pt_scene_rebuild(&assets, &boxes, &albedos, n);
         self.pt_resident = Some(assets);
         res?;
@@ -714,6 +720,11 @@ impl Renderer {
         assets: &crate::engine::ray_tracer::PtAssets,
         box_count: usize,
     ) -> Result<(), String> {
+        // 🔴 截断到容量上限（2026-12-15 复核 UR-11）：BLAS 尺寸按 `PT_MAX_BOXES`（容量）查询/分配，
+        // 但 `run_pt_view`/`run_pt_bench` 传的是 `boxes.len()`（任意长度，可能 > 2048）——
+        // 用未截断的 `box_count * 12` 当 primitive_count 会越过 BLAS 容量写 device memory。
+        // 注意：这里只影响盒体几何的 primitive 数；道具几何的 `prop_tris` 由 `pt_prop_tris_admitted` 限制。
+        let box_count = box_count.min(crate::engine::ray_tracer::PT_MAX_BOXES);
         let ext = ash::khr::acceleration_structure::Device::new(&self.instance, &self.device);
         // scratch 归 PtAssets 所有（旧实现每次 record 都新建 2MB 且从不释放 = 显存泄漏源）；
         // BLAS 用前段、TLAS 用后段，两次构建不再共享同一地址。
@@ -755,7 +766,8 @@ impl Renderer {
             let mut ptri = vk::AccelerationStructureGeometryTrianglesDataKHR::default();
             ptri.vertex_format = vk::Format::R32G32B32_SFLOAT;
             ptri.vertex_data = vk::DeviceOrHostAddressConstKHR { device_address: pvaddr };
-            ptri.vertex_stride = 32;
+            // 道具缓冲是 44B 的 `Vertex`（pos/color/uv/normal）；不是盒体几何的 32B（UR-02）。
+            ptri.vertex_stride = PT_PROP_VERTEX_STRIDE;
             ptri.max_vertex = self.prop_vertex_count.saturating_sub(1);
             ptri.index_type = vk::IndexType::UINT32;
             ptri.index_data = vk::DeviceOrHostAddressConstKHR { device_address: piaddr };

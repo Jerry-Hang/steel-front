@@ -666,7 +666,7 @@ impl Renderer {
         (near_count, far_count)
     }
     /// 设置 NPC 士兵可视化（由 main.rs 传入全部 NPC 的位置/朝向/配色/动画态；
-    /// 15 段/人（尸体 15 段）展开存入 npc_parts，总段数截断到 MAX_NPC_INSTANCES）
+    /// 18 段/人（尸体 15 段 = 14 段人体 + 枪）展开存入 npc_parts，总段数截断到 MAX_NPC_INSTANCES）
     /// NPC 段数触顶时的**一次性**告警（2026-09-14）。
     ///
     /// 背景：`set_npc_visuals` / `set_dead_bodies` 里各有一处
@@ -1038,12 +1038,19 @@ impl Renderer {
         planes: &[[f32; 4]; 6],
         out: &mut Vec<u32>,
     ) {
+        // 🔴 安全入口的硬长度不变量（2026-12-15 复核 U-06）：SIMD 内核按 `cx.len()` 裸读
+        // 其余三个数组，失配即越界读（UB）；内核里的 `debug_assert_eq!` 在 release 被剔除
+        // （本仓 `debug-assertions = false`），不能当守卫。标量路径 `cy[i]` 也只是碰巧 panic。
+        assert_eq!(cy.len(), cx.len(), "cull_spheres: cy/cx 不等长");
+        assert_eq!(cz.len(), cx.len(), "cull_spheres: cz/cx 不等长");
+        assert_eq!(radii.len(), cx.len(), "cull_spheres: radii/cx 不等长");
         #[cfg(target_arch = "x86_64")]
         {
             // 基准用强制选路（RV3D_FORCE_SIMD，见 cpu::forced_simd_path）；仍要求硬件支持
             if let Some(forced) = crate::engine::cpu::forced_simd_path() {
                 let supported = match forced {
-                    "avx512" => std::is_x86_feature_detected!("avx512f"),
+                    // 强制 avx512 也走 `avx512_enabled()` 策略（2026-12-15 复核 U-07）
+                    "avx512" => crate::engine::cpu::avx512_enabled(),
                     "avx2" => std::is_x86_feature_detected!("avx2"),
                     "avx" => std::is_x86_feature_detected!("avx"),
                     "sse4.2" => std::is_x86_feature_detected!("sse4.2"),
@@ -1053,7 +1060,7 @@ impl Renderer {
                 if supported {
                     match forced {
                         "avx512" => {
-                            // safety: 上面已确认 avx512f 硬件支持
+                            // safety: 上面已确认 AVX-512 可用且未被策略禁用（cpu::avx512_enabled）
                             unsafe {
                                 Self::cull_spheres_avx512(cx, cy, cz, radii, planes, out);
                             }

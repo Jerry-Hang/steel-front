@@ -467,7 +467,7 @@ mod npc_visual_tests {
         [m.model[12], m.model[13], m.model[14]]
     }
 
-    /// 三几何分组：盒 9（脚×2/骨盆/胸廓/背心/头/头盔/枪身/枪托）+ 圆柱 8（四肢）= 17。
+    /// 三几何分组：盒 10（脚×2/骨盆/胸廓/背心/头/头盔/枪身/枪托/背包）+ 圆柱 8（四肢）+ 球 0 = 18。
     /// **改 `soldier_part_matrices` 的身体计划就要同步改这里** —— 它是身体计划的守卫。
     #[test]
     fn soldier_parts_count_and_tint() {

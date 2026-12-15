@@ -1,8 +1,10 @@
 //! Vulkan 渲染器模块
 //!
-//! 使用 ash 0.38 初始化 Vulkan，渲染一个旋转的带纹理立方体。
-//! 包含完整的 Vulkan 管线生命周期管理。
-//! 已接入 MVP Uniform Buffer（model/view/proj）与深度缓冲。
+//! Vulkan 渲染器（ash 0.38）。主路径 `VK_EXT_mesh_shader` + 传统 VERTEX/FRAGMENT 回退；
+//! 覆盖交换链 / 管线 / 阴影双图 / SSAO / PT / GPU 骨骼 / 实例场 / HUD 覆盖层 / 截图 / 无头渲染。
+//! 子模块在 `renderer/*.rs`，本文件保留 `Renderer` 类型、常量与再导出。
+//! 改 pipeline / shader / swapchain 前先跑验证层（`RV3D_VALIDATION=1`）；`CameraUniform` 字段见
+//! `renderer/gpu_layout.rs`（view/proj + lod_params + prev_view_proj + debug_params）。
 
 use std::ffi::CStr;
 use std::time::Instant;
@@ -40,7 +42,7 @@ type RawCString = *const u8;
 
 const _: () = assert!(
     std::mem::size_of::<Vertex>() == 44,
-    "Vertex 必须是 32B（pos@0/color@12/uv@24）：管线步长与着色器取属性都按它写死"
+    "Vertex 必须是 44B（pos@0 12B / color@12 12B / uv@24 8B / normal@32 12B）：管线步长与着色器取属性都按它写死"
 );
 
 /// 性能快照（供性能日志系统，2026-08-16）：帧耗时与各渲染阶段耗时（微秒）
@@ -507,7 +509,7 @@ impl WorldMarker {
 
 
 /// NPC 士兵可视化输入（位置/朝向 yaw/阵营配色）。
-/// 由 main.rs 从游戏 AI 状态转换而来，经 `set_npc_visuals` 展开为 7 段积木人实例数据。
+/// 由 app_render 从游戏 AI 状态转换而来，经 `set_npc_visuals` 展开为 18 段人形士兵实例（10 盒 + 8 圆柱；GLB 可用时改走单个网格实例）。
 pub struct NpcVisual {
     pub pos: [f32; 3],
     pub yaw: f32,
@@ -522,10 +524,12 @@ pub struct NpcVisual {
 
 /// 单个地形 LOD 网格：静态几何（顶点/索引）+ CPU 侧顶点（供高度 morph 逐帧更新）
 struct TerrainLodMesh {
-    vertex_buffer: vk::Buffer,
-    vertex_memory: vk::DeviceMemory,
-    /// 持久映射的顶点内存指针（每帧 morph 后整块重传）
-    vertex_mapped: *mut std::ffi::c_void,
+    /// 每在飞帧槽位一份顶点缓冲（2026-12-15 复核 UR-08）：morph 在 `render()` 里只等当前槽围栏
+    /// 就写顶点，单份缓冲会与另一在飞帧的 GPU 读竞争（地形撕裂/裂缝）。
+    vertex_buffers: Vec<vk::Buffer>,
+    vertex_buffers_memory: Vec<vk::DeviceMemory>,
+    /// 持久映射的顶点内存指针（每槽一份；morph 只写 `[current_frame]` 那一份）
+    vertex_mapped: Vec<*mut std::ffi::c_void>,
     index_buffer: vk::Buffer,
     index_memory: vk::DeviceMemory,
     index_count: u32,
@@ -947,9 +951,14 @@ pub struct Renderer {
     /// 与 `hud_pipeline` 的区别只有渲染状态 —— 主 pass 那份是 MSAA + 带深度的，绑错就是 UB。
     hud_overlay_pipeline: vk::Pipeline,
     hud_pipeline_layout: vk::PipelineLayout,
-    hud_vertex_buffer: vk::Buffer,
-    hud_vertex_buffer_memory: vk::DeviceMemory,
-    hud_mapped: *mut std::ffi::c_void,
+    /// 每在飞帧槽位一份 HUD 顶点缓冲（2026-12-15 复核 UR-03）：单份缓冲在 `set_hud_quads`
+    /// （等围栏之前）被覆写时，另一在飞帧的 GPU 可能仍在读它 ⇒ 按 `max_frames_in_flight` 分开。
+    hud_vertex_buffers: Vec<vk::Buffer>,
+    hud_vertex_buffers_memory: Vec<vk::DeviceMemory>,
+    hud_mapped: Vec<*mut std::ffi::c_void>,
+    /// 本帧待上传的 HUD quads：`set_hud_quads` 只记录，等 `render()` 等完本槽围栏后
+    /// 才由 `upload_hud_vertices()` 写进 `hud_mapped[current_frame]`（顺序见 UR-03）。
+    hud_quads: Vec<crate::ui::Quad>,
     hud_vertex_count: u32,
     hud_render_pass: vk::RenderPass,
     hud_framebuffers: Vec<vk::Framebuffer>,
@@ -986,7 +995,8 @@ pub struct Renderer {
     soldier_parts: Vec<InstanceData>,
     /// 本帧实际写入的实例数（= `soldier_parts.len().min(MAX_SOLDIER_INSTANCES)`）
     soldier_drawn: u32,
-    /// GPU 骨骼变换第 2 步：每在飞帧一份固定上限关节矩阵存储缓冲（暂未接顶点着色器）。
+    /// GPU 骨骼变换：每在飞帧一份固定上限关节矩阵存储缓冲，**已接顶点着色器**（主/阴影 skin
+    /// 管线绑定 `@binding(14)`，`upload_soldier_joints()` 每帧写入；`RV3D_NO_GPU_SKIN=1` 回退 CPU 路径）。
     soldier_joint_buffers: Vec<vk::Buffer>,
     soldier_joint_buffers_memory: Vec<vk::DeviceMemory>,
     soldier_joint_mapped: Vec<*mut std::ffi::c_void>,

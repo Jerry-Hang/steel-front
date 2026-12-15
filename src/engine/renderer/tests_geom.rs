@@ -1750,8 +1750,7 @@ mod cull_sched_microbench {
     }
 
     /// 并行：走池子，段数 = `cull_segment_count(workers)`。
-    #[allow(clippy::too_many_arguments)]
-    fn phase_a_parallel(
+        fn phase_a_parallel(
         pool: &crate::engine::cpu::ThreadPool,
         nw: usize,
         planes: &[[f32; 4]; 6],
@@ -1967,21 +1966,23 @@ fn aborting_after_a_successful_acquire_always_stalls_the_renderer() {
     );
 }
 
-/// 配套：`frame.rs` 的**两处**早退点必须都走 `abort_after_acquire`，
+/// 配套：`frame.rs` 的**三处**早退点必须都走 `abort_after_acquire`，
 /// 不许有人绕过它写回裸 `?`。
 ///
 /// ⚠️ 这条是源码级判据，所以只做**最不容易失效**的断言 —— 数调用次数，
 /// 而不是匹配周围文本（后者会被注释、死代码、换行格式绕过去）。
 /// 真正的语义由上面那条纯函数判据保证，这条只负责"接线没被拆掉"。
+///
+/// 2026-12-15 复核 UR-06：第三处 = `queue_submit` 失败（原来裸 `?`，漏接）。
 #[test]
 fn frame_rs_abort_sites_go_through_the_helper() {
     let src = include_str!("frame.rs");
     let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
     let n = prod.matches("abort_after_acquire(").count();
     assert!(
-        n >= 2,
-        "frame.rs 里只找到 {n} 处 abort_after_acquire 调用（应 ≥2：录制失败 / \
-         render-finished 信号量缺失）—— 有人把某处改回了裸 `?`？"
+        n >= 3,
+        "frame.rs 里只找到 {n} 处 abort_after_acquire 调用（应 ≥3：录制失败 / \
+         render-finished 信号量缺失 / queue_submit 失败）—— 有人把某处改回了裸 `?`？"
     );
 }
 
@@ -2157,6 +2158,106 @@ fn renderer_drop_releases_msaa_scene_and_hud_render_pass() {
         "drop.rs 的扫描面看起来不对（长度 {}）⇒ 这条判据可能什么也没扫到",
         code.len()
     );
+}
+
+/// 🔴 **`init_texture` 创建的每个纹理句柄都必须在 `Drop for Renderer` 里释放。**
+///
+/// 存在理由（2026-12-15 复核轮）：2026-10-24 新增的建筑立面贴图（binding 13）
+/// 在 `textures.rs` 里创建并赋值给 `wall_image` / `wall_memory` / `wall_image_view`，
+/// 但 `drop.rs` 的手抄释放表只列了 skin_marker / skin_npc / ground_detail / prop_atlas 四组 ——
+/// 退出时这三个对象没人销毁（进程退出时驱动兜底回收，所以不崩不报错，
+/// 但验证层会报对象泄漏）。`tools/audit_vk_resources.py` 抓到了它。
+///
+/// 判据是源码级的：从 `textures.rs` 的生产代码里抽出所有 `self.<字段> =` 赋值，
+/// 只取句柄型字段（`_image` / `_image_view` / `_view` / `_memory` / `_sampler`），
+/// 断言每个字段名都出现在 `drop.rs` 的非注释代码里。
+/// 反向验证：把 `drop.rs` 里的 `wall_image` 三项删掉 ⇒ 本判据立即红。
+#[test]
+fn renderer_drop_releases_every_texture_handle_created_by_init_texture() {
+    let src = include_str!("textures.rs");
+    let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+    let mut fields: Vec<String> = Vec::new();
+    for line in prod.lines() {
+        let t = line.trim_start();
+        if t.starts_with("//") {
+            continue;
+        }
+        let Some(rest) = t.strip_prefix("self.") else {
+            continue;
+        };
+        let Some((name, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        if rhs.starts_with('=') {
+            continue;
+        }
+        let name = name.trim();
+        if !(name.ends_with("_image")
+            || name.ends_with("_image_view")
+            || name.ends_with("_view")
+            || name.ends_with("_memory")
+            || name.ends_with("_sampler"))
+        {
+            continue;
+        }
+        fields.push(name.to_string());
+    }
+    fields.sort();
+    fields.dedup();
+    // 前置自检：确实抽到了初始化函数里的赋值（不是空集）
+    assert!(
+        fields.len() >= 15 && fields.iter().any(|f| f == "wall_image"),
+        "textures.rs 里抽到的纹理句柄赋值太少（{}）⇒ 扫描面可能不对：{fields:?}",
+        fields.len()
+    );
+
+    let drop_src = include_str!("drop.rs");
+    let drop_prod = drop_src.split("#[cfg(test)]").next().unwrap_or(drop_src);
+    let drop_code: String = drop_prod
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            !(t.starts_with("//") || t.starts_with("*") || t.starts_with("/*"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        drop_code.contains("destroy_image") && drop_code.len() > 2000,
+        "drop.rs 的扫描面看起来不对（长度 {}）⇒ 这条判据可能什么也没扫到",
+        drop_code.len()
+    );
+
+    let missing: Vec<&String> = fields
+        .iter()
+        .filter(|f| !mentions_renderer_field(&drop_code, f))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "这些纹理句柄在 textures.rs 里创建/赋值了，但 drop.rs 的释放清单里找不到：{missing:?}"
+    );
+}
+
+/// 按完整标识符边界判断 `code` 里是否用到某字段（`self.<f>` / `.` 换行后的 `.field` / 裸名均可）。
+///
+/// 不能直接 `contains(field)`：`wall_image` 是 `wall_image_memory` 的前缀、
+/// `ssao_pipeline` 是 `ssao_pipeline_layout` 的前缀 —— 删掉真正那一行之后子串仍会被另一行命中
+/// ⇒ 判据恒真（教训 14 同形）。也**不能**只找 `self.<field>`：多行链式调用会写成
+/// `self\n .depth_resolve_images`，`self.` 与字段名不在同一行。
+fn mentions_renderer_field(code: &str, field: &str) -> bool {
+    let bytes = code.as_bytes();
+    let f = field.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = code[from..].find(field) {
+        let pos = from + rel;
+        let before_ok = pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_');
+        let end = pos + f.len();
+        let after_ok = end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        from = pos + 1;
+    }
+    false
 }
 
 /// 🔴 **`dstStage` 是「加速结构构建」的屏障，`dstAccessMask` 不许带 `SHADER_READ`。**
@@ -2923,6 +3024,32 @@ mod ssao_quality_tests {
         );
         assert!(!ssao_should_run(false, QualityPreset::High));
         assert!(!ssao_should_run(false, QualityPreset::Low));
+    }
+
+    /// 🔴 **MSAA 关闭时 SSAO 必须关**：`depth_resolve_*` 只在 `use_depth_resolve` 为真时创建，
+    /// 而 `init_ssao` 会索引 `depth_resolve_views[i]` ⇒ 少了 MSAA 门控，`RV3D_MSAA=1`
+    /// 启动即 `index out of bounds`（2026-12-15 实测复现，`ssao.rs:172`）。
+    ///
+    /// 反向验证：把 `ssao_should_enable` 里的 `use_depth_resolve(...)` 改成只用
+    /// `depth_resolve_available` ⇒ 下面 MSAA=TYPE_1 的两条断言变红。
+    #[test]
+    fn ssao_requires_msaa_and_depth_resolve() {
+        use vk::SampleCountFlags as S;
+        assert!(ssao_should_enable(true, S::TYPE_4, None));
+        assert!(ssao_should_enable(true, S::TYPE_2, Some("1")));
+        assert!(
+            !ssao_should_enable(true, S::TYPE_1, None),
+            "MSAA 关闭时没有 depth_resolve 附件 ⇒ SSAO 必须关（否则 init_ssao 越界 panic）"
+        );
+        assert!(!ssao_should_enable(true, S::TYPE_1, Some("1")));
+        assert!(
+            !ssao_should_enable(false, S::TYPE_4, None),
+            "设备不支持 depth resolve 时必须关"
+        );
+        assert!(
+            !ssao_should_enable(true, S::TYPE_4, Some("0")),
+            "RV3D_SSAO=0 必须关"
+        );
     }
 
     /// SSAO 强度随画质档递增，且 LOW 为 0；反向验证：把 High 改成 0.45 ⇒ 本判据红。
@@ -3936,5 +4063,277 @@ fn repo_consistency_allows_single_run_recovery_and_rejects_dirty_assets_after_bu
     assert!(
         stdout.contains("single-run-repair") && stdout.contains("after-dirty"),
         "self-test 必须显式覆盖单次修复与 after-dirty：{stdout}"
+    );
+}
+
+/// 🔴 **PT 道具 BLAS 的顶点步长必须是 44B `Vertex`，不是 32。**
+///
+/// 存在理由（2026-12-15 复核 UR-02）：`pt_assets.rs` / `pt_render.rs` 两处都写死
+/// `ptri.vertex_stride = 32`，而 `prop_vertex_buffer` 存的是 44B `Vertex`
+/// （pos@0 / color@12 / uv@24 / normal@32）⇒ 道具三角形进 BLAS 时从第 1 个顶点起读错位
+/// （盒体几何才是 8×f32 = 32B，别混）。默认大城被 400k 三角上限拦下，小场景或放宽
+/// `RV3D_PT_MAX_PROP_TRIS` 就会触发。
+///
+/// 反向验证：把 `pt_assets.rs` 里的 `ptri.vertex_stride = PT_PROP_VERTEX_STRIDE;` 改回
+/// `ptri.vertex_stride = 32;` ⇒ 本判据红。
+#[test]
+fn pt_prop_vertex_stride_matches_the_44_byte_vertex() {
+    assert_eq!(
+        PT_PROP_VERTEX_STRIDE as usize,
+        std::mem::size_of::<Vertex>(),
+        "PT 道具步长必须等于 Vertex 的字节数"
+    );
+    assert_eq!(PT_PROP_VERTEX_STRIDE, 44u64, "Vertex 是 44B（pos/color/uv/normal）");
+    for (name, src) in [
+        ("pt_assets.rs", include_str!("pt_assets.rs")),
+        ("pt_render.rs", include_str!("pt_render.rs")),
+    ] {
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            !prod.contains("ptri.vertex_stride = 32"),
+            "{name}: 道具 BLAS 的 vertex_stride 又写死 32 了（应为 PT_PROP_VERTEX_STRIDE = 44）"
+        );
+        assert!(
+            prod.contains("ptri.vertex_stride = PT_PROP_VERTEX_STRIDE"),
+            "{name}: 道具 BLAS 必须引用 PT_PROP_VERTEX_STRIDE"
+        );
+    }
+}
+/// 🔴 **Drop for Renderer 必须释放 SSAO / 深度 resolve / chunk / 道具 LOD 资源。**
+///
+/// 存在理由（2026-12-15 复核 UR-05）：dev 版 drop.rs 是手抄的 destroy_swapchain 副本（第三次漏项）——
+/// depth_resolve_*、ssao_*、chunk_*、prop_lods 都没进释放清单 ⇒ 默认桌面（SSAO 开 + MSAA4，
+/// 支持 depth resolve）每局正常退出都在 vkDestroyDevice 时留下存活子对象
+/// （VUID-vkDestroyDevice-device-05137）。ssao_* 的按尺寸部分复用
+/// destroy_ssao_swapchain_dependent()，一次性对象（pool/set_layout/pipeline/pipeline_layout/render_pass）单独销毁。
+///
+/// 反向验证：把 drop.rs 里 let _ = self.destroy_ssao_swapchain_dependent(); 改成注释 ⇒ 本判据红。
+#[test]
+fn renderer_drop_releases_ssao_depth_resolve_chunk_and_prop_lods() {
+    let src = include_str!("drop.rs");
+    let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+    let code: String = prod
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            !(t.starts_with("//") || t.starts_with("*") || t.starts_with("/*"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for field in [
+        "depth_resolve_views",
+        "depth_resolve_images",
+        "depth_resolve_memory",
+        "ssao_pool",
+        "ssao_set_layout",
+        "ssao_pipeline",
+        "ssao_pipeline_layout",
+        "ssao_render_pass",
+        "chunk_vertex_buffer",
+        "chunk_vertex_memory",
+        "chunk_index_buffer",
+        "chunk_index_memory",
+        "prop_lods",
+    ] {
+        assert!(
+            mentions_renderer_field(&code, field),
+            "renderer/drop.rs 里没有释放 {field} —— vkDestroyDevice 时它仍然存活（VUID-vkDestroyDevice-device-05137）"
+        );
+    }
+    assert!(
+        code.contains("destroy_ssao_swapchain_dependent()"),
+        "Drop 必须复用 destroy_ssao_swapchain_dependent() 拆卸按尺寸的 SSAO 资源"
+    );
+    // 前置自检（教训 27）：确认扫描面不是空串
+    assert!(
+        code.contains("destroy_device") && code.len() > 3000,
+        "drop.rs 的扫描面看起来不对（长度 {}）",
+        code.len()
+    );
+}
+/// 🔴 **HUD 顶点缓冲必须按在飞帧槽位分开，且写入发生在 render() 等完本槽围栏之后。**
+///
+/// 存在理由（2026-12-15 复核 UR-03）：set_hud_quads 曾在 render() 等围栏之前直接覆写
+/// **单份** hud_mapped，而另一在飞帧的 GPU 可能仍在读它（host 写 / device 读竞争），
+/// 注释还误称「按在飞帧槽位分开」。现在：字段是按槽位的 Vec、set_hud_quads 只记录、
+/// upload_hud_vertices() 在 wait_for_fences 之后写、三处 HUD 绘制都绑 [current_frame]。
+///
+/// 反向验证：把 frame.rs 里 self.upload_hud_vertices(); 换成注释 ⇒ 本判据红。
+#[test]
+fn hud_vertex_buffers_are_per_frame_slot_and_uploaded_after_fence_wait() {
+    let renderer_src = include_str!("../renderer.rs");
+    assert!(
+        renderer_src.contains("hud_vertex_buffers: Vec<vk::Buffer>"),
+        "HUD 顶点缓冲必须是按槽位的 Vec，不能退回单份"
+    );
+    assert!(
+        renderer_src.contains("hud_mapped: Vec<*mut std::ffi::c_void>"),
+        "HUD 映射指针必须按槽位分开"
+    );
+    let frame_src = include_str!("frame.rs");
+    let frame_prod = frame_src.split("#[cfg(test)]").next().unwrap_or(frame_src);
+    let after_wait = frame_prod
+        .split("self.stage_wait_fence_us = t0.elapsed().as_micros() as u64;")
+        .nth(1)
+        .expect("frame.rs 应有 stage_wait_fence_us 赋值（render 等围栏之后）");
+    let up_rel = after_wait
+        .find("self.upload_hud_vertices();")
+        .expect("render() 必须在等围栏之后上传 HUD 顶点（upload_hud_vertices）");
+    assert!(
+        !after_wait[..up_rel].contains("return Err("),
+        "HUD 上传之前不得再有早退（否则这条早退路径会跳过本帧上传）"
+    );
+    let record_src = include_str!("record.rs");
+    let record_prod = record_src.split("#[cfg(test)]").next().unwrap_or(record_src);
+    let per_frame = record_prod
+        .matches("self.hud_vertex_buffers[self.current_frame]")
+        .count();
+    assert_eq!(
+        per_frame, 3,
+        "三处 HUD 绘制都必须绑定当前帧槽位的 HUD 缓冲（实际 {per_frame} 处）"
+    );
+}
+/// 🔴 **morph_heights_dispatch 的安全入口必须硬断言数组等长。**
+///
+/// 存在理由（2026-12-15 复核 U-05）：SIMD 内核只按 out.len() 决定循环上限，base/coarse
+/// 更短时 loadu 越界读（UB）；且本仓 release 明确 debug-assertions=false，
+/// debug_assert_eq! 不能当守卫。标量路径也只是碰巧靠索引 panic。
+///
+/// 反向验证：把 geometry.rs 里 assert_eq!(base.len(), out.len(), ...) 改成 debug_assert_eq!
+/// ⇒ release 下断言被剔除、本判据红（不 panic）。
+///
+/// 用 `catch_unwind` + `assert!` 而不是 `#[should_panic]`：后者函数体里没有断言语句，
+/// 会被 `judge_audit.py` 判成"声称断言但函数里一条断言都没有"；同时还能校验 panic 消息里的原因。
+#[test]
+fn morph_heights_dispatch_rejects_mismatched_lengths() {
+    let mut out = [0.0f32; 16];
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Renderer::morph_heights_dispatch(&[0.0; 8], &[0.0; 8], 0.5, &mut out);
+    }))
+    .expect_err("数组不等长必须 panic（安全入口的硬断言；release 下也不许被剔除）");
+    let msg = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    assert!(
+        msg.contains("base/out 不等长"),
+        "panic 消息应指明 base/out 不等长，实际: {msg}"
+    );
+}
+
+/// 🔴 **cull_spheres_dispatch 的安全入口必须硬断言四数组等长。**（2026-12-15 复核 U-06）
+///
+/// 反向验证：把 instances.rs 里 assert_eq!(cy.len(), cx.len(), ...) 改成 debug_assert_eq!
+/// ⇒ release 下断言被剔除、本判据红（不 panic）。
+#[test]
+fn cull_spheres_dispatch_rejects_mismatched_lengths() {
+    let planes = [[0.0f32; 4]; 6];
+    let mut out = Vec::new();
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Renderer::cull_spheres_dispatch(
+            &[0.0; 8],
+            &[0.0; 4],
+            &[0.0; 8],
+            &[1.0; 8],
+            &planes,
+            &mut out,
+        );
+    }))
+    .expect_err("四数组不等长必须 panic（安全入口的硬断言；release 下也不许被剔除）");
+    let msg = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    assert!(
+        msg.contains("cy/cx 不等长"),
+        "panic 消息应指明 cy/cx 不等长，实际: {msg}"
+    );
+}
+
+/// 🔴 **强制 RV3D_FORCE_SIMD=avx512 必须同样受 avx512_enabled() 策略约束。**
+///
+/// 存在理由（2026-12-15 复核 U-07）：三处分派原先只查 is_x86_feature_detected!("avx512f")，
+/// RV3D_DISABLE_AVX512=1 + RV3D_FORCE_SIMD=avx512 仍跑 AVX-512 ⇒ 安全开关与文档同时失效。
+///
+/// 反向验证：把 simd.rs 里那行改回 is_x86_feature_detected!("avx512f") ⇒ 本判据红。
+#[test]
+fn forced_avx512_respects_the_avx512_policy() {
+    let mut checked = 0;
+    for (name, src) in [
+        ("simd.rs", include_str!("../simd.rs")),
+        ("geometry.rs", include_str!("geometry.rs")),
+        ("instances.rs", include_str!("instances.rs")),
+    ] {
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            !prod.contains("\"avx512\" => std::is_x86_feature_detected!(\"avx512f\")"),
+            "{name}: 强制 avx512 仍只查硬件特性，绕过了 avx512_enabled() 策略"
+        );
+        assert!(
+            prod.contains("\"avx512\" => crate::engine::cpu::avx512_enabled()"),
+            "{name}: 强制 avx512 必须走 cpu::avx512_enabled()"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 3, "应检查三处强制选路（shockwave / morph / cull）");
+}
+/// 🔴 **纹理像素长度必须严格等于 w*h*4（2026-12-15 复核 UR-13）。**
+///
+/// 修复前 create_sampled_image / init_texture 用 pixels.len() 直接 copy_nonoverlapping 进
+/// w*h*4 的映射窗口，长度失配即越界写（Rust 侧 UB，Vulkan 不报 VUID）。当前调用点恰好等长。
+///
+/// 反向验证：把 texture_pixel_len_ok 里的 * 4 改成 * 3 ⇒ 本判据红。
+#[test]
+fn texture_pixel_length_guard_rejects_mismatched_buffers() {
+    assert!(super::textures::texture_pixel_len_ok(2, 2, 16));
+    assert!(super::textures::texture_pixel_len_ok(640, 400, 640 * 400 * 4));
+    assert!(!super::textures::texture_pixel_len_ok(2, 2, 15), "少 1 字节必须拒绝");
+    assert!(
+        !super::textures::texture_pixel_len_ok(2, 2, 17),
+        "多 1 字节必须拒绝（会越界写映射内存）"
+    );
+    let src = include_str!("textures.rs");
+    let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+    let calls = prod.matches("!texture_pixel_len_ok(").count();
+    assert!(
+        calls >= 2,
+        "create_sampled_image 与 init_texture 两个入口都必须校验（实际 {calls} 处）"
+    );
+}
+/// 🔴 **地形 LOD 顶点缓冲必须按在飞帧槽位分开，morph 只写当前槽位。**
+///
+/// 存在理由（2026-12-15 复核 UR-08）：update_terrain_lod_morph 在 render() 里只等当前槽围栏
+/// 就写顶点缓冲；单份缓冲会被另一在飞帧的 GPU 地形绘制同时读（host 写 / device 读竞争，
+/// 过渡带裂缝/撕裂）。现在每槽一份、morph 写 [current_frame]、主/阴影两处绘制都绑 [current_frame]。
+///
+/// 反向验证：把 record.rs 里 mesh.vertex_buffers[self.current_frame] 改成 [0] ⇒ 本判据红。
+#[test]
+fn terrain_lod_vertex_buffers_are_per_frame_slot() {
+    let renderer_src = include_str!("../renderer.rs");
+    assert!(
+        renderer_src.contains("vertex_buffers: Vec<vk::Buffer>"),
+        "TerrainLodMesh 的顶点缓冲必须是按槽位的 Vec，不能退回单份"
+    );
+    let record = include_str!("record.rs");
+    assert!(
+        record.contains("[mesh.vertex_buffers[self.current_frame]]"),
+        "主 pass 地形绘制必须绑定当前帧槽位的顶点缓冲"
+    );
+    let shadow = include_str!("shadow.rs");
+    assert!(
+        shadow.contains("[mesh.vertex_buffers[self.current_frame]]"),
+        "阴影 pass 地形绘制必须绑定当前帧槽位的顶点缓冲"
+    );
+    let geo = include_str!("geometry.rs");
+    assert!(
+        geo.contains("mesh.vertex_mapped.get(cur)"),
+        "morph 必须只写当前帧槽位的映射顶点缓冲"
+    );
+    let drop_src = include_str!("drop.rs");
+    assert!(
+        drop_src.contains("mesh.vertex_buffers") && drop_src.contains("mesh.vertex_buffers_memory"),
+        "Drop 必须释放所有槽位的地形顶点缓冲"
     );
 }

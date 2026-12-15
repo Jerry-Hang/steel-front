@@ -90,7 +90,8 @@ pub fn shockwave_pressure(
         // 基准用强制选路（RV3D_FORCE_SIMD，见 cpu::forced_simd_path）；仍要求硬件支持
         if let Some(forced) = crate::engine::cpu::forced_simd_path() {
             let supported = match forced {
-                "avx512" => std::is_x86_feature_detected!("avx512f"),
+                // 强制 avx512 也走 `avx512_enabled()` 策略（2026-12-15 复核 U-07）
+                "avx512" => crate::engine::cpu::avx512_enabled(),
                 "avx2" => std::is_x86_feature_detected!("avx2"),
                 "avx" => std::is_x86_feature_detected!("avx"),
                 "sse4.2" => std::is_x86_feature_detected!("sse4.2"),
@@ -100,7 +101,7 @@ pub fn shockwave_pressure(
             if supported {
                 match forced {
                     "avx512" => {
-                        // safety: 上面已确认 avx512f 硬件支持
+                        // safety: 上面已确认 AVX-512 可用且未被策略禁用（cpu::avx512_enabled）
                         unsafe {
                             shockwave_pressure_avx512(center, radius, amplitude, points, out);
                         }

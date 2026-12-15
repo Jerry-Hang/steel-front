@@ -476,22 +476,62 @@ impl Renderer {
                     verts.len() * std::mem::size_of::<Vertex>(),
                 )
             };
-            let (v_buffer, v_memory) = self.create_host_buffer(
-                vk::BufferUsageFlags::VERTEX_BUFFER,
-                vert_bytes.len() as u64,
-            )?;
-            let v_ptr = unsafe {
-                self.device
-                    .map_memory(
+            // 🔴 **每在飞帧槽位一份**（2026-12-15 复核 UR-08）：morph 在 `render()` 里等到当前槽
+            // 围栏就写顶点缓冲；单份缓冲会与另一槽位仍在飞的地形绘制竞争（host 写 / device 读）。
+            let mut v_buffers: Vec<vk::Buffer> = Vec::with_capacity(self.max_frames_in_flight);
+            let mut v_memories: Vec<vk::DeviceMemory> = Vec::with_capacity(self.max_frames_in_flight);
+            let mut v_ptrs: Vec<*mut std::ffi::c_void> = Vec::with_capacity(self.max_frames_in_flight);
+            for slot in 0..self.max_frames_in_flight {
+                let (v_buffer, v_memory) = match self.create_host_buffer(
+                    vk::BufferUsageFlags::VERTEX_BUFFER,
+                    vert_bytes.len() as u64,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        // 这些槽位缓冲还没进 `self.terrain_lods`（Drop 看不到）⇒ 失败路径自己拆
+                        for (&b, &m) in v_buffers.iter().zip(v_memories.iter()) {
+                            unsafe {
+                                self.device.destroy_buffer(b, None);
+                                self.device.free_memory(m, None);
+                            }
+                        }
+                        return Err(e);
+                    }
+                };
+                let v_ptr = match unsafe {
+                    self.device.map_memory(
                         v_memory,
                         0,
                         vert_bytes.len() as u64,
                         vk::MemoryMapFlags::empty(),
                     )
-                    .map_err(|e| format!("映射地形 LOD[{}] 顶点内存失败: {}", idx, e))?
-            };
-            unsafe {
-                std::ptr::copy_nonoverlapping(vert_bytes.as_ptr(), v_ptr as *mut u8, vert_bytes.len());
+                } {
+                    Ok(p) => p,
+                    Err(e) => {
+                        unsafe {
+                            self.device.destroy_buffer(v_buffer, None);
+                            self.device.free_memory(v_memory, None);
+                            for (&b, &m) in v_buffers.iter().zip(v_memories.iter()) {
+                                self.device.destroy_buffer(b, None);
+                                self.device.free_memory(m, None);
+                            }
+                        }
+                        return Err(format!(
+                            "映射地形 LOD[{}] 槽位 {} 顶点内存失败: {}",
+                            idx, slot, e
+                        ));
+                    }
+                };
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        vert_bytes.as_ptr(),
+                        v_ptr as *mut u8,
+                        vert_bytes.len(),
+                    );
+                }
+                v_buffers.push(v_buffer);
+                v_memories.push(v_memory);
+                v_ptrs.push(v_ptr);
             }
 
             // 索引缓冲：静态数据，DEVICE_LOCAL 一次性上传（staging 拷贝）
@@ -508,9 +548,9 @@ impl Renderer {
             )?;
 
             self.terrain_lods.push(TerrainLodMesh {
-                vertex_buffer: v_buffer,
-                vertex_memory: v_memory,
-                vertex_mapped: v_ptr,
+                vertex_buffers: v_buffers,
+                vertex_buffers_memory: v_memories,
+                vertex_mapped: v_ptrs,
                 index_buffer: i_buffer,
                 index_memory: i_memory,
                 index_count: level.index_count(),
@@ -639,12 +679,19 @@ impl Renderer {
     /// 地形 morph 高度选路（与剔除同策略，见 cull_spheres_dispatch）：
     /// x86_64：AVX-512(16) > AVX2(8) > AVX(8) > SSE4.2(4) > 标量；aarch64：NEON(4) > 标量。
     pub(crate) fn morph_heights_dispatch(base: &[f32], coarse: &[f32], blend: f32, out: &mut [f32]) {
+        // 🔴 安全入口的硬长度不变量（2026-12-15 复核 U-05）：SIMD 内核只按 `out.len()` 决定
+        // 循环上限，`base`/`coarse` 更短时 `loadu` 越界读（UB）；标量路径也只是靠索引 panic。
+        // 不能用 `debug_assert`：本仓 release 明确 `debug-assertions = false` ⇒ 断言被剔除。
+        assert_eq!(base.len(), out.len(), "morph_heights: base/out 不等长");
+        assert_eq!(coarse.len(), out.len(), "morph_heights: coarse/out 不等长");
         #[cfg(target_arch = "x86_64")]
         {
             // 基准用强制选路（RV3D_FORCE_SIMD，见 cpu::forced_simd_path）；仍要求硬件支持
             if let Some(forced) = crate::engine::cpu::forced_simd_path() {
                 let supported = match forced {
-                    "avx512" => std::is_x86_feature_detected!("avx512f"),
+                    // 强制 avx512 也走 `avx512_enabled()` 策略（= 硬件支持 + 未被
+                    // RV3D_DISABLE_AVX512 / Intel 型号过滤禁用；2026-12-15 复核 U-07）
+                    "avx512" => crate::engine::cpu::avx512_enabled(),
                     "avx2" => std::is_x86_feature_detected!("avx2"),
                     "avx" => std::is_x86_feature_detected!("avx"),
                     "sse4.2" => std::is_x86_feature_detected!("sse4.2"),
@@ -654,7 +701,7 @@ impl Renderer {
                 if supported {
                     match forced {
                         "avx512" => {
-                            // safety: 上面已确认 avx512f 硬件支持
+                            // safety: 上面已确认 AVX-512 可用且未被策略禁用（cpu::avx512_enabled）
                             unsafe {
                                 Self::morph_heights_avx512(base, coarse, blend, out);
                             }
@@ -734,6 +781,7 @@ impl Renderer {
         if blend <= 0.0 || blend >= 1.0 {
             return;
         }
+        let cur = self.current_frame;
         let idx = level as usize;
         let mesh = match self.terrain_lods.get_mut(idx) {
             Some(m) => m,
@@ -750,7 +798,12 @@ impl Renderer {
         Self::morph_heights_dispatch(base, coarse, blend, &mut ys);
         // 2) 并行写回 verts.pos[1] + 映射内存 y 分量（段间不相交，join 后才返回）
         let stride = std::mem::size_of::<Vertex>();
-        let mapped = crate::engine::cpu::SendPtr(mesh.vertex_mapped as *mut u8);
+        // 只写**当前在飞帧槽位**那一份顶点缓冲（UR-08：单份缓冲会与另一槽位的 GPU 读竞争）
+        let mapped_ptr = match mesh.vertex_mapped.get(cur) {
+            Some(&p) => p,
+            None => return,
+        };
+        let mapped = crate::engine::cpu::SendPtr(mapped_ptr as *mut u8);
         let pool = crate::engine::cpu::scene_pool();
         pool.par_for_each_mut(&mut mesh.verts, move |_seg, start, slice| {
             for (k, v) in slice.iter_mut().enumerate() {

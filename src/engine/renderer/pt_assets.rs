@@ -462,7 +462,8 @@ impl Renderer {
             let mut ptri = vk::AccelerationStructureGeometryTrianglesDataKHR::default();
             ptri.vertex_format = vk::Format::R32G32B32_SFLOAT;
             ptri.vertex_data = vk::DeviceOrHostAddressConstKHR { device_address: pvaddr };
-            ptri.vertex_stride = 32;
+            // 道具缓冲是 44B 的 `Vertex`（pos/color/uv/normal）；不是盒体几何的 32B（UR-02）。
+            ptri.vertex_stride = PT_PROP_VERTEX_STRIDE;
             ptri.max_vertex = self.prop_vertex_count.saturating_sub(1);
             ptri.index_type = vk::IndexType::UINT32;
             ptri.index_data = vk::DeviceOrHostAddressConstKHR { device_address: piaddr };

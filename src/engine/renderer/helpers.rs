@@ -121,6 +121,21 @@ pub(crate) fn use_depth_resolve(
     depth_resolve_available && msaa.as_raw() != vk::SampleCountFlags::TYPE_1.as_raw()
 }
 
+/// SSAO 是否允许启用（`Renderer::ssao_enabled` 的唯一真源）。
+///
+/// **必须**用 `use_depth_resolve`（设备支持 depth resolve **且** MSAA 开启）作为门控：
+/// MSAA 关闭时主 pass 不会创建 `depth_resolve_*`（`pipelines.rs` 的 `if use_depth_resolve`），
+/// 而 `init_ssao` 会无条件索引 `depth_resolve_views[i]`。少了 MSAA 这一条，
+/// `RV3D_MSAA=1` 时构造期就 `index out of bounds`（2026-12-15 实测复现，
+/// 判据 `ssao_requires_msaa_and_depth_resolve`）。`RV3D_SSAO=0` 显式关闭（A/B 对照）。
+pub(crate) fn ssao_should_enable(
+    depth_resolve_available: bool,
+    msaa: vk::SampleCountFlags,
+    ssao_env: Option<&str>,
+) -> bool {
+    use_depth_resolve(depth_resolve_available, msaa) && ssao_env != Some("0")
+}
+
 pub(crate) fn no_ground_detail_tex() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| crate::syscfg::cfg("RV3D_NO_GROUND_TEX").as_deref() == Some("1"))

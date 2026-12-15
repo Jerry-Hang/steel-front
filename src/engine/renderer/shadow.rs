@@ -682,7 +682,7 @@ impl Renderer {
             self.terrain_lods.get(terrain_lod)
         };
         if let Some(mesh) = terrain_mesh {
-            let terrain_vertex_buffers = [mesh.vertex_buffer];
+            let terrain_vertex_buffers = [mesh.vertex_buffers[self.current_frame]];
             let offsets = [0u64];
             unsafe {
                 self.device.cmd_bind_vertex_buffers(

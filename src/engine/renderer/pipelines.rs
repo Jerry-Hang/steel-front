@@ -1174,18 +1174,36 @@ impl Renderer {
             self.device.destroy_shader_module(fs_module, None);
         }
 
-        // 独立 HOST_VISIBLE 顶点缓冲（容量 4096 quad × 6 顶点 × 24B）
+        // 独立 HOST_VISIBLE 顶点缓冲（容量 = `hud_capacity_quads` = `ui::HUD_CAPACITY_QUADS`，
+        // 每 quad 6 顶点 × 36B）——
+        // 🔴 **每在飞帧槽位一份**（2026-12-15 复核 UR-03）：单份缓冲在 `set_hud_quads` 阶段
+        // （`render()` 等围栏之前）被整块覆写，另一在飞帧的 GPU 可能仍在读它（host/device 数据竞争）。
+        // 现在按 `max_frames_in_flight` 分开，且真正写入推迟到 `render()` 等完本槽围栏之后
+        // （`upload_hud_vertices`）。
         let hud_size =
             (self.hud_capacity_quads as usize * 6 * std::mem::size_of::<HudVertex>()) as u64;
-        let (buffer, memory) =
-            self.create_host_buffer(vk::BufferUsageFlags::VERTEX_BUFFER, hud_size)?;
-        self.hud_vertex_buffer = buffer;
-        self.hud_vertex_buffer_memory = memory;
-        self.hud_mapped = unsafe {
-            self.device
-                .map_memory(memory, 0, hud_size, vk::MemoryMapFlags::empty())
-                .map_err(|e| format!("映射 HUD 顶点缓冲失败: {}", e))?
-        };
+        for _ in 0..self.max_frames_in_flight {
+            let (buffer, memory) =
+                self.create_host_buffer(vk::BufferUsageFlags::VERTEX_BUFFER, hud_size)?;
+            match unsafe {
+                self.device
+                    .map_memory(memory, 0, hud_size, vk::MemoryMapFlags::empty())
+            } {
+                Ok(mapped) => {
+                    self.hud_vertex_buffers.push(buffer);
+                    self.hud_vertex_buffers_memory.push(memory);
+                    self.hud_mapped.push(mapped);
+                }
+                Err(e) => {
+                    // 失败路径立即拆掉刚建的那一份（已建好的会在 Drop 里释放）
+                    unsafe {
+                        self.device.destroy_buffer(buffer, None);
+                        self.device.free_memory(memory, None);
+                    }
+                    return Err(format!("映射 HUD 顶点缓冲失败: {}", e));
+                }
+            }
+        }
         log::info!(
             "HUD 覆盖层初始化完成（独立 pipeline，容量 {} quads）",
             self.hud_capacity_quads

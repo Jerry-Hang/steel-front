@@ -413,6 +413,26 @@ impl Renderer {
             device_extensions.push(c"VK_KHR_ray_query".as_ptr());
             device_extensions.push(c"VK_KHR_ray_tracing_pipeline".as_ptr());
         }
+        // MSAA 采样数：RV3D_MSAA=1/2/4/8（0/1 = 关闭）。桌面默认 4x、Android 默认关。
+        // 🔴 提前算成局部量：`ssao_enabled`、`use_depth_resolve`、主 pass 附件数、以及下面的
+        // SSAO 日志都必须看**同一个值**（2026-12-15 复核：`ssao_enabled` 曾漏掉 MSAA 条件 ⇒
+        // `RV3D_MSAA=1` 时 `init_ssao` 去索引空的 `depth_resolve_views` 直接 panic）。
+        let msaa_samples = match crate::syscfg::cfg("RV3D_MSAA").as_deref() {
+            Some(v) => match v.trim().parse::<u32>() {
+                Ok(2) => vk::SampleCountFlags::TYPE_2,
+                Ok(4) => vk::SampleCountFlags::TYPE_4,
+                Ok(8) => vk::SampleCountFlags::TYPE_8,
+                _ => vk::SampleCountFlags::TYPE_1,
+            },
+            None => {
+                if cfg!(target_os = "android") {
+                    vk::SampleCountFlags::TYPE_1
+                } else {
+                    vk::SampleCountFlags::TYPE_4
+                }
+            }
+        };
+
         // ---- SSAO 前置：查询深度 resolve 支持（2026-10-22）----
         // Vulkan **没有**这功能的 feature flag，只有属性结构
         // `VkPhysicalDeviceDepthStencilResolveProperties.supportedDepthResolveModes`；
@@ -429,10 +449,17 @@ impl Renderer {
             .supported_depth_resolve_modes
             .contains(vk::ResolveModeFlags::MIN);
         if depth_resolve_available {
-            log::info!(
-                "深度 resolve 可用（modes={:?}）：启用 SSAO 前置（resolve 附件）",
-                dsr_props.supported_depth_resolve_modes
-            );
+            if use_depth_resolve(depth_resolve_available, msaa_samples) {
+                log::info!(
+                    "深度 resolve 可用（modes={:?}）且 MSAA 开启：启用 SSAO 前置（resolve 附件）",
+                    dsr_props.supported_depth_resolve_modes
+                );
+            } else {
+                log::info!(
+                    "深度 resolve 可用（modes={:?}），但 MSAA 关闭（RV3D_MSAA=1/0）：不建 resolve 附件，SSAO 关闭",
+                    dsr_props.supported_depth_resolve_modes
+                );
+            }
         } else {
             log::warn!("深度 resolve 不可用：SSAO 路径关闭，主 pass 附件与旧版一致");
         }
@@ -553,29 +580,12 @@ impl Renderer {
             mesh_max_wg_x: 1,
             void_mode: false,
             framebuffers: Vec::new(),
-            // MSAA：RV3D_MSAA=1/2/4/8（0/1 = 关闭）。
-            // 🔴 **默认值按平台分叉（2026-10-11 实测）**：
-            //   Android → **关**；桌面 → 4x（保持原行为）。
-            // 依据：帧成本扫描（同机同会话，装机读 logcat `renderer::frame`）
+            // MSAA 的默认值按平台分叉（2026-10-11 实测）：Android → 关；桌面 → 4x。
+            // 依据：帧成本扫描（同机同会话，装机读 logcat `renderer::frame`）：
             //   基线（MSAA 4x）37.0 fps / 关 MSAA **44.7 fps** ⇒ **+21%，占了 7.7ms**
             //   —— 比当时剩下的全部阴影 PCF 开销还贵（阴影全关的天花板只有 47.0）。
-            // MSAA 换来的只是边缘抗锯齿，而在 2400x1080 的手机屏上，
-            // 锯齿的观感代价远小于 21% 的帧率。要开回来：`setprop debug.sf.msaa 4`。
-            msaa_samples: match crate::syscfg::cfg("RV3D_MSAA").as_deref() {
-                Some(v) => match v.trim().parse::<u32>() {
-                    Ok(2) => vk::SampleCountFlags::TYPE_2,
-                    Ok(4) => vk::SampleCountFlags::TYPE_4,
-                    Ok(8) => vk::SampleCountFlags::TYPE_8,
-                    _ => vk::SampleCountFlags::TYPE_1,
-                },
-                None => {
-                    if cfg!(target_os = "android") {
-                        vk::SampleCountFlags::TYPE_1
-                    } else {
-                        vk::SampleCountFlags::TYPE_4
-                    }
-                }
-            },
+            // 取值来源见上方局部量 `msaa_samples`（与 `ssao_enabled` 同源）。
+            msaa_samples,
             // 内部渲染分辨率：RV3D_RENDER_SCALE（Android 走 setprop debug.sf.render_scale）。
             // **默认不缩放** ⇒ render_extent == swapchain_extent，行为与改动前逐字节一致。
             // 未识别/未设置一律保持全分辨率（不静默给默认档 —— 见 RenderTier::parse 的测试）。
@@ -765,9 +775,10 @@ impl Renderer {
             hud_pipeline: vk::Pipeline::null(),
             hud_overlay_pipeline: vk::Pipeline::null(),
             hud_pipeline_layout: vk::PipelineLayout::null(),
-            hud_vertex_buffer: vk::Buffer::null(),
-            hud_vertex_buffer_memory: vk::DeviceMemory::null(),
-            hud_mapped: std::ptr::null_mut(),
+            hud_vertex_buffers: Vec::new(),
+            hud_vertex_buffers_memory: Vec::new(),
+            hud_mapped: Vec::new(),
+            hud_quads: Vec::new(),
             hud_vertex_count: 0,
             hud_render_pass: vk::RenderPass::null(),
             hud_framebuffers: Vec::new(),
@@ -868,9 +879,12 @@ impl Renderer {
             depth_resolve_views: Vec::new(),
             // SSAO **默认开**（2026-10-23 时域稳定性验证通过：静态场景逐像素稳定、
             // 0.4° 偏航下帧间差异仅 ×1.03）；`RV3D_SSAO=0` 关闭（A/B 对照）。
-            // 设备不支持 depth resolve / MSAA 关闭时 use 条件自然为 false。
-            ssao_enabled: depth_resolve_available
-                && crate::syscfg::cfg("RV3D_SSAO").as_deref() != Some("0"),
+            // 门控唯一真源 = `ssao_should_enable`（设备支持 depth resolve + MSAA 开启 + 未显式关）。
+            ssao_enabled: ssao_should_enable(
+                depth_resolve_available,
+                msaa_samples,
+                crate::syscfg::cfg("RV3D_SSAO").as_deref(),
+            ),
             ssao_render_pass: vk::RenderPass::null(),
             ssao_pipeline: vk::Pipeline::null(),
             ssao_pipeline_layout: vk::PipelineLayout::null(),

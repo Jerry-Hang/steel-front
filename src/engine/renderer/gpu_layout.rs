@@ -80,6 +80,12 @@ pub(crate) struct Vertex {
 // ⇒ 步长与字段顺序只能在这里改；改完必须同步 `parts.rs` 的 5 处重排
 // （道具 `:1103`、士兵 `:1280`、枪 `:598`、chunk `:729`、LOD `:805`），
 // 以及 `renderer.rs:42` 的 44 字节编译期断言。
+//
+// 🔴 PT 道具 BLAS 的顶点步长**也**是它（44），不是 32：`prop_vertex_buffer` 存的就是 `Vertex`。
+// 盒体 BLAS 的 `verts_buf` 才是 8×f32 = 32B（`ray_tracer::box_triangles`）—— 两者别混，
+// 混了 BLAS 会从第 1 个顶点起读错位（2026-12-15 复核 UR-02）。
+pub(crate) const PT_PROP_VERTEX_STRIDE: u64 = std::mem::size_of::<Vertex>() as u64;
+
 /// HUD 覆盖层顶点：屏幕空间 NDC 位置（Y 已翻转）+ RGBA 颜色
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -178,8 +184,9 @@ pub(crate) const MAX_MARKER_INSTANCES: u32 = 8192;
 /// slot 65536 是地形 identity（shader 硬编码 TERRAIN_INSTANCE_INDEX=65536 读取，
 /// cull_and_upload 只写 0..visible-1，永不触碰），marker 从 65537 起，互不干扰。
 pub(crate) const MARKER_SLOT_BASE: u32 = INSTANCE_COUNT + 1;
-/// NPC 士兵可视化段数上限（每几何区；人形 15 段/人 × 8 NPC = 120 段，余量充足；
-/// 同时决定实例 buffer 的额外容量。三几何区：盒（躯干/脚/枪）、圆柱（四肢）、球（头））
+/// NPC 士兵可视化段数上限（每几何区；人形 18 段/人 = 10 盒 + 8 圆柱 + 0 球，压力模式 255 人
+/// ⇒ 盒 2550/3072 = 83%、圆柱 2040/3072 = 66%，余量充足；同时决定实例 buffer 的额外容量。
+/// 三几何区：盒（头/躯干/枪/背包等）、圆柱（四肢）、球（保留分区，当前 0 段））
 pub(crate) const MAX_NPC_INSTANCES: u32 = 3072; // 2026-08-23：128v128 + 尸体/存活混合实测峰值 2220
 /// NPC 盒体段区起始 slot：紧接 marker 区之后（见 MARKER_SLOT_BASE）
 pub(crate) const NPC_SLOT_BASE: u32 = MARKER_SLOT_BASE + MAX_MARKER_INSTANCES;

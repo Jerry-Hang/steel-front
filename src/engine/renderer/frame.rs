@@ -457,6 +457,10 @@ impl Renderer {
             }
         }
         self.stage_wait_fence_us = t0.elapsed().as_micros() as u64;
+        // 🔴 HUD 顶点缓冲写入必须在本槽位围栏 wait 成功**之后**（2026-12-15 复核 UR-03）：
+        // 此刻本槽位（上一次使用是两帧前）的 GPU 工作已完成，写 `hud_mapped[current_frame]`
+        // 才不与在飞帧竞争；另一槽位有另一份缓冲。`set_hud_quads` 只记录 quads，不直接写。
+        self.upload_hud_vertices();
 
         let t0 = Instant::now();
         // 有限超时 + 分类重试（判据见 `classify_acquire_err`）：呈现引擎不给图像时
@@ -945,10 +949,18 @@ impl Renderer {
         };
 
         let t0 = Instant::now();
-        unsafe {
+        if let Err(e) = unsafe {
             self.device
                 .queue_submit(self.graphics_queue, &[submit_info], fence)
-                .map_err(|e| format!("提交队列失败: {}", e))?;
+        } {
+            // 🔴 **acquire 成功之后的早退点也必须走 `abort_after_acquire`**（2026-12-15 复核 UR-06）：
+            // 走到这里 `image_available` 已被 signal、本槽围栏已 Unsignaled；裸 `?` 返回会让下一帧
+            // 在同一槽位上 `wait_for_fences(5s)` 死等（连续 3 次 = 15 秒）并复用仍 signaled 的信号量。
+            // 与录制失败 / render-finished 缺失保持同一处置：直接判 `gpu_stalled`（下一帧门口即返回）。
+            let (stalled, msg) = abort_after_acquire(&format!("提交队列失败: {e}"));
+            self.gpu_stalled = stalled;
+            log::error!("{}", msg);
+            return Err(msg);
         }
         self.stage_submit_us = t0.elapsed().as_micros() as u64;
 
