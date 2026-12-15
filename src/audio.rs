@@ -1,12 +1,12 @@
 //! 音频系统模块（std-only）
 //!
 //! - WAV 解析：手写 RIFF/WAV(PCM) 解析器，chunk 遍历 + fmt/data 解析，样本统一转 f32
-//! - OGG 接口：std 无法直接解码 OGG(Vorbis)，提供 `OggDecoder` trait + DEP 注释，集成阶段补 lewton
+//! - OGG 接口：std 无法直接解码 OGG(Vorbis)，仅留 `OggDecoder` trait 占位（不新增第三方依赖 ⇒ 不接 lewton）
 //! - 播放后端：`AudioSink` trait 抽象，无平台依赖时用 `SilentSink` / `CollectingSink` 测试
 //! - 3D 空间音频：`AudioSource` 带 3D 位置，按声源-听者距离做 `1/(1+k·d)` 衰减
 //! - 音量混音：`MasterVolume` × 分通道音量（Music/Sfx）× 距离衰减，混音时相乘
 //! - 程序化 DSP：`DspSynth` 事件式合成（枪声/爆炸/脚步/环境风），ADSR 包络 + 一阶低通 + 多声部混音
-//! - 程序化环境音乐：`MusicSynth` 确定性合成（低音 pad 铺底 + 行军节奏 + 五声旋律动机，二战氛围），
+//! - 程序化环境音乐：`MusicSynth` 确定性合成（低音 pad 铺底 + 行军节奏 + 五声旋律动机，战场氛围），
 //!   混音总线按通道分层（Music/Sfx，`AudioPlayer::tick` 把音乐乘 Music 通道音量）+ 淡入淡出渐变
 //!   （`set_music_target` 设置目标音量，默认 1.5s 线性逼近，供主会话菜单/战斗状态切换时调用）
 //!
@@ -273,15 +273,15 @@ fn decode_pcm_int(data: &[u8], bits: u16) -> Result<Vec<f32>, WavError> {
     })
 }
 
-/// OGG(Vorbis) 解码器接口：std 无法直接解码，集成阶段用 lewton 实现
-#[allow(dead_code)] // OGG 解码接口预留（lewton 集成阶段实现）
+/// Vorbis 解码器接口占位（不新增第三方依赖 ⇒ 不接 lewton；非测试期无调用方）
+#[allow(dead_code)] // 接口占位：不新增第三方依赖（铁律），没有 lewton 实现
 pub trait OggDecoder {
     /// 解码 OGG 字节流；失败返回 None
     fn decode_ogg(&self, data: &[u8]) -> Option<AudioClip>;
 }
 
-/// 无依赖时的空实现：始终返回 None（集成阶段替换为 lewton 实现）
-#[allow(dead_code)] // lewton 未装时的占位实现，预留
+/// 空实现占位：始终返回 None（无第三方依赖 ⇒ 没有解码后端）
+#[allow(dead_code)] // 占位实现（仅测试构造使用；生产不接 OGG 解码）
 pub struct NullOggDecoder;
 
 impl OggDecoder for NullOggDecoder {
@@ -1221,7 +1221,7 @@ impl DspSynth {
 
     /// 枪声：噪声突发 + 指数衰减（默认 M1 加兰德音色，委托 `play_shot_with`）。
     /// 与历史实现逐位一致（M1_SHOT 参数），既有调用链路零回归。
-    #[allow(dead_code)] // 兼容入口：主会话已切换 play_shot_with 参数化调用，此签名保留供测试/第三方
+    /// 兼容入口：远程/兜底开火路径仍直接调用（`game/weapons.rs`），参数化路径用 `play_shot_with`。
     pub fn play_shot(&mut self, position: Vec3, volume: f32) -> VoiceId {
         self.play_shot_with(position, volume, M1_SHOT)
     }
@@ -1378,7 +1378,7 @@ impl DspSynth {
     }
 
     /// 生成一个一次性声部（含枪声爆鸣/噪声幅度参数；声部满时丢弃最旧）
-    #[allow(clippy::too_many_arguments)] // 合成器内部参数直通，避免引入中间结构
+    // 合成器内部参数直通，避免引入中间结构（clippy::too_many_arguments 属 complexity 组，Cargo.toml 已统一 allow）
     fn spawn_full(
         &mut self,
         kind: SynthKind,
@@ -1429,7 +1429,7 @@ impl DspSynth {
 }
 
 // ============================================================================
-// 程序化环境音乐：低音 pad 铺底 + 行军节奏 + 五声旋律动机（二战氛围，纯 std 确定性合成）
+// 程序化环境音乐：低音 pad 铺底 + 行军节奏 + 五声旋律动机（战场氛围，纯 std 确定性合成）
 // ============================================================================
 
 /// 行军节奏速度（BPM，4/4 拍）
@@ -1441,7 +1441,7 @@ const MARCH_BEAT: f32 = 60.0 / MARCH_BPM;
 /// 音乐淡入淡出时长（秒）：主会话状态切换时音量渐变到目标
 const MUSIC_FADE_SECS: f32 = 1.5;
 
-/// 低音 pad 和弦（每小节一个，4 小节循环，频率 Hz）：Am → F → C → G（A 小调进行，二战军乐氛围）
+/// 低音 pad 和弦（每小节一个，4 小节循环，频率 Hz）：Am → F → C → G（A 小调进行，军乐氛围）
 const PAD_CHORDS: [[f32; 3]; 4] = [
     [55.0, 82.41, 110.0],  // Am: A1 E2 A2
     [43.65, 65.41, 87.31], // F:  F1 C2 F2
@@ -1630,12 +1630,10 @@ impl MusicSynth {
 }
 
 /// 游戏音效种类
-// 事件式合成走 DspSynth；本枚举仍被预合成链路使用（2026-09-26 复查）
+// 事件式合成走 DspSynth；本枚举仍被预合成链路使用。Gunshot/Footstep/Ambient 三变体当前
+// 只被测试/索引覆盖，Hit/Reload/UiBlip 在用（2026-09-26 编译器复查；2026-12-15 合并三处重复注释）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// 事件式合成走 DspSynth（2026-09-26 复查：Gunshot/Footstep/Ambient
-                      // 三个变体仍未被构造 ⇒ 压制保留；Hit/Reload/UiBlip 在用）
-#[allow(dead_code)] // 事件式合成走 DspSynth（2026-09-26 编译器复查：Gunshot/Footstep/Ambient
-                      // 三个变体仍未被构造 ⇒ 压制保留；Hit/Reload/UiBlip 在用）
+#[allow(dead_code)]
 pub enum SfxKind {
     /// 枪声
     Gunshot,

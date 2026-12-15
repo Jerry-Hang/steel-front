@@ -122,7 +122,13 @@ mod win {
     const WAVE_FORMAT_PCM: u16 = 0x0001;
     const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
     const CALLBACK_FUNCTION: u32 = 0x0003_0000;
-    const WOM_DONE: u32 = 0x0003;
+    /// `mmsyscom.h:176`：`#define MM_WOM_DONE 0x3BD`（`mmeapi.h:61`：`WOM_DONE = MM_WOM_DONE`）。
+    ///
+    /// 🔴 曾写成 `0x0003`（那是 `CALLBACK_FUNCTION = 0x0003_0000` 的低半截，不是回调消息）⇒
+    /// `wave_callback` 里 `if msg != WOM_DONE { return; }` 永远为真 ⇒ 播完的缓冲**永不归还**
+    /// 空闲表 ⇒ 4 块（4×2048 帧 ≈ 170ms）用完后再也拿不到缓冲，之后每帧都走丢弃 ⇒ **永久静音**。
+    /// 判据：`wom_done_matches_mmsystem_header`。
+    pub(super) const WOM_DONE: u32 = 0x03BD;
 
     #[link(name = "winmm")]
     extern "system" {
@@ -759,7 +765,7 @@ mod alsa {
             assert_eq!(frames_from_samples(1_600, 0), 0, "0 声道：返回 0，不许 panic");
             // 除不尽的尾样本丢弃（绝不能把"半帧"交给驱动）
             assert_eq!(frames_from_samples(1_601, 2), 800);
-            // 边界：`game.rs` 每帧上限 `frames.min(8192)` ⇒ 双声道最多 16384 个样本
+            // 边界：`game/session.rs` 每帧上限 `frames.min(8192)` ⇒ 双声道最多 16384 个样本
             assert_eq!(frames_from_samples(16_384, 2), 8_192);
         }
 
@@ -981,12 +987,19 @@ impl Drop for WaveOutSink {
             if self.handle != 0 {
                 unsafe {
                     win::waveOutReset(self.handle);
+                    // 🔴 2026-12-15 复核 U-03：unprepare 的返回值原来被丢掉 —— 只要有缓冲没
+                    // unprepare 成功（`WAVERR_STILLPLAYING`：回调/驱动还握着它），就**不能证明**
+                    // 回调线程已静默；即使 `waveOutClose` 碰巧返回成功，下面也不能释放 ctx/buffers。
+                    let mut unprepare_failed = false;
                     for b in self.buffers.iter_mut() {
-                        win::waveOutUnprepareHeader(
+                        let rc = win::waveOutUnprepareHeader(
                             self.handle,
                             &mut b.hdr as *mut _,
                             std::mem::size_of::<win::WaveHdr>() as u32,
                         );
+                        if rc != 0 {
+                            unprepare_failed = true;
+                        }
                     }
                     // 🔴 2026-09-23 复查：`waveOutClose` 的返回值原来被丢掉。
                     // 它**可能失败**（`WAVERR_STILLPLAYING`：还有缓冲没播完/没 unprepare 成功），
@@ -998,13 +1011,15 @@ impl Drop for WaveOutSink {
                     // ⇒ 关不掉时把这两份一次性分配**刻意泄漏**（进程正在退出，量级几十 KB），
                     // 换掉 UAF 窗口。泄漏是**有意的**，不是忘了释放。
                     let rc = win::waveOutClose(self.handle);
-                    if rc != 0 {
+                    if unprepare_failed || rc != 0 {
                         if let Some(ctx) = self.ctx.take() {
                             std::mem::forget(ctx);
                         }
                         std::mem::forget(std::mem::take(&mut self.buffers));
                         log::warn!(
-                            "audio: waveOutClose 失败 rc={}，回调上下文与缓冲已刻意泄漏以避免 use-after-free",
+                            "audio: waveOut 收尾未确认静默（unprepare_failed={} close_rc={}），\
+                             回调上下文与缓冲已刻意泄漏以避免 use-after-free",
+                            unprepare_failed,
                             rc
                         );
                     }
@@ -1210,7 +1225,7 @@ impl Drop for AlsaSink {
 
 #[cfg(target_os = "windows")]
 pub type DefaultSink = WaveOutSink;
-/// Linux 走 ALSA。**这是本次改动的全部"接线"**：`game.rs:1833` 的
+/// Linux 走 ALSA。**这是本次改动的全部"接线"**：`game/session.rs` 的
 /// `open_default_sink(48_000, 2)` 从此在 Linux 上真的会出声（打不开就内部静默，不 panic）。
 #[cfg(target_os = "linux")]
 pub type DefaultSink = AlsaSink;
@@ -1304,6 +1319,27 @@ pub fn open_default_sink(sample_rate: u32, channels: u16) -> DefaultSink {
 #[cfg(test)]
 mod tests {
     use super::{first_starved_drop, submit_plan, wave_buffer_bytes, FRAMES_PER_BUFFER};
+
+    /// Windows `waveOut` 回调消息常量必须与 SDK 头文件一致。
+    ///
+    /// 存在理由（2026-12-15 复核轮）：`WOM_DONE` 曾写成 `0x0003`；正确值是 `mmsyscom.h:176`
+    /// 的 `MM_WOM_DONE = 0x3BD`（`0x0003` 只是 `CALLBACK_FUNCTION = 0x0003_0000` 的低半截）。
+    /// 写错时回调里 `msg != WOM_DONE` 永远为真 ⇒ 空闲缓冲永不归还 ⇒ 约 170ms 后永久静音，
+    /// 且不报错不 panic —— 正是 FFI 常量写错最典型的静默形态。
+    ///
+    /// 反向验证：把 `WOM_DONE` 改回 `0x0003` ⇒ 本判据红。
+    #[test]
+    fn wom_done_matches_mmsystem_header() {
+        let src = include_str!("audio_out.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            prod.contains("const WOM_DONE: u32 = 0x03BD;"),
+            "audio_out.rs: WOM_DONE 必须是 0x03BD（mmsyscom.h:176 MM_WOM_DONE），\
+             写成 0x0003 会让 waveOut 回调永远忽略 MM_WOM_DONE ⇒ 缓冲不归还 ⇒ 约 170ms 后永久静音"
+        );
+        #[cfg(target_os = "windows")]
+        assert_eq!(super::win::WOM_DONE, 0x03BD, "编译期常量必须等于 MM_WOM_DONE");
+    }
 
     /// 🔴 **测试绝不许打开真实声卡**（2026-10-19 实测事故）。
     ///
