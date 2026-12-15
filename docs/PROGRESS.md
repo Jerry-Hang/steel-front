@@ -8171,3 +8171,108 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 
 验收：`cargo build --release` 0 警告 / `cargo test --release` 1148 passed + 4 ignored / 测试编译 0 警告 /
 启动器 build 0 警告 / 6 道 Python 闸门全过 / zip `launcher=True game=True`、119 项。
+
+### 2026-12-15 代码审查轮：unsafe / 竞态 / 注释规范 + 关联 bug 修复 + 功能校验
+
+用户要求：**不新增功能**，做代码审查与注释/规范整理，严查 unsafe 与竞争态，随后做关联 bug 排查与功能性完成校验，
+0 警告 0 错误后才推进下一步。方法：4 个只读审查分身（并发 / 渲染器 unsafe / 平台 unsafe / 注释规范，报告各 65–88 KB，
+`review_work/*.md`，已按约定不入库）+ lead 实测复现、修复、注入验证与运行期冒烟。**115 文件 / 630 处 unsafe 面全部过了一遍**。
+
+#### 修复（均有复现/静态依据 + 回归判据 + 注入实测 RED）
+
+- **渲染器（Critical/High）**：
+  - **UR-01 SSAO×MSAA 门控不同源**：`RV3D_MSAA=1` 时 `ssao_enabled` 仍为真而 `depth_resolve_views` 为空 ⇒
+    `init_ssao` `index out of bounds` **实测启动 exit=101**。新增纯函数 `ssao_should_enable()`（`use_depth_resolve && RV3D_SSAO!=0`），
+    `device.rs` 统一用它；实测 `RV3D_MSAA=1` exit=0 且日志「不建 resolve 附件，SSAO 关闭」；默认 MSAA=4 仍 3 张 640x400 SSAO 就绪。
+    判据 `ssao_requires_msaa_and_depth_resolve`（注入改回裸 `depth_resolve_available` → 红）。
+  - **UR-02 PT 道具 BLAS 顶点步长写死 32**（`prop_vertex_buffer` 是 44B `Vertex`）⇒ 小场景/放宽 `RV3D_PT_MAX_PROP_TRIS` 时 PT 道具几何错位。
+    新增 `PT_PROP_VERTEX_STRIDE = size_of::<Vertex>()`（44），两处（`pt_assets.rs` / `pt_render.rs`）引用；判据 `pt_prop_vertex_stride_matches_the_44_byte_vertex`。
+    同时修正 `renderer.rs` 44B 断言的「32B」过期消息。
+  - **UR-03 HUD 顶点缓冲单份 + 等围栏前覆写**（host 写 / device 读竞争，注释还误称「按槽位分开」）：改为**每在飞帧一份**；
+    `set_hud_quads` 只记录 quads，`render()` 在 `wait_for_fences(当前槽)` **之后**由 `upload_hud_vertices()` 写
+    `hud_mapped[current_frame]`；三处 HUD 绘制绑 `hud_vertex_buffers[current_frame]`；Drop 释放全部槽位。判据
+    `hud_vertex_buffers_are_per_frame_slot_and_uploaded_after_fence_wait`（注入注释掉上传调用 → 红）。
+  - **UR-05 Drop 漏释放**：`ssao_*`（含 pool/set_layout/pipeline/pipeline_layout/render_pass）、`depth_resolve_*`、`chunk_*`、`prop_lods` 全部补进
+    `drop.rs`（复用 `destroy_ssao_swapchain_dependent()`）；顺带按 UR-04 把 `shadow_dyn_framebuffer` 调回 `shadow_render_pass` 之前销毁。
+    判据 `renderer_drop_releases_ssao_depth_resolve_chunk_and_prop_lods`（注入漏调拆卸 → 红）。
+  - **UR-06 `queue_submit` 失败裸 `?`**：acquire 成功后早退会死等 15s + 复用仍 signaled 的信号量 ⇒ 改为 `abort_after_acquire` → `gpu_stalled`；
+    判据 `frame_rs_abort_sites_go_through_the_helper` 阈值 2→3。
+  - **UR-07 `set_props` 失败态**：remap/index-map 失败时旧计数配已销毁/未初始化缓冲 ⇒ 失败前清零 `prop_*_count`/`prop_bins`。
+  - **UR-08 地形 morph 单份 VB 在飞帧竞争**：改为每槽一份顶点缓冲（`vertex_buffers`/`vertex_buffers_memory`/`vertex_mapped` Vec）；
+    morph 只写 `[current_frame]`；主/阴影绘制绑 `[current_frame]`；Drop 释放全部槽位。判据 `terrain_lod_vertex_buffers_are_per_frame_slot`。
+    实测 `RV3D_CAM=fly:90,25,0:0,15`（High）与 `fly:230,25,0:0,15`（Medium）日志 `blend=0.500` 连续 morph，exit=0。
+  - **UR-09 PT 非 props 重建写 `mat_buf` 早于 `device_wait_idle`**：`pt_set_scene_markers` 在 `pt_scene_rebuild` 前先 `wait_idle_checked()`。
+  - **UR-11 `record_pt_build` 未截断盒数**：`box_count.min(PT_MAX_BOXES)` 再算 `primitive_count`。
+  - **UR-13 纹理像素长度隐式前提**：新增 `texture_pixel_len_ok()` 并在 `create_sampled_image` / `init_texture` 入口校验；判据
+    `texture_pixel_length_guard_rejects_mismatched_buffers`。
+- **AIPC（并发 / 阻塞语义）**：
+  - **F-01 超时假回执 / 启动期假超时**：`AiRequest` 加 `abandoned`（先标废弃再回 ERR，`pump` 永不补执行）；`ready` 门闩让首条 CMD 等主线程开始泵
+    （有界 10s，超时回「服务尚未就绪」）。判据 `aipc_commands_before_first_pump_wait_for_main_thread`、`aipc_timed_out_command_is_not_executed_later`。
+  - **F-03 读超时丢半行**：`serve_conn` 改逐块 `fill_buf/consume` 的有界按行读（`read_line_bounded`），超时保留 `pending`；
+    单行上限 16KB（超限回 ERR 并断开）。判据 `aipc_slow_fragmented_command_survives_read_timeout`、`aipc_overlong_line_is_rejected_with_err`。
+  - **F-02 telemetry 单消费者**：`mem::take` 改成版本化「最新值」槽（每连接记 `last_tel_seq` 广播，多客户端不再互相偷行）；
+    判据 `telemetry_is_broadcast_to_every_subscriber`。**回执/上报时序缝未改**（回执后第一条 TEL 最多旧一帧）——`app_update.rs` 注释已改为如实描述。
+  - **F-06 accept 瞬时错误退出**：非 WouldBlock 错误限流告警后继续（不再 `break` 永久停摆）。
+- **音频**：
+  - **U-01 `WOM_DONE` 值错**（`0x0003` 实为 `MM_WOM_DONE=0x03BD`）⇒ 回调恒早退、空闲缓冲永不归还、约 170ms 后永久静音；
+    改为 `0x03BD` + 判据 `wom_done_matches_mmsystem_header`（源码 + windows `assert_eq`）。
+  - **U-03 Drop 收尾**：`waveOutUnprepareHeader` 返回值不再丢弃；任一 unprepare 失败或 `waveOutClose` 失败 ⇒ 刻意泄漏 ctx/buffers（防回调 UAF）。
+- **LLM 命令（F-04）**：`SideCtx` 五把锁/原子收拢成单一 `Mutex<SideState>`（`snapshot` / `commit_decision` 原子化）；`clear_orders` 同时清 `situation`；
+  `push_red/blue` 态势+编制数同锁写入。判据 `stale_epoch_decision_is_not_committed`（注入 `if false` → 红）。
+- **CPU / SIMD / 平台**：
+  - **U-04 `pin_current_thread`**：`c < threads` → `c < 1024`（非连续在线核不再丢核，与 `pine_main_thread` 一致）。
+  - **U-02 线程池死 worker 竞态**：`SubOnDrop` 改为**随闭包派发**（未被执行的作业被丢弃也减计数），消除 `WaitOnDrop` 无上界死转窗口。
+  - **U-05/U-06 SIMD 安全入口硬断言**：`morph_heights_dispatch` / `cull_spheres_dispatch` 入口 `assert_eq!` 长度不变量
+    （`debug_assert` 在 release 被剔除）；判据 `morph_heights_dispatch_rejects_mismatched_lengths`、`cull_spheres_dispatch_rejects_mismatched_lengths`。
+  - **U-07 强制选路绕过 AVX-512 策略**：三处 `"avx512"` 分支改走 `cpu::avx512_enabled()`（`RV3D_DISABLE_AVX512=1` 不再被 `RV3D_FORCE_SIMD=avx512` 覆盖）；
+    `forced_simd_path` 的 `known` 去掉不存在的 `neon`；判据 `forced_avx512_respects_the_avx512_policy`。
+  - **U-08 `win_topology::walk` 截断条目 UB**：只对 8 字节头 `read_unaligned`（不再提前建 48B `&InfoEx`）；补合成缓冲单测
+    `walk_stops_on_truncated_or_malformed_entries`。
+- **启动器（U-09 功能 bug）**：`launcher/src/update.rs` 手算 JSON 偏移 off-by-one（`i+13` 应为 `+12`、`+22` 应为 `+24`）⇒ tag 丢首字符、`zip_url` 恒 None、
+  **自动更新永不下载 zip**。改为按 `"key":"` 前缀长度解析并加 2 条单测（`launcher` 测试 2 passed、build 0 警告）；已用真实 GitHub API 响应核对紧凑格式。
+- **allow 清理（编译器判定）**：删掉 `audio.rs::play_shot` 的陈旧 `#[allow(dead_code)]`（生产 `game/weapons.rs` 在调）；
+  删掉 `tex_atlas.rs` 模块级 `#![allow(dead_code)]`（8 个纯测试契约项改 `#[cfg(test)]` + 逐项说明）；
+  删 5 条冗余 `#[allow(clippy::too_many_arguments)]`（`Cargo.toml` 的 `complexity = allow` 已覆盖）；
+  其余 4 条模块级 allow（`net.rs`/`ui.rs`/`engine/ai.rs`/`engine/physics.rs`）试删后浮出 19 项**仅测试/遗留 API**，已在模块头写明清单并收回；
+  `ui.rs` 的测试契约项（`handle_event`/`UiEvent`/`char_renders` 等）与 `ai.rs::should_flank` 改 `#[cfg(test)]`。
+  🔴 **副产品：`ai.rs::flank_goal_rotates_and_clamps` 缺 `#[test]` 被模块级 allow 掩盖 ⇒ 该判据从未运行**；已补回 `#[test]`（4 条包抄测试通过）。
+- **注释/文档（comments-norms 高价值项）**：net.rs 协议头（S2 握手 / SnapshotQ/D / SnapAck / Resume / InputAck / 会话恢复 / 增量压缩已实现）、
+  ui.rs（分辨率 5 档、键位行 5..=12、rebind 已接线、模块头）、renderer.rs 模块头（MVP 立方体→完整渲染器）/ GPU skin 已接 / 18 段士兵簇
+  （parts/instances/gpu_layout/tests_gpu）、lighting 400B、lib.rs 鼠标路径（Windows=Confined+绝对位置）/ 枪模体积 44B / GDI 措辞、
+  mode.rs 暂停语义、plugin/asset_texture/asset_source/tex_atlas/procedural/editor/skin/font_cjk/window/scene/scene_view/gpu_caps/game/audio 等，
+  以及 `app_render.rs` 错位 `#[allow]`+文档误挂（`city_chunks_enabled` 与 `build_world_markers`）、旧 `renderer.rs:1019` 引用、
+  4 个「判据名不存在」的假声称（改写为「目前无自动化守卫」并记录为缺口：`binding_and_pool_count_are_in_sync`、
+  `tex_atlas_v_direction_matches_the_image_rows`、`lod1_matches_full_footprint`、`chunks_are_not_tinted`）。
+  `AGENTS.md`（模块地图行数、AUTOSTART/NPC_CAM 真实行为、allow 92/89、claim 256/258、未结案 #3 联网、新增未结案 #5 渲染器收尾）与
+  `HANDOFF-2026-11-25.md` §5.1（GPU 蒙皮已实现）同步更新；`AGENTS.md` = **59,423 B** / 65,536（余量 6,113）。
+
+#### 验证（Windows 本机，2026-12-15 17:40 前后）
+
+- `cargo build --release` **0 警告**；`cargo test --release` **1167 passed + 4 ignored**（+ rdv 1），退出码 0；测试编译 **0 警告**。
+  较 2026-12-14 基线 +19 条（新增 18 + 恢复 `flank_goal_rotates_and_clamps`）；launcher `cargo test --release` 2 passed / build 0 警告。
+- 注入：本轮新增/更新 **19 条** `judge_claims_verified.txt` 记账，全部 `inject_check.py --only <name>` 实测 **RED**（0 条需人看）；
+  `judge_audit.py` = **OK（1181 个测试，265 个声称反向验证）**，`claim_coverage: 已验证 256 / 共 258`（2 条历史欠账未动）。
+- 六道闸门全过：`judge_audit.py`（+`--self-test`）、`spv_check.py`、`cjk_cover_check.py`、`repo_consistency.py --self-test`、
+  `inject_check.py --self-test`、`commit_guard.py --scan .`（537 文件）。
+- 运行期：AIPC 探针 **37/37**；net 双进程回环探针 **13/13**；headless 矩阵 6/6 exit=0 无 panic/ERROR：
+  默认+截图（HUD 正常，图 `screenshots/steel_front_1797327529.png`）、`RV3D_MSAA=1`（SSAO 关）、地形 High/Medium morph `blend=0.500`、
+  `RV3D_PT_LIVE=1`（PT-SCENE 建 BLAS + 截图 `screenshots/steel_front_1797327548.png`，画面与 HUD 正常）、`RV3D_EDIT=1 RV3D_EDIT_PROOF=1`
+  （edit-proof 3 帧 hash 相同 `c19e6db0280c79c2`）。
+- ⚠️ **本机 Vulkan 验证层不可用**（`C:\VulkanSDK` 缺失、注册表指向不存在路径；`RV3D_VALIDATION=1` 日志「未设置或验证层不可用」）⇒
+  所有 VUID 项（Drop 存活子对象、headless 布局等）本轮**未运行验证层**，标 NEEDS-RUNTIME。
+
+#### 未修 / 已知残留（下一轮候选；详见 `review_work/*.md` 的 UR-/F-/U- 编号）
+
+- 渲染器 Medium（NEEDS-RUNTIME）：UR-10 headless overlay/PT 的 `PRESENT_SRC_KHR` 假设；UR-12 PT 初始化/一次性路径 `?` 早退泄漏；
+  UR-14 截图错误路径泄漏；UR-15 chunk/prop_lods clear/失败路径丢句柄与 chunk 空 merge 留旧几何；UR-16 `CHUNK_INSTANCE_INDEX` 借 marker 末格；
+  UR-18 pipeline 初始化错误路径漏 shader module；UR-19 `pt_prop_key` 不含顶点数/内容；UR-20/21/22 注释（SAFETY/`bytemuck_bytes` 前提等）。
+- 平台 Medium：U-10 launcher `wnd_proc` 无 `catch_unwind`（`extern "system"` panic=abort）；U-11 `SHBrowseForFolderW` 前未 `CoInitializeEx`、PIDL 未 `CoTaskMemFree`；
+  U-12 `probe_per_cpu` 边界；U-13 壁纸重复加载/错误 hbm 泄漏；U-15 `static mut APP` 重入（与 F-13 同源）；U-17 cull NaN 语义；U-18 `WAVEFORMATEX` 尾垫。
+- 并发 Low：F-05 aipc 连接/线程/写无上限与无空闲超时；F-07 LLM stop 仅循环头检查、不 join；F-08 ThreadPool 无重入保护；
+  F-09 音频 close 成功路径依赖「close 后无回调」（与 U-03 同源）；F-10 env `set_var`；F-11 `app_assets` OnceLock 未按 base_dir 分键；F-12 其余锁中毒策略；
+  F-14 启动器固定临时路径；F-15 env 无上限（`LLM_INTERVAL=inf` 等）。
+- 注释/文档：大量旧 `file:line` 引用与 `main.rs/game.rs` 旧文件名仍散落（§3 清单；本轮只改了会读错的代表性条目）；
+  `cite_audit.py` 仍报 10 条 Tier-1（4 条为源码扫描标记 `dump_env_global`/`env_uniform_write`/`sim_pause_gate`/`sim_step_dt`，
+  其余为 PROGRESS 历史段落里的旧判据名：`build_with_no_lights`→`..._stays_disabled`、`editor_panel_is_bounded_...`、
+  `glb_skin_bind_pose`→`..._roundtrips_without_moving_vertices`、`scale_factor_doubles`→`..._per_handle_length`、`soldier_flat_flag_...` 已删）；
+  4 份原始报告（并发 65 KB / 渲染器 86 KB / 平台 82 KB / 注释 86 KB）已存档到 `docs/reviews/2026-12-15/`（只读快照，描述修复前状态；结论以本节为准）。

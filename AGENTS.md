@@ -58,8 +58,8 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 239 / 共 241**；
-  未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 256 / 共 258**；
+  未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
   用它算哈希就看不到 NPC ⇒ 播放态会假装「帧帧相同」。判据 `dump_includes_readonly_while_save_skips_them`。
@@ -68,13 +68,13 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 
 | 文件 | 行数 | 职责 |
 |---|---|---|
-| `engine/renderer.rs` + `renderer/*.rs` | 1199 + 19 子模块 | 模块根 = `Renderer` + 类型/常量 + 子模块声明（`pub(crate) use …::*;` 再导出）。**改 pipeline/shader/swapchain 先跑冒烟验 VUID** |
-| `engine/game.rs` + `game/*.rs` | 1120 + 16 子模块 | 模块根同上；两个模块树（40 文件）全部 ≤ 1200 行。细分见 `docs/refactor-plan.md`；`tests_support.rs` 是「扫子树」判据入口 |
-| `lib.rs` | 5761 | GameApp + 事件循环 + 输入 + 枪模姿态。🔴 Android 的 `android_main` 在这里（`main.rs` 只剩 6 行）⇒ **改事件循环找 `lib.rs`** |
-| `audio.rs` / `ui.rs` | 2918 / 3069 | 合成音效与音乐（`audio_out.rs` = 输出层）/ HUD·菜单·设置·键位表 |
-| `engine/city.rs` / `ai.rs` / `net.rs` | 2609 / 2133 / 2412 | 程序化城市（40+ 几何契约测试）/ A*·状态机·掩体 / UDP 联机（魔数 'S'） |
+| `engine/renderer.rs` + `renderer/*.rs` | 1405 + 22 子模块 | 模块根 = `Renderer` + 类型/常量 + 子模块声明（`pub(crate) use …::*;` 再导出）。**改 pipeline/shader/swapchain 先跑冒烟验 VUID** |
+| `engine/game.rs` + `game/*.rs` | 1141 + 14 子模块 | 模块根同上；renderer/game 两树共 36 文件，非测试文件最大 1707 行（`tests_geom.rs` 4339 行为测试）。细分见 `docs/refactor-plan.md`；`tests_support.rs` 是「扫子树」判据入口 |
+| `lib.rs` | 1062 | GameApp + 事件循环 + 输入 + 枪模姿态。🔴 Android 的 `android_main` 在这里（`main.rs` 只剩 6 行）⇒ **改事件循环找 `lib.rs`** |
+| `audio.rs` / `ui.rs` | 3463 / 3631 | 合成音效与音乐（`audio_out.rs` = 输出层）/ HUD·菜单·设置·键位表 |
+| `engine/city.rs` / `engine/ai.rs` / `net.rs` | 3753 / 2275 / 5869 | 程序化城市（40+ 几何契约测试）/ A*·状态机·掩体 / UDP 联机·S2 握手·会话恢复（魔数 'S'） |
 | `engine/cjk_glyphs.rs` | 1639 | 生成的中文点阵字模，**勿手改**。🔴 守门测试 `source_cjk_codepoints_all_have_glyphs` 重扫 `src/`（**注释里的字也算**）：红了 = 加了没字模的字，**源字体未入库 ⇒ 只能改写文案**（别拿系统字体顶替）。定位 `python tools/find_codepoint.py <HEX> <file>` |
-| `engine/weapons.rs` / `cpu.rs` / `map.rs` / `procedural.rs` / `physics.rs` | 1561 / 1188 / 1290 / 1266 / 1125 | 武器 / CPU 亲和（🔴 只读）/ TOML 关卡 / 程序化贴图 + 烘焙 / 物理 |
+| `engine/weapons.rs` / `cpu.rs` / `map.rs` / `procedural.rs` / `physics.rs` | 1723 / 2015 / 1570 / 1664 / 1598 | 武器 / CPU 亲和（🔴 只读）/ TOML 关卡 / 程序化贴图 + 烘焙 / 物理 |
 
 其余：`config.rs`（`$HOME/.steel_front.cfg`，原子写 + 容错加载，测试不写盘）、
 `engine/objective.rs`（据点/胜负）、`engine/ai_command.rs`、`engine/ray_tracer.rs`（PT）、
@@ -325,8 +325,8 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
 > 截图用 `PrintWindow`，不前置窗口。
 > 每次启动游戏必须用 `cap_safe.ps1`（`finally` 里 taskkill + 硬超时）。
 > 手动流程 = 启动后点一下游戏窗口 → 按 R 进入操控；死亡后再按一次 R 复活。
-> `RV3D_AUTOSTART=1` **不跳过菜单**（旧版写它能跳过，是错的）；
-> 要进游戏态请用 `RV3D_NPC_CAM`（它自己会调 `on_any_key()`）。
+> `RV3D_AUTOSTART=1` **会自动开始**（`app_update.rs`：`StartMenu`/`LoadingMap` → `on_any_key()`；无头冒烟靠它进 Playing）；
+> `RV3D_NPC_CAM` / `RV3D_CAM` 单独**不会**自动开始（固定机位分支只有在同时给 `RV3D_AUTOSTART=1` 时才 `on_any_key()`）。
 
 ### 光标捕获与视角（`main.rs::sync_cursor` / `device_event` / `window_event`）
 
@@ -479,8 +479,9 @@ blender --background --python tools/blender/preview_glb.py -- <in.glb> <prefix> 
   引用一律用「」或中文引号（2026-09-23 一天踩了三次）。
 - 🔴 **脚本里取备份必须取"未改动的"那一份**（脚本跑两次 ⇒ 第二次的备份已是剥过的版本，回滚会把坏文件写回去）：备份从 `git show HEAD:` 取，或开头判断"备份已存在则复用"，**回滚用 `git checkout --`**（教训 30）。
 - **看到"规划中"的 dead code，必须回答"那它为什么没被接线"，不许加 `#[allow]` 了事。**
-  实测 95 处（`#[allow` / `#![allow`，其中 `allow(dead_code)` 88 处），绝大多数是有注释的"预留接口"。🔴 **清陈旧压制，判据只能是编译器**（删掉 `#[allow]`
-  后仍 0 警告即为陈旧），不能是文本匹配。
+  实测 **92 处** allow 属性 / **89 处** `dead_code`（含 4 条模块级：`net.rs` / `ui.rs` / `engine/ai.rs` / `engine/physics.rs`；
+  2026-12-15 复核删掉 `audio.rs::play_shot` 与 `tex_atlas.rs` 两条陈旧压制，并实测 4 条模块级 allow 下只剩测试/遗留 API，清单见 PROGRESS）。
+  🔴 **清陈旧压制，判据只能是编译器**（删掉 `#[allow]` 后仍 0 警告即为陈旧），不能是文本匹配。
 - 🔴 **未结案条目会过期，而"过期的待办"和"错的结论"一样有害**：
   **动某条之前先用 `rg` 确认它引用的符号/文件还在**；**结案一条时必须把条目本身改掉或删掉**
   —— 只不再提的话，下一个人还会照着旧条目去找。
@@ -578,8 +579,10 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
 2. **PT 与光栅同屏叠加未做**（现为整体替换）。**lead** = 像素重投影复用或运动自适应 spp；
    `signature()` 分层（~0.5m/~3°/~0.01），**勿回退到 1mm**。PT 曝光已进 `config.rs`。
 3. **联网**：UDP Input/Snapshot + 插值 + 超时 + 清理 + 重连已接线（`net.rs` 单测）；
-   **双进程握手已验通**（`net_pair.sh`）。**未做**：NAT 打洞真机、回滚、快照增量压缩、会话恢复。
+   **双进程握手已验通**（`net_pair.sh`）；**S2 握手 + 会话恢复 + 快照增量压缩（SnapshotQ/D、SnapAck、Resume、InputAck）已实现并接线**（2026-12-15 复核更正旧条目）。
+   **未做**：NAT 打洞真机、输入预测/回滚、真实两机实战场。
 4. **GLB `byteStride`**：已支持交错布局。⚠️ 读错时每个数**都是合法浮点数** ⇒ 凡"支持"都要补一条会红的测试。
+5. **渲染器在飞帧竞争 / 生命周期收尾（2026-12-15 复核）**：已修 HUD/地形 per-frame 缓冲、Drop 漏项、`queue_submit` 早退、`set_props` 失败态、PT 道具 stride/写序等（详见 `docs/PROGRESS.md` 2026-12-15 节）；**剩**：`UR-10` headless overlay/PT 布局假设、`UR-12/14/15/18` 错误路径泄漏、`UR-19` PT 道具 key 缺内容、`UR-16` CHUNK 槽位不变量——均 Medium/潜在且 NEEDS-RUNTIME（本机 Vulkan 验证层不可用）。
 
 ### 已结案（一行一条，别再照旧条目找；细节见 `docs/PROGRESS.md`）
 
