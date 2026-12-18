@@ -228,7 +228,9 @@ def analyze(shots, times):
             f"  diff {name}: px={cnt} bbox={bbox} bbox_frac={frac:.4f} "
             f"t=({times[i]:.4f},{times[j]:.4f})"
         )
-        if cnt == 0:
+        # Idle 剪辑 1.0s 正好一个循环 ⇒ t=0 与 t=1.0 同姿是**正确**的（首尾闭合）；
+        # 只要求相邻两段（0-1、1-2）有位移，0-2 只作闭合信息打印。
+        if name != "0-2" and cnt == 0:
             print(f"  FAIL: {name} 两帧完全相同（NPC 没动）")
             ok = False
         if frac > 0.25:

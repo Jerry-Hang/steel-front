@@ -1,4 +1,4 @@
-"""Procedural rigged soldier generator (headless Blender -> single GLB with 3 clips).
+"""Procedural rigged soldier generator v2 — real Blender modeling (bmesh primitives, bevels, smooth shading).
 
 Usage (headless only):
   blender --background --python tools/blender/build_soldier_rig.py -- [out_dir] [name]
@@ -6,14 +6,16 @@ Defaults:
   out_dir = assets/soldier
   name    = soldier_rig
 
-Builds a 1.79 m infantryman matching `build_soldier.py` proportions and palette:
-- Origin at bottom center (z = 0 ground, +Y forward, Blender +Z up -> glTF +Y up).
-- Single mesh, single primitive, vertex color layer "Col" (sky-exposure AO), normals.
-- 7 bones: hips, torso, head, arm_l, arm_r, leg_l, leg_r (600-2000 triangles).
-- 3 cyclic NLA clips exported at 30 fps with LINEAR interpolation:
-  * idle (1.000s loop): subtle breathing + weight shift + head scan
-  * walk (1.000s loop): alternating leg stride + opposing arm swing + hip bob
-  * aim  (0.800s loop): raised weapon stance + steady chest/aim sway
+v1 (2026-12-18 batch 16/17) hand-placed quads with flat shading; in the engine it read as a stack
+of crossed 2D cards.  v2 builds the figure from **bmesh primitives** (uv-spheres, cones/cylinders,
+beveled cubes) with smooth normals, so every limb/torso is a real closed volume:
+  - 1.84 m tall, origin at bottom center (z=0 ground, +Y forward, Blender +Z up -> glTF +Y up).
+  - Single mesh, single primitive, vertex color layer "Col" (AO-ish gradient), normals, zero UVs.
+  - 7 bones: hips, torso, head, arm_l, arm_r, leg_l, leg_r; every part 100% weighted to one bone.
+  - 4 cyclic NLA clips @30fps LINEAR:
+      idle (1.000s), walk (1.000s), run (0.600s), aim (0.800s)
+
+Budget: engine caps are SOLDIER_MESH_VERTS=4096 / SOLDIER_MESH_INDICES=8192 (~2730 tris).
 """
 
 import math
@@ -22,52 +24,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import bmesh  # noqa: E402
 import bpy  # noqa: E402
 from mathutils import Euler, Matrix, Vector  # noqa: E402
-
-from build_city_kit import (  # noqa: E402
-    Part,
-    _ao,
-    add_quad_n,
-    box_project_uv,
-    exposure_ao,
-)
-from build_soldier import (  # noqa: E402
-    ARMOUR,
-    ARMOUR_LIGHT,
-    BOOT,
-    FATIGUE,
-    FATIGUE_DARK,
-    FLOOR_H,
-    GUNMETAL,
-    HELMET,
-    SKIN,
-    WEBBING,
-    WOOD,
-)
-
-def _brighten(col, k):
-    """Palette readability lift for the in-engine rig (linear RGB, clamped).
-
-    The original `build_soldier.py` palette was tuned for a dusty, sunlit town;
-    in the engine at street level + shade it reads as a near-black silhouette
-    (see PROGRESS 2026-12-18 batch 17).  We keep the same hue family and only
-    lift the values so the uniform/armour/helmet stay distinguishable.
-    """
-    return [min(1.0, float(v) * k) for v in col[:3]]
-
-
-# Local palette (overrides the imported names for this generator only).
-FATIGUE = _brighten(FATIGUE, 1.55)
-FATIGUE_DARK = _brighten(FATIGUE_DARK, 1.55)
-ARMOUR = _brighten(ARMOUR, 1.65)
-ARMOUR_LIGHT = _brighten(ARMOUR_LIGHT, 1.6)
-HELMET = _brighten(HELMET, 1.6)
-WEBBING = _brighten(WEBBING, 1.5)
-SKIN = _brighten(SKIN, 1.2)
-BOOT = _brighten(BOOT, 1.35)
-GUNMETAL = _brighten(GUNMETAL, 1.4)
-WOOD = _brighten(WOOD, 1.4)
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 DEFAULT_OUT_DIR = os.path.join(REPO_ROOT, "assets", "soldier")
@@ -83,203 +42,184 @@ BONE_SPECS = [
     ("leg_r", "hips", (0.105, 0.0, 0.92), (0.105, 0.0, 1.08)),
 ]
 
+# Linear RGB, same hue family as build_soldier.py but lifted one notch (batch 17 readability pass).
+PALETTE = {
+    "fatigue": (0.304, 0.318, 0.226),
+    "fatigue_dark": (0.233, 0.248, 0.175),
+    "armour": (0.178, 0.196, 0.149),
+    "armour_light": (0.227, 0.246, 0.187),
+    "boot": (0.065, 0.062, 0.059),
+    "skin": (0.422, 0.319, 0.248),
+    "helmet": (0.198, 0.211, 0.174),
+    "webbing": (0.255, 0.240, 0.198),
+    "gunmetal": (0.098, 0.101, 0.106),
+    "wood": (0.210, 0.151, 0.092),
+}
 
-class RiggedPart(Part):
-    """Part buffer that also records the owning bone name for each added vertex."""
-
-    def __init__(self, name):
-        super().__init__(name)
-        self.vert_bones = []
-        self._active_bone = "hips"
-
-    def set_bone(self, bone_name):
-        self._active_bone = bone_name
-
-    def add_quad_v(self, a, b, c, d, cols):
-        super().add_quad_v(a, b, c, d, cols)
-        self.vert_bones.extend((self._active_bone,) * 4)
-
-
-def sbox(part, centre, size, col, ao_top=1.0, under_ao=0.42):
-    cx, cy, cz = centre
-    hx, hy, hz = size[0] * 0.5, size[1] * 0.5, size[2] * 0.5
-    lo, hi = cz - hz, cz + hz
-    k_side = _ao(col, exposure_ao((lo + hi) * 0.5, FLOOR_H))
-    k_top = _ao(col, exposure_ao(hi, FLOOR_H) * ao_top)
-    k_bot = _ao(col, exposure_ao(lo, FLOOR_H) * under_ao)
-    a = (cx - hx, cy - hy, lo)
-    b = (cx + hx, cy - hy, lo)
-    c = (cx + hx, cy + hy, lo)
-    d = (cx - hx, cy + hy, lo)
-    e = (cx - hx, cy - hy, hi)
-    f = (cx + hx, cy - hy, hi)
-    g = (cx + hx, cy + hy, hi)
-    h = (cx - hx, cy + hy, hi)
-    four = (k_side, k_side, k_side, k_side)
-    add_quad_n(part, a, b, c, d, (k_bot,) * 4, (0.0, 0.0, -1.0))
-    add_quad_n(part, e, f, g, h, (k_top,) * 4, (0.0, 0.0, 1.0))
-    add_quad_n(part, a, b, f, e, four, (0.0, -1.0, 0.0))
-    add_quad_n(part, b, c, g, f, four, (1.0, 0.0, 0.0))
-    add_quad_n(part, c, d, h, g, four, (0.0, 1.0, 0.0))
-    add_quad_n(part, d, a, e, h, four, (-1.0, 0.0, 0.0))
+_PARTS = []
 
 
-def tilted_box(part, pivot, pitch_rad, offset_centre, size, col, ao_top=1.0, under_ao=0.42):
-    """Axis-aligned box rotated around local X at `pivot`."""
-    rot = Euler((pitch_rad, 0.0, 0.0), "XYZ").to_matrix()
-    ox, oy, oz = offset_centre
-    hx, hy, hz = size[0] * 0.5, size[1] * 0.5, size[2] * 0.5
-    px, py, pz = pivot
+# --------------------------------------------------------------------------------------------
+# bmesh primitives -> object (with Col attribute + single vertex group)
+# --------------------------------------------------------------------------------------------
+def _finish(name, bm, color, bone):
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.collection.objects.link(ob)
 
-    def xform(dx, dy, dz):
-        v = rot @ Vector((ox + dx, oy + dy, oz + dz))
-        return (px + v.x, py + v.y, pz + v.z)
+    ca = me.color_attributes.new(name="Col", type="BYTE_COLOR", domain="POINT")
+    n = len(me.vertices)
+    for i, v in enumerate(me.vertices):
+        # gentle height AO: feet 0.80 -> top 1.00
+        k = 0.80 + 0.20 * min(1.0, max(0.0, v.co.z / 1.80))
+        ca.data[i].color = (color[0] * k, color[1] * k, color[2] * k, 1.0)
 
-    def nform(nx, ny, nz):
-        n = rot @ Vector((nx, ny, nz))
-        return (n.x, n.y, n.z)
+    for p in me.polygons:
+        p.use_smooth = True
 
-    cz_world = pz + (rot @ Vector((ox, oy, oz))).z
-    lo_z = cz_world - hz
-    hi_z = cz_world + hz
-    k_side = _ao(col, exposure_ao(cz_world, FLOOR_H))
-    k_top = _ao(col, exposure_ao(hi_z, FLOOR_H) * ao_top)
-    k_bot = _ao(col, exposure_ao(lo_z, FLOOR_H) * under_ao)
-    a = xform(-hx, -hy, -hz)
-    b = xform(hx, -hy, -hz)
-    c = xform(hx, hy, -hz)
-    d = xform(-hx, hy, -hz)
-    e = xform(-hx, -hy, hz)
-    f = xform(hx, -hy, hz)
-    g = xform(hx, hy, hz)
-    h = xform(-hx, hy, hz)
-    four = (k_side, k_side, k_side, k_side)
-    add_quad_n(part, a, b, c, d, (k_bot,) * 4, nform(0.0, 0.0, -1.0))
-    add_quad_n(part, e, f, g, h, (k_top,) * 4, nform(0.0, 0.0, 1.0))
-    add_quad_n(part, a, b, f, e, four, nform(0.0, -1.0, 0.0))
-    add_quad_n(part, b, c, g, f, four, nform(1.0, 0.0, 0.0))
-    add_quad_n(part, c, d, h, g, four, nform(0.0, 1.0, 0.0))
-    add_quad_n(part, d, a, e, h, four, nform(-1.0, 0.0, 0.0))
+    vg = ob.vertex_groups.new(name=bone)
+    vg.add(list(range(n)), 1.0, "REPLACE")
+    _PARTS.append(ob)
+    return ob
 
 
-def limb(part, p0, p1, r0, r1, col, seg=8, mid=0.5):
-    p0 = list(map(float, p0))
-    p1 = list(map(float, p1))
-    d = [p1[i] - p0[i] for i in range(3)]
-    ln = math.sqrt(sum(v * v for v in d)) or 1e-6
-    d = [v / ln for v in d]
-    up = (0.0, 0.0, 1.0) if abs(d[2]) < 0.9 else (1.0, 0.0, 0.0)
-    u = [
-        d[1] * up[2] - d[2] * up[1],
-        d[2] * up[0] - d[0] * up[2],
-        d[0] * up[1] - d[1] * up[0],
-    ]
-    ul = math.sqrt(sum(v * v for v in u)) or 1e-6
-    u = [v / ul for v in u]
-    v = [
-        d[1] * u[2] - d[2] * u[1],
-        d[2] * u[0] - d[0] * u[2],
-        d[0] * u[1] - d[1] * u[0],
-    ]
-
-    steps = ((0.0, r0), (mid, (r0 + r1) * 0.5), (1.0, r1))
-    rings = []
-    for t, r in steps:
-        c = [p0[i] + d[i] * ln * t for i in range(3)]
-        ring = []
-        for i in range(seg):
-            a = 2.0 * math.pi * (i + 0.5) / seg
-            ring.append(
-                (
-                    c[0] + (u[0] * math.cos(a) + v[0] * math.sin(a)) * r,
-                    c[1] + (u[1] * math.cos(a) + v[1] * math.sin(a)) * r,
-                    c[2] + (u[2] * math.cos(a) + v[2] * math.sin(a)) * r,
-                )
-            )
-        rings.append(ring)
-
-    for k in range(len(rings) - 1):
-        lo, hi = rings[k], rings[k + 1]
-        for i in range(seg):
-            j = (i + 1) % seg
-            a = 2.0 * math.pi * (i + 1.0) / seg
-            n = (
-                u[0] * math.cos(a) + v[0] * math.sin(a),
-                u[1] * math.cos(a) + v[1] * math.sin(a),
-                u[2] * math.cos(a) + v[2] * math.sin(a),
-            )
-            k0 = exposure_ao(lo[i][2], FLOOR_H)
-            k1 = exposure_ao(hi[i][2], FLOOR_H)
-            c = _ao(col, (k0 + k1) * 0.5)
-            add_quad_n(part, lo[i], lo[j], hi[j], hi[i], (c, c, c, c), n)
+def _xform(bm, loc, rot, scale):
+    m = (
+        Matrix.Translation(Vector(loc))
+        @ Euler(rot, "XYZ").to_matrix().to_4x4()
+        @ Matrix.Diagonal((scale[0], scale[1], scale[2], 1.0))
+    )
+    bmesh.ops.transform(bm, matrix=m, verts=list(bm.verts))
 
 
-def build_soldier_part(name="soldier_rig"):
-    p = RiggedPart(name)
+def box(name, center, size, color, bone, rot=(0.0, 0.0, 0.0), bevel=0.02, segs=1):
+    """Beveled cube (closed volume, smooth normals after the bevel)."""
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    _xform(bm, center, rot, size)
+    if bevel > 0.0:
+        bmesh.ops.bevel(
+            bm,
+            geom=list(bm.edges) + list(bm.verts),
+            offset=bevel,
+            segments=segs,
+            affect="EDGES",
+            clamp_overlap=True,
+            profile=0.5,
+        )
+    return _finish(name, bm, color, bone)
 
-    # Legs (bound individually to leg_l / leg_r; bottom strictly at z=0.0)
-    for side, bname in ((-1.0, "leg_l"), (1.0, "leg_r")):
-        p.set_bone(bname)
-        x = side * 0.105
-        sbox(p, (x, 0.040, 0.040), (0.100, 0.260, 0.080), BOOT, ao_top=0.58)
-        limb(p, (x, 0.0, 0.070), (x, 0.005, 0.140), 0.052, 0.058, BOOT, seg=8)
-        limb(p, (x, 0.005, 0.130), (x, 0.010, 0.500), 0.058, 0.066, FATIGUE, seg=8)
-        sbox(p, (x, 0.058, 0.505), (0.130, 0.070, 0.105), ARMOUR, ao_top=0.82)
-        limb(p, (x, 0.010, 0.490), (x, 0.0, 0.920), 0.086, 0.072, FATIGUE, seg=8)
 
-    # Pelvis / hips
-    p.set_bone("hips")
-    sbox(p, (0.0, 0.0, 0.995), (0.310, 0.230, 0.170), FATIGUE_DARK, ao_top=0.88)
-    sbox(p, (0.0, 0.125, 1.035), (0.260, 0.035, 0.060), WEBBING, ao_top=0.92)
+def ball(name, center, radius, color, bone, scale=(1.0, 1.0, 1.0), rot=(0.0, 0.0, 0.0), u=8, v=4):
+    """UV sphere (bmesh.ops.create_uvsphere) — real round volume."""
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=u, v_segments=v, radius=1.0)
+    _xform(bm, center, rot, (radius * scale[0], radius * scale[1], radius * scale[2]))
+    return _finish(name, bm, color, bone)
 
-    # Torso + armour vest + pouches + tactical pack
-    p.set_bone("torso")
-    sbox(p, (0.0, 0.0, 1.300), (0.400, 0.250, 0.340), FATIGUE, ao_top=0.97)
-    sbox(p, (0.0, 0.005, 1.390), (0.450, 0.310, 0.200), ARMOUR, ao_top=1.0)
-    sbox(p, (0.0, 0.005, 1.220), (0.355, 0.295, 0.160), ARMOUR, ao_top=0.96)
-    sbox(p, (0.0, 0.168, 1.295), (0.300, 0.045, 0.245), ARMOUR_LIGHT, ao_top=1.0)
-    sbox(p, (0.0, -0.175, 1.310), (0.280, 0.100, 0.310), ARMOUR, ao_top=0.92)
-    for dx in (-0.125, 0.0, 0.125):
-        sbox(p, (dx, 0.195, 1.175), (0.105, 0.052, 0.125), WEBBING, ao_top=0.94)
+
+def tube(name, p0, p1, r0, r1, color, bone, segs=8, cap=True):
+    """Cone/cylinder between two points (bmesh.ops.create_cone)."""
+    p0 = Vector(p0)
+    p1 = Vector(p1)
+    d = p1 - p0
+    length = d.length
+    bm = bmesh.new()
+    bmesh.ops.create_cone(
+        bm,
+        cap_ends=cap,
+        cap_tris=True,
+        segments=segs,
+        radius1=r0,
+        radius2=r1,
+        depth=length,
+    )
+    q = Vector((0.0, 0.0, 1.0)).rotation_difference(d.normalized())
+    m = Matrix.Translation((p0 + p1) * 0.5) @ q.to_matrix().to_4x4()
+    bmesh.ops.transform(bm, matrix=m, verts=list(bm.verts))
+    return _finish(name, bm, color, bone)
+
+
+# --------------------------------------------------------------------------------------------
+# Character
+# --------------------------------------------------------------------------------------------
+def build_soldier():
+    P = PALETTE
+    U8 = dict(u=8, v=4)      # 48 tris: joints
+    U12 = dict(u=12, v=6)    # 120 tris: head / helmet (v=8 会超 SOLDIER_MESH_INDICES)
+
+    # ---- hips ----
+    box("pelvis", (0.0, 0.0, 1.00), (0.32, 0.22, 0.16), P["fatigue_dark"], "hips", bevel=0.045, segs=2)
+    box("belt", (0.0, 0.0, 1.085), (0.335, 0.235, 0.05), P["webbing"], "hips", bevel=0.012)
+    box("buckle", (0.0, 0.125, 1.085), (0.06, 0.02, 0.045), P["gunmetal"], "hips", bevel=0.006)
+
+    # ---- torso / vest / pack ----
+    box("torso", (0.0, 0.0, 1.27), (0.38, 0.24, 0.36), P["fatigue"], "torso", bevel=0.055, segs=2)
+    box("vest", (0.0, 0.012, 1.335), (0.43, 0.30, 0.27), P["armour"], "torso", bevel=0.05, segs=2)
+    box("plate", (0.0, 0.165, 1.36), (0.24, 0.035, 0.18), P["armour_light"], "torso", bevel=0.012)
+    box("belly", (0.0, 0.005, 1.11), (0.33, 0.26, 0.12), P["fatigue_dark"], "torso", bevel=0.03)
+    for i, dx in enumerate((-0.125, 0.0, 0.125)):
+        box(f"pouch{i}", (dx, 0.185, 1.16), (0.10, 0.055, 0.115), P["webbing"], "torso", bevel=0.018)
+    box("backpack", (0.0, -0.185, 1.30), (0.30, 0.15, 0.32), P["armour"], "torso", bevel=0.045, segs=2)
+    tube("bedroll", (-0.15, -0.19, 1.485), (0.15, -0.19, 1.485), 0.05, 0.05, P["webbing"], "torso", segs=8)
     for side in (-1.0, 1.0):
-        sbox(p, (side * 0.150, 0.0, 1.490), (0.085, 0.285, 0.058), ARMOUR_LIGHT, ao_top=1.0)
+        ball(
+            f"shoulder_pad{side}", (side * 0.205, 0.0, 1.47), 0.085, P["armour_light"], "torso",
+            scale=(1.05, 1.0, 0.85), **U8,
+        )
 
-    # Head + helmet + goggles
-    p.set_bone("head")
-    limb(p, (0.0, 0.0, 1.500), (0.0, 0.0, 1.595), 0.056, 0.056, SKIN, seg=8)
-    limb(p, (0.0, 0.005, 1.552), (0.0, 0.005, 1.782), 0.074, 0.082, SKIN, seg=8, mid=0.35)
-    sbox(p, (0.0, 0.104, 1.716), (0.150, 0.032, 0.044), ARMOUR, ao_top=0.55)
-    limb(p, (0.0, 0.008, 1.735), (0.0, 0.008, 1.840), 0.100, 0.086, HELMET, seg=8)
+    # ---- head ----
+    tube("neck", (0.0, 0.0, 1.45), (0.0, 0.005, 1.57), 0.052, 0.048, P["skin"], "head", segs=8)
+    ball("head", (0.0, 0.01, 1.65), 0.10, P["skin"], "head", scale=(0.93, 1.0, 1.12), **U12)
+    ball("helmet", (0.0, 0.0, 1.705), 0.125, P["helmet"], "head", scale=(1.0, 1.06, 0.90), **U12)
+    box("goggles", (0.0, 0.098, 1.675), (0.16, 0.035, 0.038), P["gunmetal"], "head", bevel=0.008)
+    box("helmet_band", (0.0, 0.0, 1.745), (0.24, 0.25, 0.022), P["webbing"], "head", bevel=0.006)
 
-    # Left arm: neutral forward-angled swing pose clear of torso/hip
-    p.set_bone("arm_l")
-    lsx, lsz = -0.238, 1.445
-    lex, ley, lez = -0.250, 0.045, 1.185
-    lwx, lwy, lwz = -0.245, 0.115, 0.945
-    limb(p, (-0.155, 0.0, 1.440), (lsx, 0.0, 1.400), 0.086, 0.072, FATIGUE, seg=8)
-    limb(p, (lsx, 0.0, lsz), (lex, ley, lez), 0.062, 0.050, FATIGUE, seg=8)
-    limb(p, (lex, ley, lez), (lwx, lwy, lwz), 0.050, 0.042, FATIGUE, seg=8)
-    sbox(p, (lwx, lwy, lwz - 0.035), (0.075, 0.085, 0.080), BOOT, ao_top=0.75)
+    # ---- arms (each part on its own bone; rigid weights) ----
+    for side, bone, sign in ((-1.0, "arm_l", -1.0), (1.0, "arm_r", 1.0)):
+        sx = sign
+        shoulder = (sx * 0.225, 0.0, 1.43)
+        elbow = (sx * 0.255, 0.03, 1.18)
+        if sign < 0:
+            wrist = (sx * 0.25, 0.10, 0.955)   # left arm hangs
+        else:
+            wrist = (sx * 0.25, 0.15, 1.00)    # right hand carries the rifle
+        ball(f"shoulder_j{sign}", shoulder, 0.062, P["fatigue"], bone, **U8)
+        tube(f"upper_arm{sign}", shoulder, elbow, 0.060, 0.050, P["fatigue"], bone, segs=8)
+        ball(f"elbow{sign}", elbow, 0.052, P["fatigue"], bone, **U8)
+        tube(f"forearm{sign}", elbow, wrist, 0.050, 0.042, P["fatigue"], bone, segs=8)
+        hc = (wrist[0], wrist[1] + 0.02, wrist[2] - 0.035)
+        box(f"hand{sign}", hc, (0.07, 0.11, 0.09), P["boot"], bone, bevel=0.022, segs=2)
 
-    # Right arm + carried compact AK-12 rifle (tilted slightly down at rest so walk clears leg)
-    p.set_bone("arm_r")
-    rsx, rsz = 0.238, 1.445
-    rex, rey, rez = 0.248, 0.035, 1.190
-    rwx, rwy, rwz = 0.235, 0.215, 1.075
-    limb(p, (0.155, 0.0, 1.440), (rsx, 0.0, 1.400), 0.086, 0.072, FATIGUE, seg=8)
-    limb(p, (rsx, 0.0, rsz), (rex, rey, rez), 0.062, 0.050, FATIGUE, seg=8)
-    limb(p, (rex, rey, rez), (rwx, rwy, rwz), 0.050, 0.042, FATIGUE, seg=8)
-    sbox(p, (rwx, rwy, rwz - 0.025), (0.075, 0.085, 0.080), BOOT, ao_top=0.75)
+    # ---- rifle (on arm_r, held at the right hand) ----
+    rx, ry, rz = 0.25, 0.15, 1.00
+    box("rifle_receiver", (rx, ry + 0.09, rz + 0.02), (0.055, 0.40, 0.085), P["gunmetal"], "arm_r", bevel=0.010)
+    box("rifle_handguard", (rx, ry + 0.325, rz + 0.022), (0.050, 0.20, 0.070), P["wood"], "arm_r", bevel=0.010)
+    tube("rifle_barrel", (rx, ry + 0.425, rz + 0.025), (rx, ry + 0.55, rz + 0.025), 0.013, 0.013, P["gunmetal"], "arm_r", segs=8)
+    tube("rifle_muzzle", (rx, ry + 0.55, rz + 0.025), (rx, ry + 0.595, rz + 0.025), 0.019, 0.019, P["gunmetal"], "arm_r", segs=8)
+    box("rifle_mag", (rx, ry + 0.10, rz - 0.065), (0.04, 0.09, 0.15), P["gunmetal"], "arm_r", bevel=0.008)
+    box("rifle_stock", (rx, ry - 0.135, rz + 0.015), (0.045, 0.20, 0.105), P["wood"], "arm_r", bevel=0.012)
+    box("rifle_grip", (rx, ry - 0.02, rz - 0.045), (0.04, 0.055, 0.10), P["gunmetal"], "arm_r", bevel=0.008)
 
-    rifle_pivot = (rwx, rwy, rwz)
-    rifle_pitch = math.radians(-18.0)
-    tilted_box(p, rifle_pivot, rifle_pitch, (0.0, 0.08, 0.03), (0.070, 0.560, 0.095), GUNMETAL, ao_top=0.92)
-    tilted_box(p, rifle_pivot, rifle_pitch, (0.0, -0.22, 0.02), (0.058, 0.220, 0.115), WOOD, ao_top=0.90)
-    tilted_box(p, rifle_pivot, rifle_pitch, (0.0, 0.41, 0.04), (0.036, 0.200, 0.048), GUNMETAL, ao_top=0.95)
-    tilted_box(p, rifle_pivot, rifle_pitch, (0.0, 0.05, -0.07), (0.052, 0.130, 0.125), GUNMETAL, ao_top=0.80)
-    tilted_box(p, rifle_pivot, rifle_pitch, (0.0, 0.16, 0.105), (0.042, 0.190, 0.042), GUNMETAL, ao_top=0.98)
+    # ---- legs ----
+    for side, bone in ((-1.0, "leg_l"), (1.0, "leg_r")):
+        sx = side
+        hip = (sx * 0.105, 0.0, 0.925)
+        knee = (sx * 0.11, 0.02, 0.52)
+        ankle = (sx * 0.11, 0.0, 0.11)
+        ball(f"hipj{sign_of(side)}", hip, 0.085, P["fatigue"], bone, scale=(1.0, 1.0, 0.9), **U8)
+        tube(f"thigh{sign_of(side)}", (sx * 0.105, 0.0, 0.92), knee, 0.090, 0.072, P["fatigue"], bone, segs=8)
+        ball(f"knee{sign_of(side)}", knee, 0.072, P["fatigue"], bone, **U8)
+        box(f"kneepad{sign_of(side)}", (sx * 0.11, 0.075, 0.52), (0.10, 0.05, 0.11), P["armour"], bone, bevel=0.02)
+        tube(f"shin{sign_of(side)}", (sx * 0.11, 0.01, 0.50), ankle, 0.070, 0.055, P["fatigue"], bone, segs=8)
+        box(f"boot{sign_of(side)}", (sx * 0.11, 0.045, 0.06), (0.12, 0.27, 0.12), P["boot"], bone, bevel=0.035)
 
-    return p
+
+def sign_of(v):
+    return "l" if v < 0 else "r"
 
 
 def build_armature():
@@ -305,35 +245,32 @@ def build_armature():
     return arm
 
 
-def build_mesh(part, arm):
-    me = bpy.data.meshes.new(part.name)
-    me.from_pydata(part.verts, [], part.tris)
-    me.validate()
-    me.update()
-    for poly in me.polygons:
-        poly.use_smooth = False
-    ca = me.color_attributes.new(name="Col", type="BYTE_COLOR", domain="POINT")
-    for i, c in enumerate(part.colour):
-        ca.data[i].color = (c[0], c[1], c[2], 1.0)
-    box_project_uv(me)
-
-    ob = bpy.data.objects.new(part.name, me)
-    bpy.context.collection.objects.link(ob)
-
-    groups = {bname: ob.vertex_groups.new(name=bname) for bname, _, _, _ in BONE_SPECS}
-    buckets = {bname: [] for bname, _, _, _ in BONE_SPECS}
-    for vi, bname in enumerate(part.vert_bones):
-        buckets[bname].append(vi)
-    for bname, vis in buckets.items():
-        if vis:
-            groups[bname].add(vis, 1.0, "REPLACE")
-
+def join_parts(name, arm):
+    bpy.ops.object.select_all(action="DESELECT")
+    for ob in _PARTS:
+        ob.select_set(True)
+    bpy.context.view_layer.objects.active = _PARTS[0]
+    bpy.ops.object.join()
+    ob = bpy.context.view_layer.objects.active
+    ob.name = name
+    ob.data.name = name
+    if not ob.data.uv_layers:
+        uv = ob.data.uv_layers.new(name="UVMap")
+    else:
+        uv = ob.data.uv_layers.active
+    # 🔴 新建的 UV 层内容是**未初始化**的（不是 0）——不清零的话 glTF 导出器会把每个角点按 UV
+    #    拆成独立顶点（实测 1544 → 4542，超过 SOLDIER_MESH_VERTS=4096）。全 0 后 1544 保留。
+    for d in uv.data:
+        d.uv = (0.0, 0.0)
     ob.parent = arm
     mod = ob.modifiers.new("Armature", "ARMATURE")
     mod.object = arm
     return ob
 
 
+# --------------------------------------------------------------------------------------------
+# Animation helpers (unchanged from v1)
+# --------------------------------------------------------------------------------------------
 def world_rot_to_bone_quat(arm, bone_name, rx=0.0, ry=0.0, rz=0.0):
     """Express an armature-space XYZ rotation cleanly inside `bone_name`'s local axes."""
     wrot = Euler((rx, ry, rz), "XYZ").to_matrix()
@@ -592,9 +529,9 @@ def main() -> int:
     bpy.context.scene.frame_start = 0
     bpy.context.scene.frame_end = 30
 
-    part = build_soldier_part(name)
+    build_soldier()
     arm = build_armature()
-    ob = build_mesh(part, arm)
+    ob = join_parts(name, arm)
 
     d_idle, c_idle = add_nla_clip(arm, "idle", list(range(0, 31, 3)), key_pose_idle)
     d_walk, c_walk = add_nla_clip(arm, "walk", list(range(0, 31, 3)), key_pose_walk)

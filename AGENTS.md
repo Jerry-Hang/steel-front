@@ -575,7 +575,7 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
 
 > 按"值不值得下一轮动手"排序。**没有 lead 的不要瞎猜。**
 
-1. **D12 士兵近距观感**：默认载入 `assets/soldier/soldier_rig.glb`（`tools/blender/build_soldier_rig.py` 生成；skin=1、7 骨骼、**idle/walk/run/aim 四 clip**（run 0.6s）、768 三角、1.84 m；配色按引擎观感提亮一档）。状态映射：`Idle→idle`、`Patrol→walk`、`Chase→run`、`Attack→aim`（缺 run/walk 互相回退）；0.15s 交叉淡入、有界 FK `<=4`/帧、`<=768` 实例、`sim.pause`/`sim.step` 同步。`npc.state <idx> <Idle|Patrol|Chase|Attack>` 只改状态机状态（固定机位下保持），`python3 tools/showcase_soldier.py` 出四态剧照 `docs/showcase/soldier_states.png`（2x2，clip 映射断言）；`python3 tools/proof_soldier_walk.py` 三帧取证 + 固定姿态 GPU/CPU 0 差异。**仍是程序化替身**（不是美术级角色模型）；换正式角色资产只需替换该 GLB（保持 skin + 四 clip 名）。
+1. **D12 士兵近距观感**：默认载入 `assets/soldier/soldier_rig.glb`（`tools/blender/build_soldier_rig.py` 生成；skin=1、7 骨骼、**idle/walk/run/aim 四 clip**（run 0.6s）、**2544 三角 / 1368 顶点**、1.84 m；**用 Blender 基本体建模**（bmesh UV 球 / 圆锥柱 / 倒角立方 + 平滑着色，不再是手摆四边形），配色按引擎观感提亮一档）。状态映射：`Idle→idle`、`Patrol→walk`、`Chase→run`、`Attack→aim`（缺 run/walk 互相回退）；0.15s 交叉淡入、有界 FK `<=4`/帧、`<=768` 实例、`sim.pause`/`sim.step` 同步。`npc.state <idx> <Idle|Patrol|Chase|Attack>` 只改状态机状态（固定机位下保持），`python3 tools/showcase_soldier.py` 出四态剧照 `docs/showcase/soldier_states.png`（2x2，clip 映射断言）；`python3 tools/proof_soldier_walk.py` 三帧取证 + 固定姿态 GPU/CPU 0 差异。**仍是程序化替身**（不是美术级角色模型）；换正式角色资产只需替换该 GLB（保持 skin + 四 clip 名）。
 2. **PT 与光栅同屏叠加未做**（现为整体替换）。**lead** = 像素重投影复用或运动自适应 spp；
    `signature()` 分层（~0.5m/~3°/~0.01），**勿回退到 1mm**。PT 曝光已进 `config.rs`。
 3. **联网**：UDP Input/Snapshot + 插值 + 超时 + 清理 + 重连已接线（`net.rs` 单测）；

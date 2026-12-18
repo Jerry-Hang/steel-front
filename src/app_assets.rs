@@ -957,7 +957,9 @@ mod tests {
 
         let asset = GameApp::load_soldier_asset()
             .expect("soldier_rig.glb 必须存在且可解析");
-        assert!(asset.indices.len() >= 1800 && asset.indices.len() <= 6000);
+        // v2 网格（bmesh 基本体 + Bevel）：1368 顶点 / 2544 三角 / 7632 索引；上限见 SOLDIER_MESH_*。
+        assert!(asset.verts.len() < crate::engine::renderer::SOLDIER_MESH_VERTS as usize);
+        assert!(asset.indices.len() > 4000 && asset.indices.len() <= 8192);
         let sd = asset.skin_data.expect("soldier_rig 必须带骨骼皮肤数据");
         assert_eq!(sd.skin.joint_count(), 7);
         assert!(sd.bind_pose_error() < 1e-5, "bind_err={}", sd.bind_pose_error());

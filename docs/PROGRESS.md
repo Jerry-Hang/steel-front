@@ -8337,3 +8337,30 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   `claim_coverage 259 / 261`；`cjk_cover` / `commit_guard` / `judge_audit`(+`--self-test`) / `spv_check` /
   `inject_check --self-test` 全 OK；`proof_soldier_walk.py` 复跑 rc=0（固定姿态 GPU/CPU 0/230400）；
   `repo_consistency` 在提交后复跑（新资产已入库）。
+
+### 2026-12-18 第 18 批（用户指出“片片/二维化”）：士兵替身改用 Blender 基本体重建（v2）
+
+- **问题**（用户反馈）：v1 士兵近看是“一堆交叉二维平面”。根因 = 生成器手工摆四边形（`add_quad_n`）+ 全部
+  `use_smooth=False` 硬边平面着色 → 盒子/薄片没有体积感。**不是引擎法线问题**（蒙皮顶点着色器正常使用
+  GLB 的 NORMAL；`RV3D_NO_SHADOW=1` 对比只是在楼影里偏暗）。
+- **改法**（`tools/blender/build_soldier_rig.py` 整体重写，仍是 headless Blender）：
+  - 用 **bmesh 基本体** 建每个部件：`create_uvsphere`（头/头盔/肩垫/肘膝髋关节球）、`create_cone`（颈/上臂/
+    前臂/大腿/小腿/枪管/枪口/铺盖卷）、`create_cube` + `bmesh.ops.bevel`（倒角盒：躯干/背心/背包/骨盆/
+    护板/弹匣包/护膝/靴/手套/枪身…），每个部件都是**闭合体积**；全部 `use_smooth=True` 平滑法线。
+  - `_finish()` 逐顶点按高度做 0.80→1.00 的 AO 渐变写入 `Col`；每部件 100% 绑一根骨骼再 join；
+    仍导出 4 clip（idle/walk/run/aim）与 7 关节。
+  - 🔴 两个坑（已在脚本注释留痕）：
+    1. `me.uv_layers.new()` 新建的 UV 层**不是 0 而是未初始化数据** → glTF 导出器按 UV 把顶点拆成
+       3 倍（1544 → 4542，超 `SOLDIER_MESH_VERTS=4096`）；显式 `for d in uv.data: d.uv=(0,0)` 后回 1368。
+    2. 三角预算：球体 u12v8 → u12v6、靴/护膝 bevel 2 段 → 1 段后 **2544 三角 / 7632 索引**（≤ 8192 上限）。
+  - 顶点/三角：**1368 顶点 / 2544 三角**（v1 是 1536/768，平面着色把顶点拆开了）；bbox 0.61×0.52×1.82 m、
+    底面 y=0、x 居中；`glb_probe`：skins=1、joints=7、clips=4。
+- **测试改动**：`default_soldier_rig_prefers_rig_falls_back_and_varies_clips` 的索引区间改为
+  `>4000 且 ≤8192`，并加 `verts.len() < SOLDIER_MESH_VERTS` 断言。
+- **`tools/proof_soldier_walk.py` 判据修正**：Idle 剪辑正好 1.0s 循环 ⇒ t=0 与 t=1.0 **同姿是正确闭合**
+  （v1 有 157px 差异只是旧几何的噪声，反而掩盖了这个事实）→ 只强制相邻两段 0-1 / 1-2 有差异，0-2 仅打印。
+  复跑 rc=0（3037 / 3037 px，0-2 = 1 px，固定姿态 GPU/CPU 0/230400）。
+- **观感实测**（900×560 无头，`RV3D_CAM=fly:62,1.25,-136.2:180,0` 正前方 2.2m，`RV3D_SKIN_POSE_T=0.2`）：
+  新模型在楼影里也看得到头盔/护目镜带/胸挂/护膝/靴；`showcase_soldier.py` 四态剧照重出（704,003 B，映射全过）。
+- **门禁**：build 0 警告；test 1176 passed（lib）+ 1（rdv）；claim 259/261；cjk/commit_guard/judge_audit/
+  spv_check/inject_check self-test 全 OK；缺的只有 repo_consistency（等资产提交后复跑）。
