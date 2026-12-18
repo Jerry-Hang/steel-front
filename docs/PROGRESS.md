@@ -8364,3 +8364,27 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   新模型在楼影里也看得到头盔/护目镜带/胸挂/护膝/靴；`showcase_soldier.py` 四态剧照重出（704,003 B，映射全过）。
 - **门禁**：build 0 警告；test 1176 passed（lib）+ 1（rdv）；claim 259/261；cjk/commit_guard/judge_audit/
   spv_check/inject_check self-test 全 OK；缺的只有 repo_consistency（等资产提交后复跑）。
+
+### 2026-12-18 第 19 批（引擎化 P7b/P7c）：资产导入器插件化 + 编辑器行扩展点
+
+- **P7b `PluginRegistry::add_importer(ext, ImporterFn)`**：`asset.import` 不再硬编码 GLB —— 按路径扩展名
+  （小写、大小写不敏感）查注册表分派；`importer_for` / `importer_extensions`。内置 `glb` 导入器 =
+  原 asset.import 闭包体抽成自由函数 `import_glb`（`parse_pos_yaw_scale` 一并提到模块级）。
+  - `PluginCtx` 新字段 `registry: Option<&'a PluginRegistry>`（3 处 App 构造点 + 测试 ctx 都接上）；
+    `registry` 为空 ⇒ `asset.import` **显式报错**（"导入器注册表未接入"），**不回退内置**。
+  - 未注册扩展名 ⇒ `ERR 未注册的导入器：.obj；已支持：["glb"]`（真机 AIPC 实测）。
+  - `plugin.list` 自描述加 `importers=[...] editor_rows=[...]`（实测 `importers=["glb"] editor_rows=["debug.sim"]`）。
+- **P7c 编辑器行扩展点**：`add_editor_row(name, fn(&mut PluginCtx) -> Option<String>)` +
+  `editor_rows(ctx)` / `editor_row_names()`；内置 `debug.sim` 行（`sim play x1.00`，读 `ctx.sim`）。
+  `editor.rs` 新增 `panel_quads_with_stats_and_rows(..., extra_rows)` 与 `inspector_lines_with_edit_and_extra`
+  （旧 `panel_quads_with_stats` 转 `#[cfg(test)]` 包装，消 dead-code 警告 —— **不加 `#[allow]`**）；
+  `app_render` 编辑态用临时 `PluginCtx` 调 `plugins.editor_rows(&mut pctx)` 取行传给面板。
+  真机无头 1600×900 编辑态截图：面板「未选中」下方显示 `sim play x1.00`（内置插件行真的画出来了）。
+- **判据（各带注入点，均实跑 RED 并登记）**：
+  - `importer_registry_dispatches_by_extension_and_lists_supported`（`// importer_dispatch_by_ext`）：
+    mock `.tst` 导入器被分派、未注册扩展名 Err 且列出已支持、`ctx.registry=None` 显式 Err、plugin.list 含 importers；
+  - `editor_rows_hook_appends_plugin_rows_to_inspector_panel`（`// editor_rows_hook`）：插件行进入
+    `editor_rows`、追加在内置行之后、`panel_quads_with_stats_and_rows` 的 quad 数严格多于不带扩展行。
+- **未做**：`EnginePlugin` trait / `plugins/<name>/plugin.toml` 清单（P7 剩余部分）；未做热重载（计划内明确不做）。
+- **门禁**：build 0 警告；test **1178 passed（lib）+ 1（rdv）**；claim_coverage **261/263**；
+  cjk/commit_guard/judge_audit(+self-test)/spv_check 通过；生产命令仍 74（`grep -c add_command = 77`）。

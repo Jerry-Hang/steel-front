@@ -1193,7 +1193,20 @@ crate::engine::ray_tracer::PtParams {
                         self.city_stats_offset.2,
                         self.city_stats_offset.3,
                     );
-                let mut quads = crate::engine::editor::panel_quads_with_stats(
+                // P7c：插件编辑器行（`PluginRegistry::editor_rows`）—— 同一个命令表上下文里取。
+                let plugin_rows = {
+                    let time = self.game.time;
+                    let dt = self.game.last_dt.max(1e-4);
+                    let mut pctx = crate::engine::plugin::PluginCtx::new(
+                        &mut self.game.scene,
+                        &mut self.undo,
+                        time,
+                        dt,
+                    );
+                    pctx.sim = self.sim;
+                    self.plugins.editor_rows(&mut pctx)
+                };
+                let mut quads = crate::engine::editor::panel_quads_with_stats_and_rows(
                     self.game.scene(),
                     &self.selections,
                     self.tree_filter,
@@ -1203,6 +1216,7 @@ crate::engine::ray_tracer::PtParams {
                     scale,
                     Some(&self.inspector_edit),
                     Some(&panel_stats),
+                    &plugin_rows,
                 );
                 if let Some(b) = self.asset_browser.as_ref() {
                     crate::engine::editor::append_asset_lines(

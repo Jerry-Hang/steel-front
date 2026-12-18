@@ -124,7 +124,8 @@ pub fn panel_quads_with_edit(
     )
 }
 
-/// 完整版场景树 + 检视面板 quad 生成（支持传入含城市基线的实时 `SceneStats`）。
+/// 完整版场景树 + 检视面板 quad 生成（兼容旧调用；生产走 `panel_quads_with_stats_and_rows`）。
+#[cfg(test)]
 pub fn panel_quads_with_stats(
     scene: &Scene,
     selections: &[EntityId],
@@ -135,6 +136,24 @@ pub fn panel_quads_with_stats(
     ui_scale: f32,
     num_edit: Option<&InspectorNumericEdit>,
     stats: Option<&crate::engine::scene::SceneStats>,
+) -> Vec<Quad> {
+    panel_quads_with_stats_and_rows(
+        scene, selections, filter, scroll, screen_w, screen_h, ui_scale, num_edit, stats, &[],
+    )
+}
+
+/// 同 [`panel_quads_with_stats`]，但把插件扩展行（`PluginRegistry::editor_rows`）追加到检视行之后。
+pub fn panel_quads_with_stats_and_rows(
+    scene: &Scene,
+    selections: &[EntityId],
+    filter: TreeFilter,
+    scroll: usize,
+    screen_w: f32,
+    screen_h: f32,
+    ui_scale: f32,
+    num_edit: Option<&InspectorNumericEdit>,
+    stats: Option<&crate::engine::scene::SceneStats>,
+    extra_rows: &[String],
 ) -> Vec<Quad> {
     let primary = selections.first().copied();
     let mut q = Vec::new();
@@ -227,7 +246,7 @@ pub fn panel_quads_with_stats(
         );
     }
     // 底部：检视块（选中实体的坐标 / 层级 / 可见性 / 材质 / 变换 + 2 行场景统计 + 层级按钮）
-    let lines = inspector_lines_with_edit(scene, primary, num_edit);
+    let lines = inspector_lines_with_edit_and_extra(scene, primary, num_edit, extra_rows);
     let stats_val = stats
         .copied()
         .unwrap_or_else(|| crate::engine::scene::SceneStats::from_scene(scene));
@@ -741,6 +760,18 @@ pub fn inspector_lines_with_edit(
         beh_line,
         anim_line,
     ]
+}
+
+/// 带插件扩展行的检视行（`extra` 来自 `PluginRegistry::editor_rows`，追加在内置行之后）。
+pub fn inspector_lines_with_edit_and_extra(
+    scene: &Scene,
+    selection: Option<EntityId>,
+    num_edit: Option<&InspectorNumericEdit>,
+    extra: &[String],
+) -> Vec<String> {
+    let mut lines = inspector_lines_with_edit(scene, selection, num_edit);
+    lines.extend(extra.iter().cloned());
+    lines
 }
 
 fn fmt_compact_stat_count(n: usize) -> String {

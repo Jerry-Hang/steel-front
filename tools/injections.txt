@@ -272,3 +272,7 @@ npc_state_crossfade_smooths_transition_and_converges_to_target | src/app_assets.
 
 # ── 2026-12-18 第 17 批（士兵 run 剪辑 / Chase→run / npc.state 预览）──
 npc_state_command_sets_request_and_rejects_bad_args | src/engine/plugin.rs |             let id = if true { // npc_state_cmd |             let id = if false { // npc_state_cmd
+
+# ── 2026-12-18 第 19 批（P7b 导入器插件化 / P7c 编辑器行扩展点）──
+importer_registry_dispatches_by_extension_and_lists_supported | src/engine/plugin.rs |             let importer = if true { // importer_dispatch_by_ext |             let importer = if false { // importer_dispatch_by_ext
+editor_rows_hook_appends_plugin_rows_to_inspector_panel | src/engine/plugin.rs |         if true { // editor_rows_hook |         if false { // editor_rows_hook

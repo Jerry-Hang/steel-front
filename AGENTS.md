@@ -53,12 +53,17 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   （`src/engine/plugin.rs`）——编辑器点出来与 AI 发过来走同一条路径。`pick.at <ndc_x> <ndc_y>`
   就注册在 `:403`（按 NDC 点选，**存在**，别照旧结论说它被删了）。
   🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **74** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **77**，扣去 1 条 `fn add_command` 定义与 `#[cfg(test)]` 2 条测试桩；此前只扫独立行 `^\s+"[a-z_]+\.[a-z_.]+",\s*$` 的正则会漏掉单行写法 `reg.add_command("plugin.list", …)` 而误计为 37）。
+- **插件扩展点（P7b/P7c，2026-12-18）**：`PluginRegistry::add_importer(ext, fn)` → `asset.import` 按扩展名分派
+  （内置 `glb`；`plugin.list` 自描述含 `importers=[...] editor_rows=[...]`）；`add_editor_row(fn)` → 检视面板
+  追加插件行（内置 `debug.sim`）。`PluginCtx.registry` 为空时 `asset.import` 显式报错（**不回退内置**）；
+  修 `panel_quads_with_stats` 无生产调用者时**标 `#[cfg(test)]` 而不是 `#[allow]`**。`EnginePlugin` trait /
+  `plugins/<name>/plugin.toml` 清单仍**未做**（扩展点先落，trait 后补）。
 - **分层**：`core ← engine ← {editor, game} ← app / aipc`；判据
   `engine_layer_does_not_grow_game_dependencies`（engine 不反向依赖 game，基线 0）。
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 259 / 共 261**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 261 / 共 263**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），

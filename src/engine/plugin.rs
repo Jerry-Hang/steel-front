@@ -103,6 +103,9 @@ pub struct PluginCtx<'a> {
     pub soldier_clips: Vec<String>,
     /// 与 `SimControl` 同步推进的当前动画时钟（秒）。
     pub anim_clock: f32,
+    /// 导入器 / 编辑器行插件所在的注册表（`asset.import` 按扩展名分派、编辑器行扩展点用）。
+    /// `None` = 不在注册表上下文里（单测裸构造 ctx）；此时 `asset.import` 显式报错，不回退内置。
+    pub registry: Option<&'a PluginRegistry>,
     /// `npc.focus <idx>` 请求按索引对准指定存活 NPC（不退出正常玩法仿真循环）。
     pub npc_focus_idx: Option<usize>,
     /// `npc.state <idx> <状态>` 请求直接设定某只 NPC 的 AI 状态（预览/取证用；固定机位分支
@@ -148,6 +151,7 @@ impl<'a> PluginCtx<'a> {
             npc_states: Vec::new(),
             soldier_clips: Vec::new(),
             anim_clock: 0.0,
+            registry: None,
             npc_focus_idx: None,
             npc_state_req: None,
             shot_request: None,
@@ -221,6 +225,12 @@ pub type SystemFn = fn(&mut PluginCtx<'_>);
 /// 返回 `Ok(回显)` 或 `Err(原因)`；**不要**在这里吞错误 —— 编辑器与 AI 都要看到失败原因。
 pub type CommandFn = fn(&mut PluginCtx<'_>, &[&str]) -> Result<String, String>;
 
+/// 资产导入器插件：`asset.import` 按扩展名（小写、不带点）分派；`args` 与命令参数同形（`args[0]` = 路径）。
+pub type ImporterFn = fn(&mut PluginCtx<'_>, &[&str]) -> Result<String, String>;
+
+/// 编辑器行扩展点：返回 `None` = 本帧不显示；返回 `Some(行)` 追加到检视面板（顺序 = 注册顺序）。
+pub type EditorRowFn = fn(&mut PluginCtx<'_>) -> Option<String>;
+
 struct SystemEntry {
     phase: Phase,
     name: &'static str,
@@ -243,6 +253,8 @@ pub struct PluginRegistry {
     systems: Vec<SystemEntry>,
     commands: Vec<CommandEntry>,
     plugins: Vec<&'static str>,
+    importers: Vec<(&'static str, ImporterFn)>,
+    editor_rows: Vec<(&'static str, EditorRowFn)>,
 }
 
 impl PluginRegistry {
@@ -255,6 +267,51 @@ impl PluginRegistry {
         if !self.plugins.contains(&name) {
             self.plugins.push(name);
         }
+    }
+
+    /// 注册一个资产导入器（扩展名不带点；大小写不敏感；重复注册 = 编程错误）。
+    pub fn add_importer(&mut self, ext: &'static str, func: ImporterFn) {
+        assert!(
+            !self.importers.iter().any(|(e, _)| e.eq_ignore_ascii_case(ext)),
+            "导入器重复注册：{ext}"
+        );
+        self.importers.push((ext, func));
+    }
+
+    /// 按扩展名（大小写不敏感）取导入器。
+    pub fn importer_for(&self, ext: &str) -> Option<ImporterFn> {
+        self.importers
+            .iter()
+            .find(|(e, _)| e.eq_ignore_ascii_case(ext))
+            .map(|(_, f)| *f)
+    }
+
+    /// 已注册的导入器扩展名（`plugin.list` 自描述、报错信息用）。
+    pub fn importer_extensions(&self) -> Vec<&'static str> {
+        self.importers.iter().map(|(e, _)| *e).collect()
+    }
+
+    /// 注册一个编辑器行扩展（名字重复 = 编程错误）。
+    pub fn add_editor_row(&mut self, name: &'static str, func: EditorRowFn) {
+        assert!(
+            !self.editor_rows.iter().any(|(n, _)| *n == name),
+            "编辑器行重复注册：{name}"
+        );
+        self.editor_rows.push((name, func));
+    }
+
+    /// 跑一遍所有编辑器行扩展，收集非空行（注册顺序）。
+    pub fn editor_rows(&self, ctx: &mut PluginCtx<'_>) -> Vec<String> {
+        if true { // editor_rows_hook
+            self.editor_rows.iter().filter_map(|(_, f)| f(ctx)).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// 已注册的编辑器行名（自描述用）。
+    pub fn editor_row_names(&self) -> Vec<&'static str> {
+        self.editor_rows.iter().map(|(n, _)| *n).collect()
     }
 
     pub fn add_system(&mut self, phase: Phase, name: &'static str, func: SystemFn) {
@@ -355,7 +412,12 @@ impl PluginRegistry {
         // `plugin.list` 需要看到注册表自身（函数指针拿不到 `self`），
         // 这里用约定标记替换成真正的自描述 —— 编辑器与 AI 读到的就是这份。
         if ret == "SELF" {
-            let mut out = format!("plugins={:?}", self.plugin_names());
+            let mut out = format!(
+                "plugins={:?} importers={:?} editor_rows={:?}",
+                self.plugin_names(),
+                self.importer_extensions(),
+                self.editor_row_names()
+            );
             for (n, h) in self.command_help() {
                 out.push_str(&format!("; {n} = {h}"));
             }
@@ -369,8 +431,117 @@ impl PluginRegistry {
 ///
 /// ⚠️ 它不是"示例代码"：`RV3D_PLUGIN_CMD=scene.count` 走的就是它，
 /// 所以这条链路每一轮回归都在被真实调用。
+fn parse_pos_yaw_scale(
+    args: &[&str],
+    usage: &str,
+    allow_scale: bool,
+) -> Result<(glam::Vec3, f32, f32), String> {
+    let valid_len = matches!(args.len(), 1 | 4 | 5) || (allow_scale && args.len() == 6);
+    if !valid_len {
+        return Err(format!("用法：{usage}"));
+    }
+    let mut xyz = [0.0f32; 3];
+    if args.len() >= 4 {
+        for i in 0..3 {
+            let v: f32 = args[i + 1]
+                .parse()
+                .map_err(|_| format!("第 {} 个坐标不是数字：{}", i + 1, args[i + 1]))?;
+            if !v.is_finite() {
+                return Err(format!("坐标分量必须有限：{}", args[i + 1]));
+            }
+            xyz[i] = v;
+        }
+    }
+    let yaw = if let Some(ys) = args.get(4) {
+        let v: f32 = ys.parse().map_err(|_| format!("yaw 不是数字：{ys}"))?;
+        if !v.is_finite() {
+            return Err(format!("yaw 必须有限：{ys}"));
+        }
+        v
+    } else {
+        0.0
+    };
+    let scale = if allow_scale {
+        if let Some(ss) = args.get(5) {
+            let v: f32 = ss.parse().map_err(|_| format!("scale 不是数字：{ss}"))?;
+            if !v.is_finite() || v <= 0.0 {
+                return Err(format!("scale 必须为正有限数：{ss}"));
+            }
+            v
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+    Ok((glam::Vec3::new(xyz[0], xyz[1], xyz[2]), yaw, scale))
+}
+
+/// 内置 GLB 导入器（注册在扩展名 `glb` 上；经注册表由 `asset.import` 分派）。
+fn import_glb(ctx: &mut PluginCtx<'_>, args: &[&str]) -> Result<String, String> {
+    if args.is_empty() {
+        return Err("参数不足：需要 GLB 路径".to_string());
+    }
+    let (pos, yaw, _) =
+        parse_pos_yaw_scale(args, "asset.import <路径> [x y z] [yaw]", false)?;
+    let info = crate::engine::scene_io::validate_and_inspect_glb_with_base(
+        ctx.scene.project_base_dir(),
+        args[0],
+    )?;
+    let id = ctx.scene.spawn(
+        None,
+        crate::engine::scene::Transform {
+            translation: pos,
+            rotation: glam::Quat::from_rotation_y(yaw),
+            scale: glam::Vec3::ONE,
+        },
+    );
+    ctx.scene.set_mesh(id, Some(info.rel_path.clone())).ok();
+    ctx.scene
+        .set_tint(id, crate::engine::scene::DEFAULT_PROP_TINT)
+        .ok();
+    ctx.set_single_selection(Some(id));
+    let idx = ctx.scene.index_of(id);
+    log::info!(
+        "asset.import: {} -> #{idx}（顶点数={} / 索引数={} / 包围盒 min=({:.3},{:.3},{:.3}) max=({:.3},{:.3},{:.3})）",
+        info.rel_path,
+        info.vertices,
+        info.indices,
+        info.bounds_min[0],
+        info.bounds_min[1],
+        info.bounds_min[2],
+        info.bounds_max[0],
+        info.bounds_max[1],
+        info.bounds_max[2],
+    );
+    Ok(format!(
+        "imported #{idx} path={} verts={} indices={} faces={} bbox=({:.3},{:.3},{:.3})..({:.3},{:.3},{:.3}) entities={}",
+        info.rel_path,
+        info.vertices,
+        info.indices,
+        info.faces,
+        info.bounds_min[0],
+        info.bounds_min[1],
+        info.bounds_min[2],
+        info.bounds_max[0],
+        info.bounds_max[1],
+        info.bounds_max[2],
+        ctx.scene.len()
+    ))
+}
+
 pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     reg.add_plugin("debug");
+    // 内置 GLB 导入器（P7b）：`asset.import` 按扩展名分派，插件可用 `add_importer` 扩更多格式。
+    reg.add_importer("glb", import_glb);
+    // 内置编辑器行（P7c）：检视面板底部的仿真状态行，演示扩展点（也真的有用）。
+    reg.add_editor_row("debug.sim", |ctx| {
+        Some(format!(
+            "sim {} x{:.2}",
+            if ctx.sim.paused { "paused" } else { "play" },
+            ctx.sim.time_scale
+        ))
+    });
     // 每帧系统：只在被要求时输出，避免刷屏（`RV3D_PLUGIN_DIAG=1`）。
     reg.add_system(Phase::Update, "debug.tick", |ctx| {
         if crate::syscfg::flag("RV3D_PLUGIN_DIAG") {
@@ -2258,105 +2429,35 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             ))
         },
     );
-    fn parse_pos_yaw_scale(
-        args: &[&str],
-        usage: &str,
-        allow_scale: bool,
-    ) -> Result<(glam::Vec3, f32, f32), String> {
-        let valid_len = matches!(args.len(), 1 | 4 | 5) || (allow_scale && args.len() == 6);
-        if !valid_len {
-            return Err(format!("用法：{usage}"));
-        }
-        let mut xyz = [0.0f32; 3];
-        if args.len() >= 4 {
-            for i in 0..3 {
-                let v: f32 = args[i + 1]
-                    .parse()
-                    .map_err(|_| format!("第 {} 个坐标不是数字：{}", i + 1, args[i + 1]))?;
-                if !v.is_finite() {
-                    return Err(format!("坐标分量必须有限：{}", args[i + 1]));
-                }
-                xyz[i] = v;
-            }
-        }
-        let yaw = if let Some(ys) = args.get(4) {
-            let v: f32 = ys.parse().map_err(|_| format!("yaw 不是数字：{ys}"))?;
-            if !v.is_finite() {
-                return Err(format!("yaw 必须有限：{ys}"));
-            }
-            v
-        } else {
-            0.0
-        };
-        let scale = if allow_scale {
-            if let Some(ss) = args.get(5) {
-                let v: f32 = ss.parse().map_err(|_| format!("scale 不是数字：{ss}"))?;
-                if !v.is_finite() || v <= 0.0 {
-                    return Err(format!("scale 必须为正有限数：{ss}"));
-                }
-                v
-            } else {
-                1.0
-            }
-        } else {
-            1.0
-        };
-        Ok((glam::Vec3::new(xyz[0], xyz[1], xyz[2]), yaw, scale))
-    }
-
     reg.add_command(
         "asset.import",
-        "校验并导入仓库内 GLB 为场景实体：asset.import <路径> [x y z] [yaw]",
+        "校验并导入资产为场景实体（按扩展名分派到已注册的导入器，plugin.list 可查）：asset.import <路径> [x y z] [yaw]",
         |ctx, args| {
-            if args.is_empty() {
-                return Err("参数不足：需要 GLB 路径".to_string());
-            }
-            let (pos, yaw, _) =
-                parse_pos_yaw_scale(args, "asset.import <路径> [x y z] [yaw]", false)?;
-            let info = crate::engine::scene_io::validate_and_inspect_glb_with_base(
-                ctx.scene.project_base_dir(),
-                args[0],
-            )?;
-            let id = ctx.scene.spawn(
-                None,
-                crate::engine::scene::Transform {
-                    translation: pos,
-                    rotation: glam::Quat::from_rotation_y(yaw),
-                    scale: glam::Vec3::ONE,
-                },
-            );
-            ctx.scene.set_mesh(id, Some(info.rel_path.clone())).ok();
-            ctx.scene
-                .set_tint(id, crate::engine::scene::DEFAULT_PROP_TINT)
-                .ok();
-            ctx.set_single_selection(Some(id));
-            let idx = ctx.scene.index_of(id);
-            log::info!(
-                "asset.import: {} -> #{idx}（顶点数={} / 索引数={} / 包围盒 min=({:.3},{:.3},{:.3}) max=({:.3},{:.3},{:.3})）",
-                info.rel_path,
-                info.vertices,
-                info.indices,
-                info.bounds_min[0],
-                info.bounds_min[1],
-                info.bounds_min[2],
-                info.bounds_max[0],
-                info.bounds_max[1],
-                info.bounds_max[2],
-            );
-            Ok(format!(
-                "imported #{idx} path={} verts={} indices={} faces={} bbox=({:.3},{:.3},{:.3})..({:.3},{:.3},{:.3}) entities={}",
-                info.rel_path,
-                info.vertices,
-                info.indices,
-                info.faces,
-                info.bounds_min[0],
-                info.bounds_min[1],
-                info.bounds_min[2],
-                info.bounds_max[0],
-                info.bounds_max[1],
-                info.bounds_max[2],
-                ctx.scene.len()
-            ))
+            let path = args
+                .first()
+                .ok_or_else(|| "参数不足：需要资产路径".to_string())?;
+            let ext = std::path::Path::new(path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            let Some(reg) = ctx.registry else {
+                return Err(format!(
+                    "asset.import: 导入器注册表未接入（PluginCtx.registry 为空；扩展名 .{ext}）"
+                ));
+            };
+            let importer = if true { // importer_dispatch_by_ext
+                reg.importer_for(&ext)
+            } else {
+                None
+            };
+            let Some(importer) = importer else {
+                return Err(format!(
+                    "未注册的导入器：.{ext}；已支持：{:?}",
+                    reg.importer_extensions()
+                ));
+            };
+            importer(ctx, args)
         },
     );
     reg.add_command(
@@ -3644,6 +3745,7 @@ mod tests {
         let mut scene = Scene::new();
         let mut undo = crate::engine::undo::UndoStack::new(64);
         let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        ctx.registry = Some(&reg);
 
         reg.run_command("scene.spawn", &[], &mut ctx).unwrap();
         let before_hash = scene_dump_hash(ctx.scene);
@@ -3680,6 +3782,7 @@ mod tests {
         let mut scene = Scene::new();
         let mut undo = crate::engine::undo::UndoStack::new(64);
         let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        ctx.registry = Some(&reg);
 
         let r0 = reg
             .run_command(
@@ -3921,6 +4024,7 @@ mod tests {
         let mut undo = crate::engine::undo::UndoStack::new(64);
         let mut clip = Vec::new();
         let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        ctx.registry = Some(&reg);
         ctx.clipboard = Some(&mut clip);
 
         reg.run_command("asset.import", &["assets/props/barrel_metal.glb", "1.25", "0.5", "-2.0", "0.75"], &mut ctx)
@@ -4042,6 +4146,7 @@ mod tests {
         let mut scene = Scene::new();
         let mut undo = crate::engine::undo::UndoStack::new(64);
         let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        ctx.registry = Some(&reg);
 
         reg.run_command("project.new", &["export_demo"], &mut ctx).unwrap();
         reg.run_command(
@@ -4962,6 +5067,7 @@ mod tests {
         let mut scene = Scene::new();
         let mut undo = crate::engine::undo::UndoStack::new(64);
         let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        ctx.registry = Some(&reg);
 
         reg.run_command("project.new", &["game_bundle"], &mut ctx).unwrap();
         reg.run_command(
@@ -5758,4 +5864,125 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    fn mock_tst_importer(ctx: &mut PluginCtx<'_>, args: &[&str]) -> Result<String, String> {
+        let id = ctx.scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        ctx.set_single_selection(Some(id));
+        Ok(format!("mock-imported {} entities={}", args[0], ctx.scene.len()))
+    }
+
+    /// 🔴 第 19 批（P7b 导入器插件化）：`asset.import` 按扩展名分派到注册表。
+    /// 1) 自定义扩展名 `.tst`（大小写不敏感）走 mock 导入器；2) 未注册扩展名 Err 且列出已支持；
+    /// 3) `ctx.registry` 为空显式报错（不回退内置）；4) `plugin.list` 自描述含 importers。
+    ///
+    /// 反向验证：把 `plugin.rs` 里 `let importer = if true { // importer_dispatch_by_ext`
+    /// 改成 `if false {` ⇒ 分派恒为 None，`.tst` 导入失败，本判据红。
+    #[test]
+    fn importer_registry_dispatches_by_extension_and_lists_supported() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        assert_eq!(reg.importer_extensions(), vec!["glb"]);
+        reg.add_importer("tst", mock_tst_importer);
+        assert!(reg.importer_for("GLB").is_some(), "扩展名查找必须大小写不敏感");
+
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        ctx.registry = Some(&reg);
+
+        let out = reg
+            .run_command("asset.import", &["foo.TST"], &mut ctx)
+            .expect("自定义扩展名应分派到 mock 导入器");
+        assert!(out.contains("mock-imported foo.TST"), "{out}");
+        assert_eq!(ctx.scene.len(), 1);
+
+        let err = reg
+            .run_command("asset.import", &["x.zzz"], &mut ctx)
+            .expect_err("未注册扩展名必须报错");
+        assert!(
+            err.contains("未注册的导入器") && err.contains("tst") && err.contains("glb"),
+            "{err}"
+        );
+        assert_eq!(ctx.scene.len(), 1, "拒绝导入不得改场景");
+
+        let list = reg.run_command("plugin.list", &[], &mut ctx).unwrap();
+        assert!(list.contains("importers=[\"glb\", \"tst\"]"), "{list}");
+
+        let mut scene2 = Scene::new();
+        let mut undo2 = crate::engine::undo::UndoStack::new(8);
+        let mut ctx2 = PluginCtx::new(&mut scene2, &mut undo2, 0.0, 0.016);
+        let err = reg
+            .run_command("asset.import", &["assets/props/barrel_metal.glb"], &mut ctx2)
+            .expect_err("registry 未接入必须显式报错");
+        assert!(err.contains("registry"), "{err}");
+        assert_eq!(ctx2.scene.len(), 0);
+    }
+
+    fn test_plugin_row(ctx: &mut PluginCtx<'_>) -> Option<String> {
+        Some(format!("plugrow ents={}", ctx.scene.len()))
+    }
+
+    /// 🔴 第 19 批（P7c 编辑器行扩展点）：插件注册的行真的进入检视面板。
+    /// 1) `editor_rows` 返回内置 `debug.sim` 行与测试插件行（顺序 = 注册顺序）；
+    /// 2) `inspector_lines_with_edit_and_extra` 把扩展行追加在内置行之后；
+    /// 3) `panel_quads_with_stats_and_rows` 的 quad 数严格多于不带扩展行（真的画出来了）。
+    ///
+    /// 反向验证：把 `editor_rows` 里 `if true { // editor_rows_hook` 改成 `if false {`
+    /// ⇒ 扩展行列表恒空，本判据红。
+    #[test]
+    fn editor_rows_hook_appends_plugin_rows_to_inspector_panel() {
+        use crate::engine::editor::{panel_quads_with_stats_and_rows, TreeFilter};
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        assert!(reg.editor_row_names().contains(&"debug.sim"));
+        reg.add_editor_row("test.row", test_plugin_row);
+
+        let mut scene = Scene::new();
+        let e = scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let mut undo = crate::engine::undo::UndoStack::new(8);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        let rows = reg.editor_rows(&mut ctx);
+        assert!(rows.iter().any(|r| r == "plugrow ents=1"), "{rows:?}");
+        assert!(rows.iter().any(|r| r.starts_with("sim ")), "{rows:?}");
+
+        let base = panel_quads_with_stats_and_rows(
+            ctx.scene,
+            &[e],
+            TreeFilter::Editable,
+            0,
+            1280.0,
+            720.0,
+            1.0,
+            None,
+            None,
+            &[],
+        );
+        let with_rows = panel_quads_with_stats_and_rows(
+            ctx.scene,
+            &[e],
+            TreeFilter::Editable,
+            0,
+            1280.0,
+            720.0,
+            1.0,
+            None,
+            None,
+            &rows,
+        );
+        assert!(
+            with_rows.len() > base.len(),
+            "扩展行必须真的画进面板：base={} with={}",
+            base.len(),
+            with_rows.len()
+        );
+        let lines = crate::engine::editor::inspector_lines_with_edit_and_extra(
+            ctx.scene,
+            Some(e),
+            None,
+            &rows,
+        );
+        assert_eq!(&lines[lines.len() - rows.len()..], rows.as_slice());
+        assert!(lines.iter().any(|l| l == "plugrow ents=1"));
+    }
+
 }
