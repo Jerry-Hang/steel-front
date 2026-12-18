@@ -8276,3 +8276,31 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   其余为 PROGRESS 历史段落里的旧判据名：`build_with_no_lights`→`..._stays_disabled`、`editor_panel_is_bounded_...`、
   `glb_skin_bind_pose`→`..._roundtrips_without_moving_vertices`、`scale_factor_doubles`→`..._per_handle_length`、`soldier_flat_flag_...` 已删）；
   4 份原始报告（并发 65 KB / 渲染器 86 KB / 平台 82 KB / 注释 86 KB）已存档到 `docs/reviews/2026-12-15/`（只读快照，描述修复前状态；结论以本节为准）。
+
+### 2026-12-18 第 16 批（外援撤离后 lead 接手）：骨骼士兵替身资产 + 0.15s 交叉淡入 + 走态取证脚本
+
+> 背景：外援（helper）撤离时工作区留有未提交的半成品（`soldier_rig.glb` 生成器 + app_assets/app_render/app_update/plugin/lib/app_init 接线，含 `npc.focus` / `render.shot` 两个新命令）。本批由 lead 接手：核对、补完任务 3、补记账并提交。
+
+#### 1. 骨骼士兵替身资产（`assets/soldier/soldier_rig.glb`，由 `tools/blender/build_soldier_rig.py` headless 生成）
+- **规格实测**（`tools/glb_probe.py`）：`skins=1`、`joints=7`（hips/leg_l/leg_r/torso/arm_l/arm_r/head）、`clips=3`（`idle 1.000s` / `walk 1.000s` / `aim 0.800s`，各 21 channels，LINEAR）、单 mesh 单 primitive、768 tris / 1564 verts、含 POSITION/NORMAL/COLOR_0/JOINTS_0/WEIGHTS_0。
+- **尺寸**：bbox `min[-0.296,0,-0.72] max[0.295,1.84,0.225]`（高 1.84 m、底面 y=0、x 居中），与原 `soldier.glb`（`[-0.29,0,-0.78]..[0.29,1.84,0.16]`）同轮廓。
+- **默认路径**：`resolve_soldier_path_with` 优先 `soldier_rig.glb`，缺文件回退原 `soldier.glb` 并记一次日志；`RV3D_SOLDIER_GLB` 仍可显式覆盖。实测 AIPC：`npc.dump` ⇒ `clips=[idle,walk,aim]`、`clip=idle fallback=false`；`anim.list assets/soldier/soldier_rig.glb` ⇒ 三个 clip 名/时长/通道数。
+- **声明**：这是**程序化替身**（不是美术级角色模型）；换正式角色只需替换该 GLB（保持 skin + 三 clip 名）。
+
+#### 2. 状态切换交叉淡入（`NPC_CLIP_CROSSFADE_SECS = 0.15`）
+- `app_assets.rs` 新增 `normalized_crossfade_weights` / `blend_joint_matrices` / `NpcAnimTracker`：状态变化时 0.15s 内两 clip 姿态线性混合（权重和恒 1），稳态按状态缓存；`sim.pause` / `sim.step` 语义不变。
+- 判据：`npc_state_crossfade_smooths_transition_and_converges_to_target`（注入点 `// crossfade_weight_norm`，lead 实跑 `inject_check.py` ⇒ **RED**；已登记 `judge_claims_verified.txt`）。
+
+#### 3. 取证脚本 `tools/proof_soldier_walk.py`（本批由 lead 新写）
+- **GPU 步态三帧**：`RV3D_NPC_CAM=0 RV3D_NO_NPC_CULL=1 RV3D_AUTOSTART=1` 启动播放态 → `sim.pause` → `sim.step` 0/30/30 步 → `render.shot` 三帧（t≈0 / 0.5 / 1.0 s），查三帧两两不同、差异 bbox 面积 < 画面 25%、相邻两段 bbox 有重叠。
+- **GPU vs CPU 对照**：默认游戏 sim 状态跨进程不可复现（两次启动 t 起点不同 ⇒ 像素差是状态差不是蒙皮差），故用「固定机位分支不跑 `game.update`、NPC 位置冻结 + `RV3D_SKIN_POSE_T=0.5` 钉死姿态」的确定性单帧，GPU 与 `RV3D_NO_GPU_SKIN=1` 各一帧比对，**要求 0 差异**。
+- **实测**（640x360，全流程约 10s）：三帧 t=`0.0296/0.5296/1.0296`；diff 0-1 = 2800 px（bbox 3.26% 画面）、1-2 = 2953 px（12.67%）、0-2 = 157 px（1.0s 循环首尾近同，符合预期）；bbox IoU 0.258；**固定姿态 GPU vs CPU = 0 / 230400**；`PROOF OK` rc=0。
+- **负向**：`RV3D_SKIN_POSE_T=0.1` 继承进子进程（姿态固定）⇒ 三帧相同 ⇒ `PROOF FAIL` rc=1（符合三态约定）。退出码 2 用于缺二进制/缺 numpy/PIL/连不上 AIPC。
+- 写盘只在 `/tmp/sf_walk_*`（默认结束清理），失败时保留现场由打印的 outdir 指示。
+
+#### 4. 记账与门禁
+- 新判据注入登记：`injections.txt` 增 `default_soldier_rig_prefers_rig_falls_back_and_varies_clips`（`prefer_soldier_rig`）与 `npc_state_crossfade_smooths_transition_and_converges_to_target`（`crossfade_weight_norm`），均实跑 **RED**；`judge_claims_verified.txt` 同步，`claim_coverage`（并入 12-15 复核轮后）**258 / 260**（剩余两条为历史欠账）。
+- 新命令：`npc.focus`、`render.shot`（`lib.rs:744` 消费 `pending_shot`，渲染后下一帧写作；路径限 `/tmp/`、`logs/`、`screenshots/`）。生产命令数 71 → **73**（`grep -c add_command = 76`）。
+- `AGENTS.md`：命令数/覆盖数更新、未结案 #1 重写为"默认已是带三 clip 的替身资产，仍待美术级模型"。实测 **58,968 B**（< 65,536 B）。
+
+- **并入远端后复核（2026-12-18）**：`git rebase origin/master` 到 12-15 复核轮（`8e379ad`，17 个提交）之上；冲突仅 `AGENTS.md`/`docs/PROGRESS.md`/`injections.txt`/`judge_claims_verified.txt` 四处的尾部追加，按"远端在前、第 16 批在后"合并，`AGENTS.md` 的统计行取远端侧后重算。合并树实测：`cargo build --release` 0 警告、`cargo test --release` **1175 passed（lib）+ 1（rdv）**、`claim_coverage 258/260`、生产命令 **73**（`grep -c add_command = 76`）、`cjk/commit_guard/judge_audit/spv_check` 全 OK；`tools/proof_soldier_walk.py` 在合并树上重跑 rc=0（三帧 t=0.1567/0.6567/1.1567，固定姿态 GPU/CPU 0/230400）。

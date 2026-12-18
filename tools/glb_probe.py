@@ -39,17 +39,21 @@ def probe(path):
         comp = COMPONENT[a["componentType"]]
         return a, v, n, comp
 
-    print("  meshes=%d nodes=%d materials=%d images=%d buffers=%d" %
+    print("  meshes=%d nodes=%d skins=%d clips=%d materials=%d images=%d buffers=%d" %
           (len(gltf.get("meshes", [])), len(gltf.get("nodes", [])),
+           len(gltf.get("skins", [])), len(gltf.get("animations", [])),
            len(gltf.get("materials", [])), len(gltf.get("images", [])),
            len(gltf.get("buffers", []))))
 
     for mi, m in enumerate(gltf.get("meshes", [])):
         print("  mesh[%d] %r primitives=%d" % (mi, m.get("name"), len(m["primitives"])))
         for pi, prim in enumerate(m["primitives"]):
-            print("    prim[%d] mode=%s material=%s indices=%s" %
+            idx_id = prim.get("indices")
+            idx_count = accs[idx_id]["count"] if idx_id is not None and idx_id < len(accs) else 0
+            tri_count = idx_count // 3 if prim.get("mode", 4) == 4 else 0
+            print("    prim[%d] mode=%s material=%s indices=%s (count=%d tris=%d)" %
                   (pi, prim.get("mode", 4), prim.get("material"),
-                   prim.get("indices")))
+                   idx_id, idx_count, tri_count))
             for sem, ai in sorted(prim["attributes"].items()):
                 a, v, n, comp = acc(ai)
                 stride = v.get("byteStride")
@@ -81,6 +85,37 @@ def probe(path):
             print("      mesh=%d" % nd["mesh"])
     for si, s in enumerate(gltf.get("scenes", [])):
         print("  scene[%d] %r nodes=%s" % (si, s.get("name"), s.get("nodes")))
+    for ski, sk in enumerate(gltf.get("skins", [])):
+        joints = sk.get("joints", [])
+        jnames = [gltf["nodes"][j].get("name", f"#{j}") for j in joints if j < len(gltf.get("nodes", []))]
+        print("  skin[%d] %r joints=%d (%s) ibm=%s" %
+              (ski, sk.get("name"), len(joints), jnames, sk.get("inverseBindMatrices")))
+    bin_chunk = b""
+    if 20 + clen + 8 <= len(blob):
+        blen, btype = struct.unpack_from("<II", blob, 20 + clen)
+        if btype == 0x004E4942:
+            bin_chunk = blob[20 + clen + 8:20 + clen + 8 + blen]
+    for ai, anim in enumerate(gltf.get("animations", [])):
+        dur = 0.0
+        samplers = anim.get("samplers", [])
+        interps = set()
+        for smp in samplers:
+            interps.add(smp.get("interpolation", "LINEAR"))
+            in_id = smp.get("input")
+            if in_id is not None and in_id < len(accs):
+                a_in = accs[in_id]
+                if "max" in a_in and a_in["max"]:
+                    dur = max(dur, float(a_in["max"][0]))
+                elif bin_chunk and a_in.get("componentType") == 5126:
+                    v_in = views[a_in["bufferView"]]
+                    off = v_in.get("byteOffset", 0) + a_in.get("byteOffset", 0)
+                    cnt = a_in["count"]
+                    if cnt > 0 and off + cnt * 4 <= len(bin_chunk):
+                        vals = struct.unpack_from("<%df" % cnt, bin_chunk, off)
+                        dur = max(dur, max(vals))
+        print("  clip[%d] %r duration=%.4fs channels=%d samplers=%d interp=%s" %
+              (ai, anim.get("name"), dur, len(anim.get("channels", [])),
+               len(samplers), sorted(interps)))
     print("  default_scene=%s" % gltf.get("scene"))
 
 

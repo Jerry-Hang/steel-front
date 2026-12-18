@@ -125,6 +125,8 @@ impl GameApp {
             plugin_cmd_done: false,
             shot_pending,
             shot_t0,
+            pending_shot: None,
+            focused_npc_id: None,
             fatal,
             window: None,
             renderer: None,
@@ -193,6 +195,7 @@ impl GameApp {
             event_proxy: None,
             resolution_explicit: cfg.resolution_explicit,
             anim_clock: 0.0,
+            npc_anim_tracker: crate::app_assets::NpcAnimTracker::new(),
             last_npc_snapshot: std::collections::HashMap::new(),
             last_fps: 0.0,
             frame_dt_us: 0,
@@ -435,6 +438,7 @@ impl GameApp {
         self.command_buf.clear();
         self.corpses.clear();
         self.last_npc_snapshot.clear();
+        self.npc_anim_tracker.reset();
         self.hit_damage_popups.clear();
         self.gun_sway.reset_for_new_run();
         self.game.set_movement(false, false, false, false);
@@ -516,15 +520,19 @@ impl GameApp {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         #[cfg(windows)]
-        let path = {
-            let dir = std::path::PathBuf::from("screenshots");
-            let _ = std::fs::create_dir_all(&dir);
-            dir.join(format!("steel_front_{}.png", ts))
-        };
+        let path = std::path::PathBuf::from("screenshots").join(format!("steel_front_{}.png", ts));
         #[cfg(not(windows))]
         let path = std::path::PathBuf::from(format!("/tmp/steel_front_{}.png", ts));
+        self.capture_screenshot_to(&path);
+    }
+
+    /// 截取当前帧到指定路径（自动创建上级目录）。
+    pub(crate) fn capture_screenshot_to(&mut self, path: &std::path::Path) {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(parent);
+        }
         match self.renderer.as_mut() {
-            Some(renderer) => match renderer.capture_screenshot(&path) {
+            Some(renderer) => match renderer.capture_screenshot(path) {
                 Ok(()) => log::info!("截图已保存: {}", path.display()),
                 Err(e) => log::error!("截图失败 {}: {}", path.display(), e),
             },

@@ -265,3 +265,7 @@ texture_pixel_length_guard_rejects_mismatched_buffers | src/engine/renderer/text
 terrain_lod_vertex_buffers_are_per_frame_slot | src/engine/renderer/record.rs |             let terrain_vertex_buffers = [mesh.vertex_buffers[self.current_frame]]; |             let terrain_vertex_buffers = [mesh.vertex_buffers[0]];
 ssao_requires_msaa_and_depth_resolve | src/engine/renderer/helpers.rs |     use_depth_resolve(depth_resolve_available, msaa) && ssao_env != Some("0") |     depth_resolve_available && ssao_env != Some("0")
 stale_epoch_decision_is_not_committed | src/llm_cmd.rs |         if s.epoch != epoch { |         if false {
+
+# ── 2026-12-18 第 16 批（骨骼士兵替身资产 / 状态交叉淡入 / 取证脚本）──
+default_soldier_rig_prefers_rig_falls_back_and_varies_clips | src/app_assets.rs |     let prefer_rig = if true { // prefer_soldier_rig |     let prefer_rig = if false { // prefer_soldier_rig
+npc_state_crossfade_smooths_transition_and_converges_to_target | src/app_assets.rs |     if true { // crossfade_weight_norm |     if false { // crossfade_weight_norm

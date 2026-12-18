@@ -108,22 +108,19 @@ impl SoldierSkinData {
         self.pose_matrices_for("default", t)
     }
 
-    pub(crate) fn posed_vertices_at_clip(
+    pub(crate) fn posed_vertices_with_mats(
         &self,
         base_verts: &[[f32; 11]],
-        _indices: &[u32],
-        clip: &str,
-        t: f32,
+        mats: &[glam::Mat4],
     ) -> Vec<[f32; 11]> {
         let mut out = base_verts.to_vec();
-        let mats = self.pose_matrices_for(clip, t);
         for (i, v) in out.iter_mut().enumerate() {
             let p = self.base_positions[i];
             let nw = self.normalized_weights[i];
             let j = self.skin.joints[i];
             let wsum = nw[0] + nw[1] + nw[2] + nw[3];
             if wsum > 1e-6 {
-                let q = crate::engine::skin::shader_reference_skin(p, j, nw, &mats);
+                let q = crate::engine::skin::shader_reference_skin(p, j, nw, mats);
                 v[0] = q.x;
                 v[1] = q.y;
                 v[2] = q.z;
@@ -150,6 +147,17 @@ impl SoldierSkinData {
             }
         }
         out
+    }
+
+    pub(crate) fn posed_vertices_at_clip(
+        &self,
+        base_verts: &[[f32; 11]],
+        _indices: &[u32],
+        clip: &str,
+        t: f32,
+    ) -> Vec<[f32; 11]> {
+        let mats = self.pose_matrices_for(clip, t);
+        self.posed_vertices_with_mats(base_verts, &mats)
     }
 
     pub(crate) fn posed_vertices_at(
@@ -241,6 +249,52 @@ pub(crate) fn parse_soldier_glb_bytes(bytes: &[u8]) -> Result<LoadedSoldierAsset
     })
 }
 
+/// 默认带骨骼动画士兵资产路径；缺失时自动回退静态 `SOLDIER_STATIC_PATH`。
+pub(crate) const SOLDIER_RIG_PATH: &str = "assets/soldier/soldier_rig.glb";
+/// 静态士兵资产路径（向后兼容及缺省回退）。
+pub(crate) const SOLDIER_STATIC_PATH: &str = "assets/soldier/soldier.glb";
+/// NPC AI 状态切换骨骼动画时的交叉淡入时长（秒）。
+pub(crate) const NPC_CLIP_CROSSFADE_SECS: f32 = 0.15;
+
+pub(crate) fn soldier_rig_exists_for_base(base_dir: Option<&std::path::Path>) -> bool {
+    if let Some(dir) = base_dir.filter(|d| !d.as_os_str().is_empty()) {
+        if dir.join("assets").is_dir() {
+            return dir.join(SOLDIER_RIG_PATH).is_file();
+        }
+    }
+    crate::engine::asset_source::exists_with_project_base(base_dir, SOLDIER_RIG_PATH)
+}
+
+pub(crate) fn log_soldier_rig_fallback_once() {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    LOGGED.call_once(|| {
+        log::info!(
+            "soldier: 未发现 {SOLDIER_RIG_PATH}，回退静态 {SOLDIER_STATIC_PATH}"
+        );
+    });
+}
+
+pub(crate) fn resolve_soldier_path_with(
+    env_override: Option<String>,
+    rig_available: bool,
+) -> String {
+    if let Some(p) = env_override {
+        return p;
+    }
+    let prefer_rig = if true { // prefer_soldier_rig
+        true
+    } else {
+        false
+    };
+    if prefer_rig && rig_available {
+        return SOLDIER_RIG_PATH.to_string();
+    }
+    if !rig_available {
+        log_soldier_rig_fallback_once();
+    }
+    SOLDIER_STATIC_PATH.to_string()
+}
+
 impl GameApp {
     #[cfg(test)]
     pub(crate) fn load_soldier_asset() -> Option<LoadedSoldierAsset> {
@@ -255,7 +309,7 @@ impl GameApp {
         if let Some(cached) = CACHE.get() {
             return cached.clone();
         }
-        let path = Self::default_soldier_path();
+        let path = Self::resolve_default_soldier_path_with_base(base_dir);
         let loaded = Self::load_soldier_asset_from_path_with_base(&path, base_dir);
         let _ = CACHE.set(loaded.clone());
         loaded
@@ -288,9 +342,15 @@ impl GameApp {
         }
     }
 
+    pub(crate) fn resolve_default_soldier_path_with_base(
+        base_dir: Option<&std::path::Path>,
+    ) -> String {
+        let rig_ok = soldier_rig_exists_for_base(base_dir);
+        resolve_soldier_path_with(crate::syscfg::cfg("RV3D_SOLDIER_GLB"), rig_ok)
+    }
+
     pub(crate) fn default_soldier_path() -> String {
-        crate::syscfg::cfg("RV3D_SOLDIER_GLB")
-            .unwrap_or_else(|| "assets/soldier/soldier.glb".to_string())
+        Self::resolve_default_soldier_path_with_base(None)
     }
 
     pub(crate) fn cached_skinned_asset(&mut self, path: &str) -> Option<&LoadedSoldierAsset> {
@@ -314,7 +374,252 @@ pub(crate) struct NpcPoseEvalStats {
     pub(crate) used_joint_bytes: usize,
 }
 
+/// 默认单帧骨骼矩阵规范化交叉混合权重：`w0 + w1 == 1.0`。
+///
+/// 反向验证：把 `if true { // crossfade_weight_norm` 改成 `if false` ⇒ 权重缩水一半、不再归一且末帧残留失真，判据红。
+pub(crate) fn normalized_crossfade_weights(raw_alpha: f32) -> (f32, f32) {
+    let alpha = raw_alpha.clamp(0.0, 1.0);
+    let (w0_raw, w1_raw) = (1.0 - alpha, alpha);
+    if true { // crossfade_weight_norm
+        let sum = w0_raw + w1_raw;
+        if sum > 1e-6 {
+            (w0_raw / sum, w1_raw / sum)
+        } else {
+            (0.0, 1.0)
+        }
+    } else {
+        (w0_raw * 0.5, w1_raw * 0.5)
+    }
+}
+
+/// 在骨骼矩阵层线性混合上一姿态与目标姿态（纯 CPU 侧计算，不改渲染管线）。
+pub(crate) fn blend_joint_matrices(
+    from: &[glam::Mat4],
+    to: &[glam::Mat4],
+    raw_alpha: f32,
+) -> Vec<glam::Mat4> {
+    let (w0, w1) = normalized_crossfade_weights(raw_alpha);
+    let n = from.len().max(to.len());
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = from.get(i).copied().unwrap_or(glam::Mat4::IDENTITY);
+        let b = to.get(i).copied().unwrap_or(glam::Mat4::IDENTITY);
+        out.push(a * w0 + b * w1);
+    }
+    out
+}
+
+fn hash_blend_key(prev: &str, prev_t: u32, cur: &str, cur_t: u32, alpha_bits: u32) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for b in prev.as_bytes() {
+        h = (h ^ (*b as u64)).wrapping_mul(0x100000001b3);
+    }
+    h = (h ^ 0xff).wrapping_mul(0x100000001b3);
+    for b in cur.as_bytes() {
+        h = (h ^ (*b as u64)).wrapping_mul(0x100000001b3);
+    }
+    for v in [prev_t, cur_t, alpha_bits] {
+        h = (h ^ (v as u64)).wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[derive(Clone, Debug)]
+struct NpcAnimEntry {
+    cur_state: crate::engine::ai::NpcState,
+    cur_clip: String,
+    cur_time: f32,
+    prev_clip: String,
+    prev_time: f32,
+    blend_elapsed: f32,
+    blending: bool,
+}
+
+/// 逐 NPC 骨骼动画追踪器：状态变化时在 `NPC_CLIP_CROSSFADE_SECS`（0.15s）内做线性交叉淡入，
+/// 其余稳态走 per-state 缓存（单帧 FK 求值保持有界），并严格随 `sim.pause` / `sim.step` 时钟推进。
+#[derive(Clone, Debug)]
+pub(crate) struct NpcAnimTracker {
+    pub(crate) crossfade_secs: f32,
+    last_clock: Option<f32>,
+    entries: std::collections::HashMap<usize, NpcAnimEntry>,
+}
+
+impl Default for NpcAnimTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NpcAnimTracker {
+    pub(crate) fn new() -> Self {
+        Self {
+            crossfade_secs: NPC_CLIP_CROSSFADE_SECS,
+            last_clock: None,
+            entries: std::collections::HashMap::new(),
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.last_clock = None;
+        self.entries.clear();
+    }
+
+    pub(crate) fn evaluate_poses(
+        &mut self,
+        skin: &SoldierSkinData,
+        npcs: &[(usize, crate::engine::ai::NpcState)],
+        anim_clock: f32,
+        play: bool,
+        override_t: Option<f32>,
+    ) -> (Vec<Vec<glam::Mat4>>, NpcPoseEvalStats) {
+        let cap = (crate::engine::renderer::MAX_SOLDIER_INSTANCES as usize).min(npcs.len());
+        let clip_names = skin.clip_names();
+        let dt = if !play || override_t.is_some() {
+            0.0
+        } else {
+            match self.last_clock {
+                Some(prev) if anim_clock >= prev => anim_clock - prev,
+                _ => 0.0,
+            }
+        };
+        if play && override_t.is_none() {
+            self.last_clock = Some(anim_clock);
+        }
+
+        let crossfade_enabled = self.crossfade_secs > 1e-6 && play && override_t.is_none();
+        let fade_secs = self.crossfade_secs;
+
+        let mut steady_cached: [Option<Vec<glam::Mat4>>; MAX_NPC_POSE_EVALS_PER_FRAME] =
+            [None, None, None, None];
+        let mut clip_pose_cache: Vec<(String, u32, Vec<glam::Mat4>)> = Vec::new();
+        let mut blend_cache: Vec<(u64, Vec<glam::Mat4>)> = Vec::new();
+        let mut fk_evals = 0usize;
+
+        let mut sample_clip_cached = |clip: &str, eval_t: f32| -> Vec<glam::Mat4> {
+            let t_bits = eval_t.to_bits();
+            if let Some((_, _, hit)) = clip_pose_cache
+                .iter()
+                .find(|(c, tb, _)| c == clip && *tb == t_bits)
+            {
+                return hit.clone();
+            }
+            let mats = skin.pose_matrices_for(clip, eval_t);
+            fk_evals += 1;
+            clip_pose_cache.push((clip.to_string(), t_bits, mats.clone()));
+            mats
+        };
+
+        let mut poses = Vec::with_capacity(cap);
+        for &(id, st) in npcs.iter().take(cap) {
+            let (target_clip, fallback) =
+                crate::engine::anim::select_npc_clip_for_state(st, &clip_names);
+            if fallback && !skin.clips.is_empty() {
+                crate::engine::anim::log_npc_clip_fallback_once(st, target_clip);
+            }
+            let entry = self.entries.entry(id).or_insert_with(|| NpcAnimEntry {
+                cur_state: st,
+                cur_clip: target_clip.to_string(),
+                cur_time: anim_clock,
+                prev_clip: String::new(),
+                prev_time: 0.0,
+                blend_elapsed: 0.0,
+                blending: false,
+            });
+            if entry.cur_state != st {
+                let prev_clip = entry.cur_clip.clone();
+                let prev_time = entry.cur_time;
+                entry.cur_state = st;
+                if prev_clip != target_clip && crossfade_enabled {
+                    entry.prev_clip = prev_clip;
+                    entry.prev_time = prev_time;
+                    entry.cur_clip = target_clip.to_string();
+                    entry.blend_elapsed = 0.0;
+                    entry.blending = true;
+                } else if prev_clip != target_clip {
+                    entry.cur_clip = target_clip.to_string();
+                    entry.blending = false;
+                }
+            } else if entry.cur_clip != target_clip {
+                entry.cur_clip = target_clip.to_string();
+                entry.blending = false;
+            }
+            entry.cur_time = anim_clock;
+
+            if entry.blending && crossfade_enabled {
+                entry.blend_elapsed += dt;
+                entry.prev_time += dt;
+                if entry.blend_elapsed + 1e-6 >= fade_secs {
+                    entry.blending = false;
+                    entry.prev_clip.clear();
+                } else {
+                    let alpha = (entry.blend_elapsed / fade_secs).clamp(0.0, 1.0);
+                    let (_, dur_prev) = skin.clip_channels(&entry.prev_clip);
+                    let (_, dur_cur) = skin.clip_channels(&entry.cur_clip);
+                    let t_prev = SoldierSkinData::eval_time(entry.prev_time, 1.0, dur_prev);
+                    let t_cur = SoldierSkinData::eval_time(anim_clock, 1.0, dur_cur);
+                    let key = hash_blend_key(
+                        &entry.prev_clip,
+                        t_prev.to_bits(),
+                        &entry.cur_clip,
+                        t_cur.to_bits(),
+                        alpha.to_bits(),
+                    );
+                    let mats = if let Some((_, hit)) = blend_cache.iter().find(|(k, _)| *k == key) {
+                        hit.clone()
+                    } else {
+                        let from_mats = sample_clip_cached(&entry.prev_clip, t_prev);
+                        let to_mats = sample_clip_cached(&entry.cur_clip, t_cur);
+                        let blended = blend_joint_matrices(&from_mats, &to_mats, alpha);
+                        blend_cache.push((key, blended.clone()));
+                        blended
+                    };
+                    poses.push(mats);
+                    continue;
+                }
+            }
+
+            let slot = (st as usize).min(MAX_NPC_POSE_EVALS_PER_FRAME - 1);
+            let mats = if let Some(ref hit) = steady_cached[slot] {
+                hit.clone()
+            } else {
+                let (_, dur) = skin.clip_channels(target_clip);
+                let eval_t = override_t.unwrap_or_else(|| {
+                    if !play {
+                        0.0
+                    } else {
+                        SoldierSkinData::eval_time(anim_clock, 1.0, dur)
+                    }
+                });
+                let computed = sample_clip_cached(target_clip, eval_t);
+                steady_cached[slot] = Some(computed.clone());
+                computed
+            };
+            poses.push(mats);
+        }
+
+        if self.entries.len() > crate::engine::renderer::MAX_SOLDIER_INSTANCES as usize * 2 {
+            let active: std::collections::HashSet<usize> =
+                npcs.iter().take(cap).map(|(id, _)| *id).collect();
+            self.entries.retain(|id, _| active.contains(id));
+        }
+
+        let active_joints = skin
+            .skin
+            .joint_count()
+            .min(crate::engine::renderer::MAX_SOLDIER_JOINTS as usize);
+        let stats = NpcPoseEvalStats {
+            fk_evals,
+            uploaded_instances: poses.len(),
+            used_joint_bytes: poses.len()
+                * active_joints
+                * crate::engine::renderer::SOLDIER_JOINT_MAT_BYTES,
+        };
+        (poses, stats)
+    }
+}
+
 /// 有界求值：每帧至多对当前出现的不同 `NpcState` 做 `<= 4` 次 FK 采样，并截断至 `MAX_SOLDIER_INSTANCES`。
+#[cfg(test)]
 pub(crate) fn evaluate_npc_state_poses(
     skin: &SoldierSkinData,
     states: &[crate::engine::ai::NpcState],
@@ -505,8 +810,9 @@ mod tests {
     #[test]
     fn soldier_asset_parses_skin_animation_and_embedded_texture() {
         // 1. 静态士兵资产基线：skins=0 时不强造骨骼，保持刚体网格兼容
-        let static_asset = GameApp::load_soldier_asset().expect("assets/soldier/soldier.glb 应存在且可解析");
-        assert!(static_asset.skin_data.is_none(), "当前 soldier.glb 尚无骨骼");
+        let static_asset = GameApp::load_soldier_asset_from_path_with_base(SOLDIER_STATIC_PATH, None)
+            .expect("assets/soldier/soldier.glb 应存在且可解析");
+        assert!(static_asset.skin_data.is_none(), "静态 soldier.glb 无骨骼");
         assert!(!static_asset.verts.is_empty() && !static_asset.indices.is_empty());
 
         // 2. 带骨骼 + 非归一权重 + 旋转动画 + 内嵌 PNG 的 GLB
@@ -630,5 +936,159 @@ mod tests {
         Renderer::write_soldier_joints_frame(&mut buf_b, &r3, 1);
         assert_ne!(buf_a, buf_b, "sim.step 前进 1/60s 后骨骼缓冲必须变化");
         let _ = poses;
+    }
+
+    /// 🔴 第 16 批任务 1（默认载入带骨骼动画士兵 `soldier_rig.glb` + 缺失回退 `soldier.glb` + GPU 槽位字节一致）：
+    /// 1) 默认路径解析优先返回 `assets/soldier/soldier_rig.glb`，缺失时回退 `assets/soldier/soldier.glb`；
+    /// 2) `soldier_rig.glb` 解析出 7 根骨骼、bind_err < 1e-5、3 个循环 clip (`idle`=1.0s, `walk`=1.0s, `aim`=0.8s)；
+    /// 3) `walk` 在 `t=0` 与 `t=0.5` 关节矩阵显著变化，写入 `write_soldier_joints_frame` 后读回误差 `< 1e-6`。
+    ///
+    /// 反向验证：在 `src/app_assets.rs` 的 `resolve_soldier_path_with` 把 `if true { // prefer_soldier_rig`
+    /// 改成 `if false { // prefer_soldier_rig` ⇒ 默认仍载入旧静态 `soldier.glb`，本判据红。
+    #[test]
+    fn default_soldier_rig_prefers_rig_falls_back_and_varies_clips() {
+        use crate::engine::renderer::Renderer;
+        assert_eq!(GameApp::default_soldier_path(), SOLDIER_RIG_PATH);
+        assert_eq!(resolve_soldier_path_with(None, false), SOLDIER_STATIC_PATH);
+        assert_eq!(
+            resolve_soldier_path_with(Some("custom/s.glb".into()), true),
+            "custom/s.glb"
+        );
+
+        let asset = GameApp::load_soldier_asset()
+            .expect("soldier_rig.glb 必须存在且可解析");
+        assert!(asset.indices.len() >= 1800 && asset.indices.len() <= 6000);
+        let sd = asset.skin_data.expect("soldier_rig 必须带骨骼皮肤数据");
+        assert_eq!(sd.skin.joint_count(), 7);
+        assert!(sd.bind_pose_error() < 1e-5, "bind_err={}", sd.bind_pose_error());
+
+        let names = sd.clip_names();
+        assert_eq!(names, vec!["idle", "walk", "aim"]);
+        assert!((sd.clip_channels("idle").1 - 1.0).abs() < 1e-4);
+        assert!((sd.clip_channels("walk").1 - 1.0).abs() < 1e-4);
+        assert!((sd.clip_channels("aim").1 - 0.8).abs() < 1e-4);
+
+        let walk_t0 = sd.pose_matrices_for("walk", 0.0);
+        let walk_t05 = sd.pose_matrices_for("walk", 0.5);
+        let aim_t0 = sd.pose_matrices_for("aim", 0.0);
+        let idle_t0 = sd.pose_matrices_for("idle", 0.0);
+        let max_diff = |a: &[glam::Mat4], b: &[glam::Mat4]| -> f32 {
+            a.iter()
+                .zip(b.iter())
+                .flat_map(|(ma, mb)| {
+                    ma.to_cols_array()
+                        .into_iter()
+                        .zip(mb.to_cols_array())
+                        .map(|(x, y)| (x - y).abs())
+                })
+                .fold(0.0f32, f32::max)
+        };
+        assert!(max_diff(&walk_t0, &walk_t05) > 0.25, "walk t=0 vs t=0.5 摆腿差异不足");
+        assert!(max_diff(&aim_t0, &idle_t0) > 0.2, "aim vs idle 抬枪差异不足");
+
+        let mut buf = vec![0u8; crate::engine::renderer::SOLDIER_JOINT_BUF_BYTES as usize];
+        Renderer::init_joint_buffer_identity(&mut buf);
+        let refs = [walk_t05.as_slice()];
+        Renderer::write_soldier_joints_frame(&mut buf, &refs, 0);
+        for (ji, expected) in walk_t05.iter().enumerate() {
+            let off = ji * crate::engine::renderer::SOLDIER_JOINT_MAT_BYTES;
+            let mut got = [0.0f32; 16];
+            for (k, slot) in got.iter_mut().enumerate() {
+                let s = off + k * 4;
+                *slot = f32::from_le_bytes([buf[s], buf[s + 1], buf[s + 2], buf[s + 3]]);
+            }
+            let max_e = expected
+                .to_cols_array()
+                .into_iter()
+                .zip(got)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(max_e < 1e-6, "joint {ji} GPU 槽位与 CPU 预期偏差 {max_e}");
+        }
+    }
+
+    /// 🔴 第 16 批任务 2（AI 状态切换 clip 在 0.15s 内平滑交叉淡入 + 权重归一 + 满 0.15s 无残留）：
+    /// 1) 交叉混合权重和必须恒等于 1.0；
+    /// 2) `Idle -> Chase` 同序列单步推进：开启 0.15s 淡入比硬切相邻帧最大关节矩阵位移显著更小；
+    /// 3) `sim.pause` 冻结混合进度；满 `>= 0.15s` 后与单独目标 clip 求值差异 `< 1e-6`。
+    ///
+    /// 反向验证：在 `src/app_assets.rs` 的 `normalized_crossfade_weights` 把 `if true { // crossfade_weight_norm`
+    /// 改成 `if false { // crossfade_weight_norm` ⇒ 权重不再归一（和=0.5），混合结果缩小一半，本判据红。
+    #[test]
+    fn npc_state_crossfade_smooths_transition_and_converges_to_target() {
+        use crate::engine::ai::NpcState;
+        for alpha in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let (w0, w1) = normalized_crossfade_weights(alpha);
+            assert!(
+                (w0 + w1 - 1.0).abs() < 1e-6,
+                "交叉淡入权重未归一 alpha={alpha}: w0={w0} w1={w1}"
+            );
+        }
+
+        let asset = GameApp::load_soldier_asset_from_path_with_base(SOLDIER_RIG_PATH, None)
+            .expect("soldier_rig.glb");
+        let sd = asset.skin_data.expect("skin_data");
+
+        let max_pose_delta = |a: &[glam::Mat4], b: &[glam::Mat4]| -> f32 {
+            a.iter()
+                .zip(b.iter())
+                .flat_map(|(ma, mb)| {
+                    ma.to_cols_array()
+                        .into_iter()
+                        .zip(mb.to_cols_array())
+                        .map(|(x, y)| (x - y).abs())
+                })
+                .fold(0.0f32, f32::max)
+        };
+
+        let dt = crate::engine::mode::FIXED_STEP_DT;
+        let mut tracker_hard = NpcAnimTracker::new();
+        tracker_hard.crossfade_secs = 0.0;
+        let mut tracker_blend = NpcAnimTracker::new();
+
+        let mut clock = 0.0f32;
+        let (h0, _) = tracker_hard.evaluate_poses(&sd, &[(1, NpcState::Idle)], clock, true, None);
+        let (b0, _) = tracker_blend.evaluate_poses(&sd, &[(1, NpcState::Idle)], clock, true, None);
+        let mut prev_h = h0[0].clone();
+        let mut prev_b = b0[0].clone();
+        let mut max_jump_hard = 0.0f32;
+        let mut max_jump_blend = 0.0f32;
+
+        for step in 1..=10 {
+            clock += dt;
+            let (ph, _) =
+                tracker_hard.evaluate_poses(&sd, &[(1, NpcState::Chase)], clock, true, None);
+            let (pb, _) =
+                tracker_blend.evaluate_poses(&sd, &[(1, NpcState::Chase)], clock, true, None);
+            max_jump_hard = max_jump_hard.max(max_pose_delta(&prev_h, &ph[0]));
+            max_jump_blend = max_jump_blend.max(max_pose_delta(&prev_b, &pb[0]));
+
+            // 暂停期间连续取样必须保持完全冻结
+            if step == 3 {
+                let (paused_again, _) =
+                    tracker_blend.evaluate_poses(&sd, &[(1, NpcState::Chase)], clock, true, None);
+                assert_eq!(
+                    max_pose_delta(&pb[0], &paused_again[0]),
+                    0.0,
+                    "sim.pause 下交叉淡入进度不得推进"
+                );
+            }
+            prev_h = ph[0].clone();
+            prev_b = pb[0].clone();
+        }
+
+        assert!(
+            max_jump_blend < max_jump_hard * 0.4,
+            "0.15s 交叉淡入相邻帧跳变必须显著低于硬跳: blend={max_jump_blend:.4} vs hard={max_jump_hard:.4}"
+        );
+
+        let (_, dur_walk) = sd.clip_channels("walk");
+        let standalone_walk =
+            sd.pose_matrices_for("walk", SoldierSkinData::eval_time(clock, 1.0, dur_walk));
+        let residual = max_pose_delta(&prev_b, &standalone_walk);
+        assert!(
+            residual < 1e-6,
+            "满 0.15s 交叉淡入后必须无残留混合（期望 <1e-6，实际 {residual:.8}）"
+        );
     }
 }

@@ -720,7 +720,7 @@ impl GameApp {
         last_snapshot: &mut std::collections::HashMap<usize, ([f32; 3], f32, [f32; 4])>,
         corpses: &mut Vec<([f32; 3], f32, [f32; 4], f32)>,
         anim_clock: f32,
-    ) -> (Vec<engine::renderer::NpcVisual>, Vec<crate::engine::ai::NpcState>) {
+    ) -> (Vec<engine::renderer::NpcVisual>, Vec<(usize, crate::engine::ai::NpcState)>) {
     // NPC 士兵可视化：每个 NPC 由 renderer 展开为 7 段积木人（头/躯干/四肢/枪），
     // 按朝向旋转，阵营配色（红=敌军、蓝=友军/玩家阵营）；
     // 动画字段：移动中摆臂摆腿（步态）、攻击态枪身后坐脉冲
@@ -768,7 +768,7 @@ impl GameApp {
     // 顺带把扫描基线清干净（**工具常报 1 条已知项 ⇒ 以后没人读它**）。
     let (npc_visuals, npc_states): (
         Vec<engine::renderer::NpcVisual>,
-        Vec<crate::engine::ai::NpcState>,
+        Vec<(usize, crate::engine::ai::NpcState)>,
     ) = if let Some(client) =
         game.net_client.as_ref()
     {
@@ -806,7 +806,7 @@ impl GameApp {
             } else {
                 crate::engine::ai::NpcState::Chase
             };
-            states.push(ai_st);
+            states.push((*id as usize, ai_st));
         }
         (visuals, states)
     } else {
@@ -862,7 +862,7 @@ impl GameApp {
                     ),
                 firing: ai_st == crate::engine::ai::NpcState::Attack,
             });
-            states.push(ai_st);
+            states.push((n.id, ai_st));
         }
         (visuals, states)
     };
@@ -1528,7 +1528,7 @@ crate::engine::ray_tracer::PtParams {
                     renderer.set_soldier_joint_poses(Vec::new());
                 }
             } else {
-                let (npc_visuals, npc_states) = Self::build_npc_visuals(
+                let (npc_visuals, npc_entries) = Self::build_npc_visuals(
                     &mut self.game,
                     &mut self.last_npc_snapshot,
                     &mut self.corpses,
@@ -1537,57 +1537,50 @@ crate::engine::ray_tracer::PtParams {
                 renderer.set_npc_visuals(&npc_visuals);
                 let cpu_fallback = crate::syscfg::flag("RV3D_NO_GPU_SKIN");
                 let override_t = crate::syscfg::parse::<f32>("RV3D_SKIN_POSE_T");
-                let asset_opt =
-                    Self::load_soldier_asset_with_base(self.game.scene.project_base_dir());
+                let base_dir = self.game.scene.project_base_dir();
+                let asset_opt = Self::load_soldier_asset_with_base(base_dir);
                 let poses = match asset_opt
                     .as_ref()
                     .and_then(|a| a.skin_data.as_ref().map(|sd| (a, sd)))
                 {
                     Some((asset, skin)) => {
+                        let (eval_poses, _stats) = self.npc_anim_tracker.evaluate_poses(
+                            skin,
+                            &npc_entries,
+                            self.anim_clock,
+                            self.mode.is_play(),
+                            override_t,
+                        );
                         if cpu_fallback {
-                            let primary_state = npc_states
-                                .first()
-                                .copied()
-                                .unwrap_or(crate::engine::ai::NpcState::Idle);
-                            let clip_names = skin.clip_names();
-                            let (clip, _) =
-                                engine::anim::select_npc_clip_for_state(primary_state, &clip_names);
-                            let (_, dur) = skin.clip_channels(clip);
-                            let eval_t = override_t.unwrap_or_else(|| {
-                                if !self.mode.is_play() {
-                                    0.0
-                                } else {
-                                    crate::app_assets::SoldierSkinData::eval_time(
-                                        self.anim_clock,
-                                        1.0,
-                                        dur,
-                                    )
+                            let focus_pos = self
+                                .focused_npc_id
+                                .or_else(|| {
+                                    crate::syscfg::cfg("RV3D_NPC_CAM")
+                                        .and_then(|s| s.parse::<usize>().ok())
+                                        .and_then(|idx| self.game.npcs.get(idx).map(|n| n.id))
+                                })
+                                .and_then(|tid| npc_entries.iter().position(|(id, _)| *id == tid))
+                                .unwrap_or(0);
+                            if let Some(mats) = eval_poses.get(focus_pos) {
+                                let mut h = 0xcbf29ce484222325u64;
+                                for m in mats {
+                                    for f in m.to_cols_array() {
+                                        h = (h ^ (f.to_bits() as u64)).wrapping_mul(0x100000001b3);
+                                    }
                                 }
-                            });
-                            let upload_key = format!(
-                                "{}#cpu@{clip}@{eval_t:.4}",
-                                Self::default_soldier_path()
-                            );
-                            if self.soldier_mesh_uploaded.as_deref() != Some(upload_key.as_str()) {
-                                let verts = skin.posed_vertices_at_clip(
-                                    &asset.verts,
-                                    &asset.indices,
-                                    clip,
-                                    eval_t,
+                                let upload_key = format!(
+                                    "{}#cpu#{h:016x}",
+                                    Self::resolve_default_soldier_path_with_base(base_dir)
                                 );
-                                renderer.replace_soldier_mesh(&verts, &asset.indices, None);
-                                self.soldier_mesh_uploaded = Some(upload_key);
+                                if self.soldier_mesh_uploaded.as_deref() != Some(upload_key.as_str()) {
+                                    let verts = skin.posed_vertices_with_mats(&asset.verts, mats);
+                                    renderer.replace_soldier_mesh(&verts, &asset.indices, None);
+                                    self.soldier_mesh_uploaded = Some(upload_key);
+                                }
                             }
                             Vec::new()
                         } else {
-                            let (poses, _stats) = crate::app_assets::evaluate_npc_state_poses(
-                                skin,
-                                &npc_states,
-                                self.anim_clock,
-                                self.mode.is_play(),
-                                override_t,
-                            );
-                            poses
+                            eval_poses
                         }
                     }
                     None => Vec::new(),

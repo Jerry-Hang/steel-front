@@ -103,6 +103,10 @@ pub struct PluginCtx<'a> {
     pub soldier_clips: Vec<String>,
     /// 与 `SimControl` 同步推进的当前动画时钟（秒）。
     pub anim_clock: f32,
+    /// `npc.focus <idx>` 请求按索引对准指定存活 NPC（不退出正常玩法仿真循环）。
+    pub npc_focus_idx: Option<usize>,
+    /// `render.shot <path>` 请求在本帧渲染结束后保存当前交换链 PNG 到指定路径。
+    pub shot_request: Option<String>,
 }
 
 impl<'a> PluginCtx<'a> {
@@ -141,6 +145,8 @@ impl<'a> PluginCtx<'a> {
             npc_states: Vec::new(),
             soldier_clips: Vec::new(),
             anim_clock: 0.0,
+            npc_focus_idx: None,
+            shot_request: None,
         }
     }
 
@@ -2737,6 +2743,45 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 ctx.soldier_clips.join(","),
                 ctx.anim_clock
             ))
+        },
+    );
+
+    reg.add_command(
+        "npc.focus",
+        "将自由相机对准第 i 个 NPC（仅切换观察视角，不中断仿真推进）：npc.focus [序号=0]",
+        |ctx, args| {
+            let idx: usize = args
+                .first()
+                .map(|s| s.parse::<usize>().map_err(|_| "NPC 序号必须是非负整数".to_string()))
+                .transpose()?
+                .unwrap_or(0);
+            if ctx.npc_states.is_empty() {
+                return Err("当前无存活 NPC".to_string());
+            }
+            if idx >= ctx.npc_states.len() {
+                return Err(format!("NPC 序号越界: {idx} >= {}", ctx.npc_states.len()));
+            }
+            ctx.npc_focus_idx = Some(idx);
+            Ok(format!("npc_focus #{idx} id={}", ctx.npc_states[idx].0))
+        },
+    );
+
+    reg.add_command(
+        "render.shot",
+        "请求在本帧渲染后截图保存为 PNG：render.shot <路径>",
+        |ctx, args| {
+            let raw = args.first().ok_or_else(|| "缺截图路径".to_string())?;
+            if raw.contains("..") || !raw.ends_with(".png") {
+                return Err("截图路径必须以 .png 结尾且不含 '..'".to_string());
+            }
+            if !(raw.starts_with("/tmp/")
+                || raw.starts_with("logs/")
+                || raw.starts_with("screenshots/"))
+            {
+                return Err("截图路径只允许落在 /tmp/、logs/ 或 screenshots/".to_string());
+            }
+            ctx.shot_request = Some((*raw).to_string());
+            Ok(format!("shot_queued {raw}"))
         },
     );
 

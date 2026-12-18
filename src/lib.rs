@@ -346,6 +346,10 @@ struct GameApp {
     shot_pending: Vec<f32>,
     /// 自动截图的计时起点（第一次渲染时锚定，见 `about_to_wait`）。
     shot_t0: Option<Instant>,
+    /// `render.shot <path>` 请求的单帧精确截图输出路径。
+    pending_shot: Option<std::path::PathBuf>,
+    /// 通过 `npc.focus` 或 `RV3D_NPC_CAM` 锁定的目标 NPC id（供 CPU 骨骼回退保持同姿态）。
+    focused_npc_id: Option<usize>,
     /// 致命错误的原因。**非 None 表示这次不是正常退出** ——
     /// 由 `event_loop.exit()` 只能走"正常"通道（`run_app` 返回 `Ok`），
     /// 所以致命路径必须额外把原因记在这里，循环结束后据此非零退出。
@@ -498,6 +502,8 @@ struct GameApp {
     resolution_explicit: bool,
     /// NPC 动画时钟（秒，每帧累加 delta_time；驱动步态/后坐相位）
     anim_clock: f32,
+    /// 逐 NPC 骨骼动画追踪器（AI 状态切换 `0.15s` 交叉淡入 + 稳态按状态缓存）。
+    npc_anim_tracker: app_assets::NpcAnimTracker,
     /// 上一帧存活 NPC 快照：id → (位置, 朝向, 阵营色)（尸体跟踪：本帧消失的 id 记入 corpses）
     last_npc_snapshot: std::collections::HashMap<usize, ([f32; 3], f32, [f32; 4])>,
     /// 上一帧 FPS（性能日志用）
@@ -726,6 +732,9 @@ impl ApplicationHandler for GameApp {
             if self.shot_pending.is_empty() {
                 log::info!("自动截图：全部时刻已到，停止检查");
             }
+        }
+        if let Some(path) = self.pending_shot.take() {
+            self.capture_screenshot_to(&path);
         }
         self.last_update_us = update_us;
         self.last_cycle_us = cycle_start.elapsed().as_micros() as u64;

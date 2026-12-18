@@ -133,6 +133,8 @@ impl GameApp {
         let mut pending_bakes = Vec::new();
         let mut pending_reloads = Vec::new();
         let mut pending_focus = None;
+        let mut pending_npc_focus = None;
+        let mut pending_shot = None;
         let mut pending_wave = None;
         if let Some(aipc) = self.aipc.as_mut() {
             // 先把要用的标量取出来（都是 Copy），避免同时借 `game` 的两块。
@@ -189,6 +191,8 @@ impl GameApp {
             let bakes = std::mem::take(&mut ctx.bake_requests);
             let reloads = std::mem::take(&mut ctx.reload_requests);
             pending_focus = std::mem::take(&mut ctx.focus_to);
+            pending_npc_focus = ctx.npc_focus_idx.take();
+            pending_shot = ctx.shot_request.take();
             pending_wave = std::mem::take(&mut ctx.wave_spawn);
             let proj_loaded = ctx.project_loaded;
             drop(ctx);
@@ -218,6 +222,10 @@ impl GameApp {
         self.apply_bake_requests(pending_bakes);
         self.apply_reload_requests(pending_reloads);
         self.apply_focus(pending_focus);
+        self.apply_npc_focus(pending_npc_focus);
+        if let Some(p) = pending_shot {
+            self.pending_shot = Some(std::path::PathBuf::from(p));
+        }
         if let Some(n) = pending_wave {
             self.game.force_wave(n);
         }
@@ -273,6 +281,8 @@ impl GameApp {
                 let bakes = std::mem::take(&mut ctx.bake_requests);
                 let reloads = std::mem::take(&mut ctx.reload_requests);
                 let focus = std::mem::take(&mut ctx.focus_to);
+                let npc_focus = ctx.npc_focus_idx.take();
+                let shot_req = ctx.shot_request.take();
                 let proj_loaded = ctx.project_loaded;
                 drop(ctx);
                 if proj_loaded {
@@ -282,6 +292,10 @@ impl GameApp {
                 self.apply_bake_requests(bakes);
                 self.apply_reload_requests(reloads);
                 self.apply_focus(focus);
+                self.apply_npc_focus(npc_focus);
+                if let Some(p) = shot_req {
+                    self.pending_shot = Some(std::path::PathBuf::from(p));
+                }
             }
         }
         // RV3D_NPC_CAM=<i>：把调试机位吸附到第 i 个 NPC 的斜前方（坐标由程序算）。
@@ -343,31 +357,8 @@ impl GameApp {
                 }
                 match self.game.npcs.get(i) {
                     Some(n) => {
-                        // **由程序挑一个不被墙挡的方向**：四个正交方向各 4m 做可站立判定，
-                        // 取第一个通过的。手算方向失败过 13 次，而判据本来就在引擎里
-                        // （`GameState::standable`，与单位能否移动同一条口径）。
-                        // 偏移量与 yaw 的对应：forward = (-sin, 0, -cos) ⇒ 相机在 +Z 看 -Z 时 yaw=0。
-                        const DIRS: [(f32, f32, f32); 4] = [
-                            (0.0, 4.0, 0.0),
-                            (0.0, -4.0, 180.0),
-                            (4.0, 0.0, 90.0),
-                            (-4.0, 0.0, -90.0),
-                        ];
+                        let (dx, dz, yaw) = Self::best_npc_vantage(&self.game, n.position);
                         let (bx, bz) = (n.position[0], n.position[2]);
-                        // 判据从"一个点"升级为"**一条线**"：沿 相机→NPC 线段均匀取 6 个采样点，
-                        // 全部可站立才接受该方向。只测相机那一格是不够的 —— 墙可以横在相机与
-                        // NPC 之间，相机站得再合法也看不见人（第 17 轮定位到的缺口）。
-                        let los_clear = |ox: f32, oz: f32| -> bool {
-                            (1..=6).all(|k| {
-                                let f = k as f32 / 7.0;
-                                self.game.standable(bx + ox * f, bz + oz * f)
-                            })
-                        };
-                        let (dx, dz, yaw) = DIRS
-                            .iter()
-                            .copied()
-                            .find(|(dx, dz, _)| los_clear(*dx, *dz))
-                            .unwrap_or((0.0, 4.0, 0.0));
                         self.camera
                             .set_flight_pos(glam::Vec3::new(bx + dx, n.position[1] + 1.6, bz + dz));
                         self.camera.yaw = yaw.to_radians();
@@ -1089,5 +1080,45 @@ impl GameApp {
         }
         self.camera.yaw = (-dx).atan2(-dz);
         self.camera.pitch = (dy / horiz).atan().clamp(-0.9, 0.9);
+    }
+
+    /// 挑一个沿相机→NPC 线段全程可站立且无遮挡的正交观察偏置 `(dx, dz, yaw_deg)`。
+    fn best_npc_vantage(game: &crate::engine::game::Game, pos: [f32; 3]) -> (f32, f32, f32) {
+        const DIRS: [(f32, f32, f32); 4] = [
+            (0.0, 4.0, 0.0),
+            (0.0, -4.0, 180.0),
+            (4.0, 0.0, 90.0),
+            (-4.0, 0.0, -90.0),
+        ];
+        let (bx, bz) = (pos[0], pos[2]);
+        let los_clear = |ox: f32, oz: f32| -> bool {
+            (1..=6).all(|k| {
+                let f = k as f32 / 7.0;
+                game.standable(bx + ox * f, bz + oz * f)
+            })
+        };
+        DIRS.iter()
+            .copied()
+            .find(|(dx, dz, _)| los_clear(*dx, *dz))
+            .unwrap_or((0.0, 4.0, 0.0))
+    }
+
+    /// 应用 `npc.focus <idx>` 请求：把自由相机摆到该 NPC 正前方并锁定焦点 id，但不退出正常仿真循环。
+    fn apply_npc_focus(&mut self, req: Option<usize>) {
+        let Some(idx) = req else {
+            return;
+        };
+        let Some(n) = self.game.npcs.get(idx) else {
+            return;
+        };
+        let pos = n.position;
+        self.focused_npc_id = Some(n.id);
+        let (dx, dz, yaw_deg) = Self::best_npc_vantage(&self.game, pos);
+        let eye = glam::Vec3::new(pos[0] + dx, pos[1] + 1.6, pos[2] + dz);
+        self.camera.mode = CameraMode::Flight;
+        self.camera.set_flight_pos(eye);
+        self.camera.yaw = yaw_deg.to_radians();
+        self.camera.pitch = 10.0_f32.to_radians();
+        self.game.cull_eye_override = Some(eye);
     }
 }
