@@ -134,6 +134,7 @@ impl GameApp {
         let mut pending_reloads = Vec::new();
         let mut pending_focus = None;
         let mut pending_npc_focus = None;
+        let mut pending_npc_state = None;
         let mut pending_shot = None;
         let mut pending_wave = None;
         if let Some(aipc) = self.aipc.as_mut() {
@@ -192,6 +193,7 @@ impl GameApp {
             let reloads = std::mem::take(&mut ctx.reload_requests);
             pending_focus = std::mem::take(&mut ctx.focus_to);
             pending_npc_focus = ctx.npc_focus_idx.take();
+            pending_npc_state = ctx.npc_state_req.take();
             pending_shot = ctx.shot_request.take();
             pending_wave = std::mem::take(&mut ctx.wave_spawn);
             let proj_loaded = ctx.project_loaded;
@@ -223,6 +225,7 @@ impl GameApp {
         self.apply_reload_requests(pending_reloads);
         self.apply_focus(pending_focus);
         self.apply_npc_focus(pending_npc_focus);
+        self.apply_npc_state(pending_npc_state);
         if let Some(p) = pending_shot {
             self.pending_shot = Some(std::path::PathBuf::from(p));
         }
@@ -282,6 +285,7 @@ impl GameApp {
                 let reloads = std::mem::take(&mut ctx.reload_requests);
                 let focus = std::mem::take(&mut ctx.focus_to);
                 let npc_focus = ctx.npc_focus_idx.take();
+                let npc_state = ctx.npc_state_req.take();
                 let shot_req = ctx.shot_request.take();
                 let proj_loaded = ctx.project_loaded;
                 drop(ctx);
@@ -293,6 +297,7 @@ impl GameApp {
                 self.apply_reload_requests(reloads);
                 self.apply_focus(focus);
                 self.apply_npc_focus(npc_focus);
+                self.apply_npc_state(npc_state);
                 if let Some(p) = shot_req {
                     self.pending_shot = Some(std::path::PathBuf::from(p));
                 }
@@ -1101,6 +1106,20 @@ impl GameApp {
             .copied()
             .find(|(dx, dz, _)| los_clear(*dx, *dz))
             .unwrap_or((0.0, 4.0, 0.0))
+    }
+
+    /// 应用 `npc.state <idx> <状态>`：只改这只 NPC 的状态机状态（预览/取证）。
+    /// 固定机位分支不跑 `game.update`，所以设定后保持；正常玩法下一帧 AI 仍按感知重算。
+    fn apply_npc_state(&mut self, req: Option<(usize, crate::engine::ai::NpcState)>) {
+        let Some((idx, state)) = req else {
+            return;
+        };
+        let Some(n) = self.game.npcs.get_mut(idx) else {
+            log::warn!("npc.state: 第 {idx} 只 NPC 不存在，请求忽略");
+            return;
+        };
+        n.state_machine.set_state(state);
+        log::info!("npc.state: 第 {idx} 只 (#{}) 状态置为 {:?}", n.id, state);
     }
 
     /// 应用 `npc.focus <idx>` 请求：把自由相机摆到该 NPC 正前方并锁定焦点 id，但不退出正常仿真循环。

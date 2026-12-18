@@ -8304,3 +8304,36 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - `AGENTS.md`：命令数/覆盖数更新、未结案 #1 重写为"默认已是带三 clip 的替身资产，仍待美术级模型"。实测 **58,968 B**（< 65,536 B）。
 
 - **并入远端后复核（2026-12-18）**：`git rebase origin/master` 到 12-15 复核轮（`8e379ad`，17 个提交）之上；冲突仅 `AGENTS.md`/`docs/PROGRESS.md`/`injections.txt`/`judge_claims_verified.txt` 四处的尾部追加，按"远端在前、第 16 批在后"合并，`AGENTS.md` 的统计行取远端侧后重算。合并树实测：`cargo build --release` 0 警告、`cargo test --release` **1175 passed（lib）+ 1（rdv）**、`claim_coverage 258/260`、生产命令 **73**（`grep -c add_command = 76`）、`cjk/commit_guard/judge_audit/spv_check` 全 OK；`tools/proof_soldier_walk.py` 在合并树上重跑 rc=0（三帧 t=0.1567/0.6567/1.1567，固定姿态 GPU/CPU 0/230400）。
+
+### 2026-12-18 第 17 批（士兵替身第 2 版 + 状态预览）：run 剪辑 / Chase→run / `npc.state` / 四态剧照
+
+- **资产**（`tools/blender/build_soldier_rig.py`，headless 重生成）：
+  - 新增 `run`（0.6s，30fps，帧 0..18 步 3）：腿摆 ±50°、躯干前倾 13°、手臂摆 ±42°，配合 0.055m 上下起伏；
+  - 局部调色板提亮（`_brighten`：FATIGUE/ARMOUR/HELMET ×1.55~1.65，SKIN ×1.2，BOOT/GUNMETAL/WOOD ×1.35~1.4）；
+    COLOR_0 线性均值 0.144 → 0.212；
+  - `glb_probe`：skins=1、joints=7、**clips=4**（idle 1.0 / walk 1.0 / **run 0.6** / aim 0.8，各 21 通道）、
+    单 mesh 单 primitive、**verts 1536 / tris 768**（顶点数比上一版 1564 略少，因为调色后相邻颜色合并）。
+- **状态映射**（`src/engine/anim.rs::select_npc_clip_for_state`）：`Idle→idle`、`Patrol→["walk","run"]`、
+  **`Chase→["run","walk"]`**、`Attack→aim`；缺 run 回退 walk、缺 walk 回退 run。
+  `npc_state_switches_animation_clip_and_freezes_on_pause` 扩断言（四 clip 下 Patrol=walk/Chase=run、缺一互退），
+  `inject_check` 复跑 **RED**；`npc_state_crossfade_smooths_transition_and_converges_to_target` 的收敛目标由 walk 改 run。
+  `default_soldier_rig_prefers_rig_falls_back_and_varies_clips` 改为 4 clip（含 run 0.6s、run 与 walk 的 t=0 姿态差 >0.05）。
+- **新命令 `npc.state <i> <Idle|Patrol|Chase|Attack>`**（插件命令表 → 74 条生产命令，`grep -c add_command = 77`）：
+  写 `ctx.npc_state_req` → `app_update::apply_npc_state` → `NpcStateMachine::set_state`（`ai.rs` 新增 `NpcState::from_name`）。
+  固定机位分支不跑 `game.update` ⇒ 设定后保持（预览用）；正常玩法下一帧 AI 仍按感知重算。
+  实测 AIPC：`npc.state 0 Chase` → `npc.dump 1` 得 `state=Chase clip=run fallback=false`；未知状态/越界序号均 ERR。
+  判据 `npc_state_command_sets_request_and_rejects_bad_args`（注入点 `// npc_state_cmd`）实跑 **RED**，已登记。
+- **四态剧照脚本 `tools/showcase_soldier.py`**（lead 新写）：
+  探针 `RV3D_NPC_CAM=0 RV3D_NPC_POS=1` 从日志取 NPC0 坐标 → 固定正面机位（x, y+1.25, z−2.2，yaw 180）+
+  `RV3D_SKIN_POSE_T=0.25` 钉死相位 + `sim.pause` → 逐态 `npc.state 0 <State>` → `render.shot` → `npc.dump 1` 校验 clip；
+  2x2 拼图写 `docs/showcase/soldier_states.png`（1280×772，688,853 B；**本地产物**，`*.png` 按 .gitignore 不入库）。
+  实测（5.7s）：Idle→idle、Patrol→walk、Chase→run、Attack→aim 全部 `fallback=false`；四图两两差异
+  8,921 / 11,947 / 12,152 / 17,069 / 14,759 / 20,676 px。负向：`RV3D_SOLDIER_GLB=tools/fixtures/skinned_bar.glb`
+  ⇒ 四态全 `clip=rigAction fallback=true` 且 `SHOWCASE FAIL` **rc=1**；缺二进制/依赖/AIPC 为 rc=2。
+- **观感排查记录**：近景正面机位里士兵偏暗，先试 `RV3D_NO_SHADOW=1` —— 区域均值 57.8 → 82.6，
+  说明主要暗源是**该机位正处在楼影里**，不是顶点色没生效（GLB COLOR_0 已实测从 0.144 → 0.212、近景同区域 55.9 → 57.8）。
+  调色只做一档提亮，不按阴影机位过调（太阳下会发白）。
+- **门禁**：`cargo build --release` 0 警告；`cargo test --release` **1176 passed（lib）+ 1（rdv）**；
+  `claim_coverage 259 / 261`；`cjk_cover` / `commit_guard` / `judge_audit`(+`--self-test`) / `spv_check` /
+  `inject_check --self-test` 全 OK；`proof_soldier_walk.py` 复跑 rc=0（固定姿态 GPU/CPU 0/230400）；
+  `repo_consistency` 在提交后复跑（新资产已入库）。

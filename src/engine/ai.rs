@@ -688,10 +688,28 @@ pub struct NpcStateMachine {
     state: NpcState,
 }
 
+impl NpcState {
+    /// 状态名解析（`npc.state` 命令与日志用；大小写不敏感）。
+    pub fn from_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "idle" => Some(NpcState::Idle),
+            "patrol" => Some(NpcState::Patrol),
+            "chase" => Some(NpcState::Chase),
+            "attack" => Some(NpcState::Attack),
+            _ => None,
+        }
+    }
+}
+
 impl NpcStateMachine {
     /// 新建状态机，初始为 `Idle`
     pub fn new() -> Self {
         Self { state: NpcState::Idle }
+    }
+
+    /// 直接设定状态（`npc.state` 预览/取证用）。下一轮 `update(perception)` 仍按感知重算。
+    pub fn set_state(&mut self, state: NpcState) {
+        self.state = state;
     }
 
     /// 当前状态

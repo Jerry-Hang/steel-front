@@ -269,3 +269,6 @@ stale_epoch_decision_is_not_committed | src/llm_cmd.rs |         if s.epoch != e
 # ── 2026-12-18 第 16 批（骨骼士兵替身资产 / 状态交叉淡入 / 取证脚本）──
 default_soldier_rig_prefers_rig_falls_back_and_varies_clips | src/app_assets.rs |     let prefer_rig = if true { // prefer_soldier_rig |     let prefer_rig = if false { // prefer_soldier_rig
 npc_state_crossfade_smooths_transition_and_converges_to_target | src/app_assets.rs |     if true { // crossfade_weight_norm |     if false { // crossfade_weight_norm
+
+# ── 2026-12-18 第 17 批（士兵 run 剪辑 / Chase→run / npc.state 预览）──
+npc_state_command_sets_request_and_rejects_bad_args | src/engine/plugin.rs |             let id = if true { // npc_state_cmd |             let id = if false { // npc_state_cmd

@@ -105,6 +105,9 @@ pub struct PluginCtx<'a> {
     pub anim_clock: f32,
     /// `npc.focus <idx>` 请求按索引对准指定存活 NPC（不退出正常玩法仿真循环）。
     pub npc_focus_idx: Option<usize>,
+    /// `npc.state <idx> <状态>` 请求直接设定某只 NPC 的 AI 状态（预览/取证用；固定机位分支
+    /// 不跑 `game.update`，设定后会保持；正常玩法下一帧 AI 仍按感知重算）。
+    pub npc_state_req: Option<(usize, crate::engine::ai::NpcState)>,
     /// `render.shot <path>` 请求在本帧渲染结束后保存当前交换链 PNG 到指定路径。
     pub shot_request: Option<String>,
 }
@@ -146,6 +149,7 @@ impl<'a> PluginCtx<'a> {
             soldier_clips: Vec::new(),
             anim_clock: 0.0,
             npc_focus_idx: None,
+            npc_state_req: None,
             shot_request: None,
         }
     }
@@ -2763,6 +2767,34 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             }
             ctx.npc_focus_idx = Some(idx);
             Ok(format!("npc_focus #{idx} id={}", ctx.npc_states[idx].0))
+        },
+    );
+
+    reg.add_command(
+        "npc.state",
+        "直接设定第 i 只 NPC 的 AI 状态（预览/取证；正常玩法会被感知重算）：npc.state <i> <Idle|Patrol|Chase|Attack>",
+        |ctx, args| {
+            let idx: usize = args
+                .first()
+                .ok_or_else(|| "缺 NPC 序号".to_string())?
+                .parse()
+                .map_err(|_| "NPC 序号必须是非负整数".to_string())?;
+            let raw = args.get(1).ok_or_else(|| "缺状态名".to_string())?;
+            let state = crate::engine::ai::NpcState::from_name(raw)
+                .ok_or_else(|| format!("未知状态: {raw}（可选 Idle/Patrol/Chase/Attack）"))?;
+            if ctx.npc_states.is_empty() {
+                return Err("当前无存活 NPC".to_string());
+            }
+            if idx >= ctx.npc_states.len() {
+                return Err(format!("NPC 序号越界: {idx} >= {}", ctx.npc_states.len()));
+            }
+            let id = if true { // npc_state_cmd
+                ctx.npc_state_req = Some((idx, state));
+                ctx.npc_states[idx].0
+            } else {
+                0
+            };
+            Ok(format!("npc_state #{idx} id={id} -> {state:?}"))
         },
     );
 
@@ -5491,8 +5523,8 @@ mod tests {
     }
 
     /// 🔴 第 15 批任务 1（NPC AI 状态驱动骨骼动画切换 + `sim.pause` 冻结 + `sim.step` 精确 1 帧）：
-    /// 1) 含 `idle`/`walk`/`aim` 剪辑时：`Idle -> "idle"`、`Patrol|Chase -> "walk"`、`Attack -> "aim"`，
-    ///    且仅含 `run` 时 `Patrol|Chase -> "run"`；单剪辑 GLB（`skinned_bar.glb` 的 `["rigAction"]`）不崩且回退首个 clip (`fallback=true`)；
+    /// 1) 含 `idle`/`walk`/`run`/`aim` 剪辑时：`Idle -> "idle"`、`Patrol -> "walk"`、`Chase -> "run"`、`Attack -> "aim"`；
+    ///    缺 `run` 时 `Chase -> "walk"`、缺 `walk` 时 `Patrol -> "run"`；单剪辑 GLB（`skinned_bar.glb` 的 `["rigAction"]`）不崩且回退首个 clip (`fallback=true`)；
     /// 2) `npc.dump` 在 `Idle -> Chase` 后输出的 `clip=` 字段真实变化（`idle` → `walk`）；
     /// 3) `sim.pause` 下连续两帧 `dump_lines` 同哈希且关节缓冲逐字节不变；`sim.step` 后时间推进恰好 `1/60s` 且骨骼缓冲变化。
     ///
@@ -5509,6 +5541,17 @@ mod tests {
 
         let run_clips = ["idle", "run", "aim"];
         assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Chase, &run_clips), ("run", false));
+
+        // 第 17 批：四 clip 齐备时 Patrol 用 walk、Chase 用 run（两者各有 fallback 到对方）。
+        let four_clips = ["idle", "walk", "run", "aim"];
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Patrol, &four_clips), ("walk", false));
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Chase, &four_clips), ("run", false));
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Idle, &four_clips), ("idle", false));
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Attack, &four_clips), ("aim", false));
+        let no_walk = ["idle", "run", "aim"];
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Patrol, &no_walk), ("run", false));
+        let no_run = ["idle", "walk", "aim"];
+        assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Chase, &no_run), ("walk", false));
 
         let fallback_clips = ["rigAction"];
         assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Chase, &fallback_clips), ("rigAction", true));
@@ -5546,6 +5589,39 @@ mod tests {
         assert!((dt_s - crate::engine::mode::FIXED_STEP_DT).abs() < 1e-6);
         let anim_after = ctx.scene.anim_of(ctx.scene.entity_at_index(0).unwrap()).unwrap().unwrap();
         assert!((anim_after.time - anim_before.time - crate::engine::mode::FIXED_STEP_DT).abs() < 1e-6);
+    }
+
+    /// 🔴 第 17 批（`npc.state` 状态预览命令）：
+    /// 1) `npc.state 0 Chase` 写入 `ctx.npc_state_req = Some((0, Chase))`，回执含 `npc_state #0 id=...`；
+    /// 2) 状态名大小写不敏感；未知状态 / 越界序号 / 无 NPC 一律 Err 且不写请求；
+    /// 3) `NpcStateMachine::set_state` 立即生效，随后 `update(默认感知)` 仍按感知重算（Attack→Idle）。
+    ///
+    /// 反向验证：把 `if true { // npc_state_cmd` 改成 `if false {` ⇒ 请求永不写入，第 1 条红。
+    #[test]
+    fn npc_state_command_sets_request_and_rejects_bad_args() {
+        use crate::engine::ai::{NpcPerception, NpcState, NpcStateMachine};
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(32);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        assert!(reg.run_command("npc.state", &["0", "Chase"], &mut ctx).is_err());
+        ctx.npc_states = vec![(7, NpcState::Idle), (8, NpcState::Idle)];
+        let ok = reg.run_command("npc.state", &["1", "chase"], &mut ctx).unwrap();
+        assert!(ok.contains("npc_state #1 id=8"), "{ok}");
+        assert_eq!(ctx.npc_state_req, Some((1, NpcState::Chase)));
+
+        ctx.npc_state_req = None;
+        assert!(reg.run_command("npc.state", &["2", "Chase"], &mut ctx).is_err());
+        assert!(reg.run_command("npc.state", &["0", "Bogus"], &mut ctx).is_err());
+        assert_eq!(ctx.npc_state_req, None);
+
+        let mut sm = NpcStateMachine::new();
+        sm.set_state(NpcState::Attack);
+        assert_eq!(sm.state(), NpcState::Attack);
+        let after = sm.update(NpcPerception::default());
+        assert_eq!(after, NpcState::Idle);
     }
 
     /// 🔴 第 15 批任务 2（`anim.list` 与检视面板 `anim` 行 / `ANIM+` 切换 clip / `T±` / 撤销）：

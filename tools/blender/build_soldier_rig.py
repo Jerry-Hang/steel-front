@@ -46,6 +46,29 @@ from build_soldier import (  # noqa: E402
     WOOD,
 )
 
+def _brighten(col, k):
+    """Palette readability lift for the in-engine rig (linear RGB, clamped).
+
+    The original `build_soldier.py` palette was tuned for a dusty, sunlit town;
+    in the engine at street level + shade it reads as a near-black silhouette
+    (see PROGRESS 2026-12-18 batch 17).  We keep the same hue family and only
+    lift the values so the uniform/armour/helmet stay distinguishable.
+    """
+    return [min(1.0, float(v) * k) for v in col[:3]]
+
+
+# Local palette (overrides the imported names for this generator only).
+FATIGUE = _brighten(FATIGUE, 1.55)
+FATIGUE_DARK = _brighten(FATIGUE_DARK, 1.55)
+ARMOUR = _brighten(ARMOUR, 1.65)
+ARMOUR_LIGHT = _brighten(ARMOUR_LIGHT, 1.6)
+HELMET = _brighten(HELMET, 1.6)
+WEBBING = _brighten(WEBBING, 1.5)
+SKIN = _brighten(SKIN, 1.2)
+BOOT = _brighten(BOOT, 1.35)
+GUNMETAL = _brighten(GUNMETAL, 1.4)
+WOOD = _brighten(WOOD, 1.4)
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 DEFAULT_OUT_DIR = os.path.join(REPO_ROOT, "assets", "soldier")
 FPS = 30
@@ -458,6 +481,54 @@ def key_pose_walk(arm, phase, frame):
     pb_arm_r.keyframe_insert("rotation_quaternion", frame=frame)
 
 
+def key_pose_run(arm, phase, frame):
+    """0.6 s run cycle: bigger stride than walk, forward torso lean, hard arm pump."""
+    c = math.cos(phase)
+    s = math.sin(phase)
+
+    pb_hips = arm.pose.bones["hips"]
+    pb_hips.location = world_loc_to_bone_loc(
+        arm, "hips", dz=0.055 * (0.5 - 0.5 * math.cos(2.0 * phase))
+    )
+    pb_hips.rotation_quaternion = world_rot_to_bone_quat(
+        arm, "hips", rz=math.radians(7.0 * c), rx=math.radians(4.0)
+    )
+    pb_hips.keyframe_insert("location", frame=frame)
+    pb_hips.keyframe_insert("rotation_quaternion", frame=frame)
+
+    pb_torso = arm.pose.bones["torso"]
+    pb_torso.rotation_quaternion = world_rot_to_bone_quat(
+        arm, "torso", rx=math.radians(13.0), rz=math.radians(-10.0 * c)
+    )
+    pb_torso.keyframe_insert("rotation_quaternion", frame=frame)
+
+    pb_head = arm.pose.bones["head"]
+    pb_head.rotation_quaternion = world_rot_to_bone_quat(
+        arm, "head", rx=math.radians(-8.0), rz=math.radians(4.0 * c)
+    )
+    pb_head.keyframe_insert("rotation_quaternion", frame=frame)
+
+    pb_leg_l = arm.pose.bones["leg_l"]
+    pb_leg_l.rotation_quaternion = world_rot_to_bone_quat(arm, "leg_l", rx=math.radians(50.0 * c))
+    pb_leg_l.keyframe_insert("rotation_quaternion", frame=frame)
+
+    pb_leg_r = arm.pose.bones["leg_r"]
+    pb_leg_r.rotation_quaternion = world_rot_to_bone_quat(arm, "leg_r", rx=math.radians(-50.0 * c))
+    pb_leg_r.keyframe_insert("rotation_quaternion", frame=frame)
+
+    pb_arm_l = arm.pose.bones["arm_l"]
+    pb_arm_l.rotation_quaternion = world_rot_to_bone_quat(
+        arm, "arm_l", rx=math.radians(-42.0 * c + 3.0 * s)
+    )
+    pb_arm_l.keyframe_insert("rotation_quaternion", frame=frame)
+
+    pb_arm_r = arm.pose.bones["arm_r"]
+    pb_arm_r.rotation_quaternion = world_rot_to_bone_quat(
+        arm, "arm_r", rx=math.radians(30.0 * c)
+    )
+    pb_arm_r.keyframe_insert("rotation_quaternion", frame=frame)
+
+
 def key_pose_aim(arm, phase, frame):
     sway = math.sin(phase)
     breath = math.cos(phase)
@@ -527,6 +598,7 @@ def main() -> int:
 
     d_idle, c_idle = add_nla_clip(arm, "idle", list(range(0, 31, 3)), key_pose_idle)
     d_walk, c_walk = add_nla_clip(arm, "walk", list(range(0, 31, 3)), key_pose_walk)
+    d_run, c_run = add_nla_clip(arm, "run", list(range(0, 19, 3)), key_pose_run)
     d_aim, c_aim = add_nla_clip(arm, "aim", list(range(0, 25, 3)), key_pose_aim)
 
     bpy.ops.object.select_all(action="DESELECT")
@@ -559,7 +631,8 @@ def main() -> int:
     verts = len(me.vertices)
     print(
         f"SOLDIER_RIG {name}: verts={verts} tris={tris} bones={len(BONE_SPECS)} "
-        f"clips=[idle({d_idle:.3f}s,{c_idle}fc), walk({d_walk:.3f}s,{c_walk}fc), aim({d_aim:.3f}s,{c_aim}fc)] "
+        f"clips=[idle({d_idle:.3f}s,{c_idle}fc), walk({d_walk:.3f}s,{c_walk}fc), "
+        f"run({d_run:.3f}s,{c_run}fc), aim({d_aim:.3f}s,{c_aim}fc)] "
         f"-> {out_path}"
     )
     return 0

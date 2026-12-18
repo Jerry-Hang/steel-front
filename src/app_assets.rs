@@ -963,9 +963,10 @@ mod tests {
         assert!(sd.bind_pose_error() < 1e-5, "bind_err={}", sd.bind_pose_error());
 
         let names = sd.clip_names();
-        assert_eq!(names, vec!["idle", "walk", "aim"]);
+        assert_eq!(names, vec!["idle", "walk", "run", "aim"]);
         assert!((sd.clip_channels("idle").1 - 1.0).abs() < 1e-4);
         assert!((sd.clip_channels("walk").1 - 1.0).abs() < 1e-4);
+        assert!((sd.clip_channels("run").1 - 0.6).abs() < 1e-4);
         assert!((sd.clip_channels("aim").1 - 0.8).abs() < 1e-4);
 
         let walk_t0 = sd.pose_matrices_for("walk", 0.0);
@@ -984,6 +985,10 @@ mod tests {
                 .fold(0.0f32, f32::max)
         };
         assert!(max_diff(&walk_t0, &walk_t05) > 0.25, "walk t=0 vs t=0.5 摆腿差异不足");
+        let run_t0 = sd.pose_matrices_for("run", 0.0);
+        let run_t03 = sd.pose_matrices_for("run", 0.3);
+        assert!(max_diff(&run_t0, &run_t03) > 0.25, "run t=0 vs t=0.3 摆腿差异不足");
+        assert!(max_diff(&run_t0, &walk_t0) > 0.05, "run 与 walk 的 t=0 姿态应不同");
         assert!(max_diff(&aim_t0, &idle_t0) > 0.2, "aim vs idle 抬枪差异不足");
 
         let mut buf = vec![0u8; crate::engine::renderer::SOLDIER_JOINT_BUF_BYTES as usize];
@@ -1010,7 +1015,7 @@ mod tests {
     /// 🔴 第 16 批任务 2（AI 状态切换 clip 在 0.15s 内平滑交叉淡入 + 权重归一 + 满 0.15s 无残留）：
     /// 1) 交叉混合权重和必须恒等于 1.0；
     /// 2) `Idle -> Chase` 同序列单步推进：开启 0.15s 淡入比硬切相邻帧最大关节矩阵位移显著更小；
-    /// 3) `sim.pause` 冻结混合进度；满 `>= 0.15s` 后与单独目标 clip 求值差异 `< 1e-6`。
+    /// 3) `sim.pause` 冻结混合进度；满 `>= 0.15s` 后与单独目标 clip（Chase→`run`）求值差异 `< 1e-6`。
     ///
     /// 反向验证：在 `src/app_assets.rs` 的 `normalized_crossfade_weights` 把 `if true { // crossfade_weight_norm`
     /// 改成 `if false { // crossfade_weight_norm` ⇒ 权重不再归一（和=0.5），混合结果缩小一半，本判据红。
@@ -1082,10 +1087,11 @@ mod tests {
             "0.15s 交叉淡入相邻帧跳变必须显著低于硬跳: blend={max_jump_blend:.4} vs hard={max_jump_hard:.4}"
         );
 
-        let (_, dur_walk) = sd.clip_channels("walk");
-        let standalone_walk =
-            sd.pose_matrices_for("walk", SoldierSkinData::eval_time(clock, 1.0, dur_walk));
-        let residual = max_pose_delta(&prev_b, &standalone_walk);
+        // 第 17 批起 `Chase -> "run"`（四 clip 齐备时），所以收敛目标取 run。
+        let (_, dur_run) = sd.clip_channels("run");
+        let standalone_run =
+            sd.pose_matrices_for("run", SoldierSkinData::eval_time(clock, 1.0, dur_run));
+        let residual = max_pose_delta(&prev_b, &standalone_run);
         assert!(
             residual < 1e-6,
             "满 0.15s 交叉淡入后必须无残留混合（期望 <1e-6，实际 {residual:.8}）"

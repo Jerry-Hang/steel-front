@@ -236,7 +236,7 @@ pub struct AnimationClip {
 
 /// 按 NPC AI 状态机挑选骨骼动画 clip 名；无对应 clip 时回退首个 clip 并标记 `fallback=true`。
 ///
-/// 状态映射：`Idle -> "idle"`、`Patrol|Chase -> "walk"`（或 `"run"`）、`Attack -> "aim"`。
+/// 状态映射：`Idle -> "idle"`、`Patrol -> "walk"`（无则 `"run"`）、`Chase -> "run"`（无则 `"walk"`）、`Attack -> "aim"`。
 pub fn select_npc_clip_for_state<'a>(
     state: crate::engine::ai::NpcState,
     clip_names: &[&'a str],
@@ -244,9 +244,8 @@ pub fn select_npc_clip_for_state<'a>(
     let preferred: &[&str] = if true { // npc_clip_state_switch
         match state {
             crate::engine::ai::NpcState::Idle => &["idle"],
-            crate::engine::ai::NpcState::Patrol | crate::engine::ai::NpcState::Chase => {
-                &["walk", "run"]
-            }
+            crate::engine::ai::NpcState::Patrol => &["walk", "run"],
+            crate::engine::ai::NpcState::Chase => &["run", "walk"],
             crate::engine::ai::NpcState::Attack => &["aim"],
         }
     } else {
