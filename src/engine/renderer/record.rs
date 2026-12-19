@@ -1526,7 +1526,15 @@ impl Renderer {
                 }
             }
         }
-        if self.pt_live_enabled && self.pt_resident.is_some() {
+        // 🥞 PT 分屏对比（RV3D_PT_SPLIT=<0..1>）：PT 只盖屏幕左侧 frac，右侧保留本帧光栅画面。
+        // 缺省 1.0 = 整帧 PT（旧行为）；0 = 完全跳过 PT（只有光栅）。
+        let pt_split = crate::syscfg::parse::<f32>("RV3D_PT_SPLIT").unwrap_or(1.0);
+        let (pt_src_x1, pt_dst_x1) = crate::engine::renderer::helpers::pt_split_rect(
+            self.pt_size.0,
+            self.swapchain_extent.width,
+            pt_split,
+        );
+        if self.pt_live_enabled && self.pt_resident.is_some() && pt_dst_x1 > 0 {
             let sw_img = self.swapchain_images[image_index as usize];
             // 与 init_pt_resident 创建的图像同尺寸（硬编码会与新分辨率错配）
             let (pw, ph) = self.pt_size;
@@ -1599,13 +1607,25 @@ impl Renderer {
                     .subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
                 self.device.cmd_pipeline_barrier(command_buffer, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[], &[], &[pt_bar2]);
                 // swapchain -> TRANSFER_DST
+                // 布局唯一真源：窗口态 = PRESENT_SRC_KHR；无头离屏 = TRANSFER_SRC_OPTIMAL（UR-10 的 PT 半边）。
+                // 分屏要**保住**本帧光栅画面 ⇒ 不能用 UNDEFINED 丢弃，必须从当前真实布局转过去。
+                let sw_layout = crate::engine::renderer::helpers::swapchain_final_layout(self.headless);
                 let sw_bar = vk::ImageMemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::NONE).dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                    .old_layout(vk::ImageLayout::UNDEFINED).new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .old_layout(sw_layout).new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
                     .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED).dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                     .image(sw_img)
                     .subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
-                self.device.cmd_pipeline_barrier(command_buffer, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[], &[], &[sw_bar]);
+                self.device.cmd_pipeline_barrier(
+                    command_buffer,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[sw_bar],
+                );
                 // blit PT -> swapchain
                 // 🔴 目标范围必须取**活的**交换链尺寸。这里曾写死 2560x1600，于是
                 // "默认窗口尺寸能跑、别的尺寸越界" —— 而默认尺寸正是平时跑验证用的那一个，
@@ -1616,14 +1636,14 @@ impl Renderer {
                 // 换个宽高比的窗口只会把 PT 参照画面拉伸，不会错位。
                 let blit = vk::ImageBlit::default()
                     .src_subresource(vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 })
-                    .src_offsets([vk::Offset3D { x: 0, y: 0, z: 0 }, vk::Offset3D { x: pw as i32, y: ph as i32, z: 1 }])
+                    .src_offsets([vk::Offset3D { x: 0, y: 0, z: 0 }, vk::Offset3D { x: pt_src_x1, y: ph as i32, z: 1 }])
                     .dst_subresource(vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 })
-                    .dst_offsets([vk::Offset3D { x: 0, y: 0, z: 0 }, vk::Offset3D { x: self.swapchain_extent.width as i32, y: self.swapchain_extent.height as i32, z: 1 }]);
+                    .dst_offsets([vk::Offset3D { x: 0, y: 0, z: 0 }, vk::Offset3D { x: pt_dst_x1, y: self.swapchain_extent.height as i32, z: 1 }]);
                 self.device.cmd_blit_image(command_buffer, self.pt_img, vk::ImageLayout::GENERAL, sw_img, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[blit], vk::Filter::NEAREST);
-                // swapchain -> PRESENT_SRC
+                // swapchain -> 本帧终态布局（窗口 PRESENT_SRC_KHR / 无头 TRANSFER_SRC_OPTIMAL）
                 let sw_back = vk::ImageMemoryBarrier::default()
                     .src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::MEMORY_READ)
-                    .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL).new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                    .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL).new_layout(sw_layout)
                     .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED).dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                     .image(sw_img)
                     .subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
@@ -1632,7 +1652,7 @@ impl Renderer {
                 if self.hud_render_pass != vk::RenderPass::null() && self.hud_vertex_count > 0 {
                     let hud_bar = vk::ImageMemoryBarrier::default()
                         .src_access_mask(vk::AccessFlags::MEMORY_READ).dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                        .old_layout(vk::ImageLayout::PRESENT_SRC_KHR).new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                        .old_layout(sw_layout).new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED).dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                         .image(sw_img)
                         .subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });

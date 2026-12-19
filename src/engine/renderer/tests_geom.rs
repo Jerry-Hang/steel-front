@@ -2971,7 +2971,7 @@ mod ground_field_tests {
 
 #[cfg(test)]
 mod headless_capture_tests {
-    use crate::engine::renderer::{parse_headless_size, swapchain_final_layout};
+    use crate::engine::renderer::{parse_headless_size, pt_split_rect, swapchain_final_layout};
 
     /// 无窗口离屏取值解析：缺省 1280×720、`WxH`/`W*H` 均可、越界夹紧。
     /// 反向验证：把缺省改成别的值、或去掉 clamp ⇒ 本判据红。
@@ -3005,6 +3005,28 @@ mod headless_capture_tests {
             swapchain_final_layout(true),
             ash::vk::ImageLayout::TRANSFER_SRC_OPTIMAL
         );
+    }
+
+    /// 🔴 第 20 批（PT/光栅分屏对比 `RV3D_PT_SPLIT`）：blit 的源/目标右边界按比例裁剪、不压扁，
+    /// 且全部取自活参数（非默认尺寸也要对，禁止写死 2560x1600）。
+    ///
+    /// 反向验证：把 `helpers.rs` 里 `let dst = if true { // pt_split_fraction` 改成 `if false {`
+    /// ⇒ dst 恒 0（不覆盖），半屏断言红。
+    #[test]
+    fn pt_split_rect_keeps_aspect_and_clamps() {
+        // 缺省/整屏：两个 x1 = 全宽（旧的整帧 PT 行为）
+        assert_eq!(pt_split_rect(640, 1280, 1.0), (640, 1280));
+        // 半屏：目标 640，源同比例取 320（不压扁）
+        assert_eq!(pt_split_rect(640, 1280, 0.5), (320, 640));
+        // 非默认尺寸 + 奇数取整
+        assert_eq!(pt_split_rect(1920, 1366, 0.5), (960, 683));
+        assert_eq!(pt_split_rect(2560, 1600, 0.25), (640, 400));
+        // 0 / 负 / 非有限 / 退化尺寸
+        assert_eq!(pt_split_rect(640, 1280, 0.0).1, 0);
+        assert_eq!(pt_split_rect(640, 1280, -1.0).1, 0);
+        assert_eq!(pt_split_rect(640, 1280, 2.0), (640, 1280));
+        assert_eq!(pt_split_rect(640, 1280, f32::NAN), (640, 1280));
+        assert_eq!(pt_split_rect(0, 1280, 0.5), (0, 0));
     }
 }
 

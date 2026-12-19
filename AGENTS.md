@@ -63,7 +63,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 261 / 共 263**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 262 / 共 264**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -285,6 +285,11 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
 
 **路径追踪（PT，默认关）**
 - 默认关 = "整帧替换光栅 + 1 spp 噪声大"，属调试/烘焙参照视图，**不是"命中没修"**；`RV3D_PT_LIVE=0` 强制关。
+- 🥞 **PT/光栅分屏对比**：`RV3D_PT_SPLIT=<0..1>`（缺省 1 = 整屏 PT 替换、0 = 只光栅、0.5 = 左半 PT + 右半本帧光栅，
+  源按同比例裁剪不压扁）。纯函数 `helpers::pt_split_rect`；分屏时交换链从 `swapchain_final_layout(headless)`
+  转 TRANSFER_DST（**不能用 UNDEFINED，会丢光栅画面**），blit 后按同一 helper 转回。
+- ⚠️ 本机（610M 核显）跑 PT 必须 `RV3D_PT_SIZE=640`：默认 PT 尺寸（窗口 2560×1600）实测
+  `VK_ERROR_DEVICE_LOST`（PT 计算太大）；PT 参照图的光栅侧格子里没有道具（道具三角 > 400000 时 BLAS 只含盒体）。
 - 采样种子**必须含帧索引**（`frameSeed*64+b`）；push constants 7×vec4=112B，`PtParams::pack` 与
   GLSL `PC{a..g}` 两处 `.size(112)` 必须同步；累积 barrier 用 `GENERAL→GENERAL`
   （`old_layout=UNDEFINED` = 累积白做且不报 VUID）；`pt_frame >= pt_spp_target` 停派发；
@@ -581,8 +586,9 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
 > 按"值不值得下一轮动手"排序。**没有 lead 的不要瞎猜。**
 
 1. **D12 士兵近距观感**：默认载入 `assets/soldier/soldier_rig.glb`（`tools/blender/build_soldier_rig.py` 生成；skin=1、7 骨骼、**idle/walk/run/aim 四 clip**（run 0.6s）、**2544 三角 / 1368 顶点**、1.84 m；**用 Blender 基本体建模**（bmesh UV 球 / 圆锥柱 / 倒角立方 + 平滑着色，不再是手摆四边形），配色按引擎观感提亮一档）。状态映射：`Idle→idle`、`Patrol→walk`、`Chase→run`、`Attack→aim`（缺 run/walk 互相回退）；0.15s 交叉淡入、有界 FK `<=4`/帧、`<=768` 实例、`sim.pause`/`sim.step` 同步。`npc.state <idx> <Idle|Patrol|Chase|Attack>` 只改状态机状态（固定机位下保持），`python3 tools/showcase_soldier.py` 出四态剧照 `docs/showcase/soldier_states.png`（2x2，clip 映射断言）；`python3 tools/proof_soldier_walk.py` 三帧取证 + 固定姿态 GPU/CPU 0 差异。**仍是程序化替身**（不是美术级角色模型）；换正式角色资产只需替换该 GLB（保持 skin + 四 clip 名）。
-2. **PT 与光栅同屏叠加未做**（现为整体替换）。**lead** = 像素重投影复用或运动自适应 spp；
-   `signature()` 分层（~0.5m/~3°/~0.01），**勿回退到 1mm**。PT 曝光已进 `config.rs`。
+2. **PT 与光栅同屏**：分屏对比已做（`RV3D_PT_SPLIT`，第 20 批）。**未做**：像素重投影复用或运动自适应 spp；
+   `signature()` 分层（~0.5m/~3°/~0.01），**勿回退到 1mm**。PT 曝光已进 `config.rs`；UR-10 的 PT 半边已收口，
+   `hud_render_pass` 的 headless finalLayout 仍按 PRESENT_SRC 写（剩余部分）。
 3. **联网**：UDP Input/Snapshot + 插值 + 超时 + 清理 + 重连已接线（`net.rs` 单测）；
    **双进程握手已验通**（`net_pair.sh`）；**S2 握手 + 会话恢复 + 快照增量压缩（SnapshotQ/D、SnapAck、Resume、InputAck）已实现并接线**（2026-12-15 复核更正旧条目）。
    **未做**：NAT 打洞真机、输入预测/回滚、真实两机实战场。

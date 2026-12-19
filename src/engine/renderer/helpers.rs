@@ -49,6 +49,26 @@ pub(crate) fn swapchain_final_layout(headless: bool) -> vk::ImageLayout {
     }
 }
 
+/// `RV3D_PT_SPLIT=<0..1>` 分屏对比：PT 画面只盖屏幕左侧 `frac`，右侧保留本帧光栅画面。
+/// 返回 `(src_x1, dst_x1)` = PT 图 / 交换链上 blit 区域的右边界；源按同比例裁剪（不压扁）。
+/// `dst_x1 == 0` = 不盖（只有光栅）；`frac >= 1`（缺省）= 两个 x1 都是全宽（旧的整帧 PT）。
+/// 所有尺寸来自活参数（**禁止写死像素**）；判据 = `pt_split_rect_keeps_aspect_and_clamps`。
+pub(crate) fn pt_split_rect(src_w: u32, dst_w: u32, frac: f32) -> (i32, i32) {
+    let f = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 1.0 };
+    let dst = if true { // pt_split_fraction
+        ((dst_w as f32) * f).round() as i32
+    } else {
+        0
+    };
+    let dst = dst.clamp(0, dst_w as i32);
+    if dst <= 0 || dst_w == 0 || src_w == 0 {
+        return (0, if src_w == 0 || dst_w == 0 { 0 } else { dst });
+    }
+    let src = (((src_w as f32) * (dst as f32 / dst_w as f32)).round() as i32)
+        .clamp(1, src_w as i32);
+    (src, dst)
+}
+
 /// `RV3D_NO_GROUND_TEX=1` 时关掉地面微细节层（`light_data.flags.w` 保持 0）。
 /// A/B 诊断门，与 `RV3D_NO_SHADOW` 同一套惯例。**读一次缓存住**：本函数在每帧构建
 /// 光照 UBO 的路径上，不该每帧 `getenv`。

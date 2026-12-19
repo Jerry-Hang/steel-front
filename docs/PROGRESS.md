@@ -8388,3 +8388,30 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **未做**：`EnginePlugin` trait / `plugins/<name>/plugin.toml` 清单（P7 剩余部分）；未做热重载（计划内明确不做）。
 - **门禁**：build 0 警告；test **1178 passed（lib）+ 1（rdv）**；claim_coverage **261/263**；
   cjk/commit_guard/judge_audit(+self-test)/spv_check 通过；生产命令仍 74（`grep -c add_command = 77`）。
+
+### 2026-12-19 第 20 批：PT / 光栅分屏对比（`RV3D_PT_SPLIT`）+ PT 路径 headless 布局收口
+
+- **背景**：未结案 #2 里 "PT 与光栅同屏叠加未做（现为整帧替换）"。PT 在 610M 核显上实测可跑
+  （`gpu-caps: VK_KHR_ray_query = true`，`RV3D_PT_LIVE=1 RV3D_PT_SIZE=640` 出图）。
+- **改法**：
+  - 新纯函数 `engine::renderer::helpers::pt_split_rect(src_w, dst_w, frac) -> (src_x1, dst_x1)`：
+    按比例算 PT blit 的源/目标右边界（源同比例裁剪不压扁）；`frac` 非有限按 1.0、<0 当 0、>1 夹 1；
+    `dst_x1==0` = 不覆盖。**全部取活参数**（禁止写死像素）。
+  - `record.rs` PT 上屏段：读 `RV3D_PT_SPLIT`（缺省 1.0 = 旧的整帧 PT）；`dst_x1==0` 时整段跳过（只有光栅）；
+    分屏时交换链屏障 old_layout 用 `swapchain_final_layout(self.headless)`（**不能 UNDEFINED，会丢弃本帧光栅**），
+    blit 的 src/dst 用 `pt_split_rect` 的 x1；blit 后 sw_back、以及 PT 之后 HUD overlay 屏障的 old_layout
+    都改 `swapchain_final_layout(self.headless)` —— 顺带把审查 **UR-10 的 PT 半边**收口
+    （headless PT 不再把非 swapchain 图写成 PRESENT_SRC_KHR）。`hud_render_pass` 的 finalLayout 仍写死
+    PRESENT_SRC（UR-10 剩余部分，未动）。
+- **判据**：`pt_split_rect_keeps_aspect_and_clamps`（注入点 `// pt_split_fraction`，实跑 RED 并登记）：
+  整屏/半屏/非默认尺寸 1920×1366、2560×1600 的比例取整、0/负/NaN/退化尺寸夹取。
+- **无头实测**（640×360，`RV3D_CAM=fly:0,1.6,0:0,0` 定机位 + `RV3D_NO_HUD=1` + `RV3D_PT_SIZE=640`）：
+  - 三模式截图：光栅 / 整屏 PT / 分屏 0.5；
+  - **分屏右半 vs 光栅右半 = 0 px 差异**（光栅画面原样保留）；
+  - 分屏左半 vs 整屏 PT 左半 = 2042 px（最大差 3，两次运行累积帧数不同带来的噪声）；
+  - 分屏左半 vs 光栅左半 = 115200 / 115200 px 不同（左半确实被 PT 替换）。
+- **环境记录**：本机 610M 核显上 PT 用默认尺寸（窗口 2560×1600 ⇒ `PT-RESIDENT: 2560x1560`）会
+  `VK_ERROR_DEVICE_LOST`（提交队列失败）；`RV3D_PT_SIZE=640` 正常。另：道具三角 > 400000 时 PT 的
+  BLAS 只含盒体（对照图的光栅侧有道具、PT 侧没有）。
+- **门禁**：build 0 警告；test **1179 passed（lib）+ 1（rdv）**；claim_coverage **262/264**；
+  cjk/commit_guard/judge_audit(+self-test)/spv_check 通过；生产命令不变（74）。

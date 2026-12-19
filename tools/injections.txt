@@ -276,3 +276,6 @@ npc_state_command_sets_request_and_rejects_bad_args | src/engine/plugin.rs |    
 # ── 2026-12-18 第 19 批（P7b 导入器插件化 / P7c 编辑器行扩展点）──
 importer_registry_dispatches_by_extension_and_lists_supported | src/engine/plugin.rs |             let importer = if true { // importer_dispatch_by_ext |             let importer = if false { // importer_dispatch_by_ext
 editor_rows_hook_appends_plugin_rows_to_inspector_panel | src/engine/plugin.rs |         if true { // editor_rows_hook |         if false { // editor_rows_hook
+
+# ── 2026-12-19 第 20 批（PT/光栅分屏对比 RV3D_PT_SPLIT）──
+pt_split_rect_keeps_aspect_and_clamps | src/engine/renderer/helpers.rs |     let dst = if true { // pt_split_fraction |     let dst = if false { // pt_split_fraction
