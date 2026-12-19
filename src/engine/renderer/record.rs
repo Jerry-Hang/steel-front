@@ -1175,8 +1175,9 @@ impl Renderer {
         //   场景图：主 pass resolve 的 `finalLayout` 已是 TRANSFER_SRC_OPTIMAL（见 init_render_pass）
         //   交换链：UNDEFINED → TRANSFER_DST → **PRESENT_SRC_KHR**
         //
-        // 🔴 必须把交换链**留回 PRESENT_SRC_KHR**：下游两处都假设它是这个布局 ——
-        //    磨砂玻璃那条路的 ① 屏障（`old_layout(PRESENT_SRC_KHR)`）、以及最终 present。
+        // 🔴 交换链必须留回**本帧终态布局**（`swapchain_final_layout(self.headless)`：
+        //    窗口 PRESENT_SRC_KHR / 无头 TRANSFER_SRC_OPTIMAL）：下游磨砂玻璃那条路 ① 屏障、
+        //    HUD 覆盖层与最终 present 都从同一个 helper 取（UR-10 收尾后不再各自写死）。
         //    PT 通路不关心（它自己的屏障用 `old_layout(UNDEFINED)`，因为 PT 覆盖整幅画面）。
         {
             let sw_img = self.swapchain_images[image_index as usize];
@@ -1302,7 +1303,7 @@ impl Renderer {
         // 为什么必须在这里、而且必须换 pass 画 HUD：主 pass 的 HUD 是画在 **MSAA 解析目标**
         // 上的，而"面板背后的画面"要么是它自己（同一 pass 内不能采样）、要么是那张 MSAA 图
         // （普通 sampler 不能采多采样图）。⇒ 唯一干净的做法 = 主 pass 结束（此时交换链已是
-        // 单采样、`finalLayout = PRESENT_SRC_KHR`）→ blit 出模糊图 → 用 **overlay HUD pass**
+        // 单采样、终态布局 = `swapchain_final_layout(self.headless)`）→ blit 出模糊图 → 用 **overlay HUD pass**
         // 把 HUD 画在模糊图之上。overlay pass 与它的 barrier 顺序**照抄 PT 通路**
         // （那条路已经跑了很久、VUID=0），raster 路径只是第一次走它。
         // ⚠️ 这一段**只负责产出模糊图**（供玻璃面板采样）。HUD 本身改由下面那段覆盖层画 ——
@@ -1322,10 +1323,14 @@ impl Renderer {
                 // 「离屏场景图 → 交换链」的 blit（TRANSFER）写入 ⇒ 本屏障的源阶段/源访问掩码
                 // 必须从 `COLOR_ATTACHMENT_OUTPUT / MEMORY_READ` 改成 `TRANSFER / TRANSFER_WRITE`，
                 // 否则同步范围对不上（原来那个组合是"主 pass 直接渲到交换链"时代的）。
+                // 🔴 UR-10 收尾（2026-12-19）：old_layout 取 `swapchain_final_layout(self.headless)`
+                // （窗口态 PRESENT_SRC_KHR；无头离屏 TRANSFER_SRC_OPTIMAL）—— 之前写死 PRESENT_SRC，
+                // 而无头下 StartMenu 的玻璃遮罩就触发这条屏障 ⇒ oldLayout 不匹配。
+                let sw_now = crate::engine::renderer::helpers::swapchain_final_layout(self.headless);
                 let to_src = vk::ImageMemoryBarrier::default()
                     .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
                     .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
-                    .old_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                    .old_layout(sw_now)
                     .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
                     .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                     .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
@@ -1440,7 +1445,9 @@ impl Renderer {
             };
             // 交换链此刻的布局取决于**上面那段跑没跑**：
             //   跑了（玻璃）⇒ 它停在 TRANSFER_SRC_OPTIMAL，上一次写是那次 blit 读
-            //   没跑        ⇒ 它停在 PRESENT_SRC_KHR，上一次写是本帧的升采样 blit
+            //   没跑        ⇒ 它是本帧终态布局 `swapchain_final_layout(self.headless)`
+            //                 （窗口 PRESENT_SRC_KHR / 无头 TRANSFER_SRC_OPTIMAL，UR-10 收尾），
+            //                 上一次写是本帧的升采样 blit
             let (from_layout, from_access) = if self.hud_has_glass && self.hud_vertex_count > 0 {
                 (
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
@@ -1448,7 +1455,7 @@ impl Renderer {
                 )
             } else {
                 (
-                    vk::ImageLayout::PRESENT_SRC_KHR,
+                    crate::engine::renderer::helpers::swapchain_final_layout(self.headless),
                     vk::AccessFlags::TRANSFER_WRITE,
                 )
             };

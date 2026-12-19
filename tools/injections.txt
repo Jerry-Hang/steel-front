@@ -283,3 +283,6 @@ pt_split_rect_keeps_aspect_and_clamps | src/engine/renderer/helpers.rs |     let
 # ── 2026-12-19 第 21 批（P7 收尾：EnginePlugin trait + plugin.toml 清单）──
 engine_plugin_trait_registers_and_rejects_duplicate_install | src/engine/plugin.rs |         if true { // install_runs_register |         if false { // install_runs_register
 plugin_manifest_controls_enablement_and_validates_declarations | src/engine/plugin.rs |     let enabled = if true { // manifest_enabled_gate |     let enabled = if false { // manifest_enabled_gate
+
+# ── 2026-12-19 第 22 批（UR-10 收尾：headless overlay/glass 布局收敛）──
+present_src_only_comes_from_swapchain_final_layout | src/engine/renderer/record.rs |                 let sw_now = crate::engine::renderer::helpers::swapchain_final_layout(self.headless); |                 let sw_now = vk::ImageLayout::PRESENT_SRC_KHR;

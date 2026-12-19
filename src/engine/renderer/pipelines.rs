@@ -1217,7 +1217,7 @@ impl Renderer {
     ///    已经把图手动转成了 `COLOR_ATTACHMENT_OPTIMAL` ⇒
     ///    `VUID-vkCmdBeginRenderPass-initialLayout-00900`（"初始布局必须等于当前布局"）。
     ///    现在声明成 `COLOR_ATTACHMENT_OPTIMAL`，与那次手动 barrier 对齐；
-    ///    `finalLayout` 仍是 `PRESENT_SRC_KHR`，由 render pass 自己做最后那次转换。
+    ///    `finalLayout` 取 `swapchain_final_layout(self.headless)`（UR-10 收尾，原来写死 PRESENT_SRC）。
     /// ② HUD 覆盖层以前**复用主 pass 的 `hud_pipeline`**（那是 MSAA 4x + 带深度附件的管线），
     ///    而 overlay pass 是 1 采样、无深度 ⇒ `VUID-vkCmdDraw-renderPass-02684`（管线与当前
     ///    render pass 不兼容 = UB）。现在单独建一条 `hud_overlay_pipeline`。
@@ -1234,7 +1234,11 @@ impl Renderer {
                 .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
                 .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
                 .initial_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
+                // 布局唯一真源（UR-10 收尾）：窗口态 PRESENT_SRC_KHR；无头离屏 TRANSFER_SRC_OPTIMAL
+                // （PRESENT_SRC_KHR 只允许用于交换链图像，无头那张是自建离屏图）。
+                .final_layout(crate::engine::renderer::helpers::swapchain_final_layout(
+                    self.headless,
+                ));
             let color_refs = [vk::AttachmentReference::default()
                 .attachment(0)
                 .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)];

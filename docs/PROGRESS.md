@@ -8445,3 +8445,30 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   judge_audit(+self-test)/spv_check 通过。首次全量跑踩了两条守卫（新模块 `std::fs` 未入白名单、注释里「审阅/逗」无字模）
   —— 换文案 + 白名单加两条带理由项，未加 `#[allow]`。
 - **未做（仍在后续）**：P7 清单「覆盖内置导入器」的能力（现为声明校验，不做插件覆盖）；其余候选见未结案清单。
+
+### 2026-12-19 第 22 批：UR-10 收尾（headless overlay / 磨砂玻璃布局收敛）+ 未结案联网条目去陈旧
+
+- **UR-10 剩余三处**（PT 半边第 20 批已收口）：
+  - `pipelines.rs::init_hud_overlay`：`hud_render_pass` 的附件 `final_layout` 从写死 `PRESENT_SRC_KHR`
+    改为 `helpers::swapchain_final_layout(self.headless)`（无头离屏图不是交换链图，写 PRESENT_SRC 非法）；
+  - `record.rs` 磨砂玻璃路径 ① 屏障 `old_layout` 从写死 `PRESENT_SRC_KHR` 改 `swapchain_final_layout(self.headless)`
+    （无头 + StartMenu 玻璃遮罩就触发这条屏障）；
+  - `record.rs` HUD overlay 的 `from_layout`（无玻璃分支）改同一 helper；顺带把三处旧注释对齐实况。
+  - 结果：renderer 生产代码里 `vk::ImageLayout::PRESENT_SRC_KHR` **只剩 helpers.rs 里那一行**
+    （`swapchain_final_layout` 的窗口分支）。
+- **判据** `present_src_only_comes_from_swapchain_final_layout`（新 `tests_vk.rs::overlay_layout_tests`）：
+  扫 `renderer_production_sources()` 非注释行，`PRESENT_SRC_KHR` 必须恰好 1 行；带检测器自检
+  （写死样本抓得到、注释不算、helper 不误判、扫描面必须含 `fn swapchain_final_layout`）。
+  注入 `record.rs` 的 `let sw_now = ...swapchain_final_layout(self.headless);` → 字面量
+  `vk::ImageLayout::PRESENT_SRC_KHR;` 实跑 **RED**（2 行），已登记 judge_claims_verified。
+- **无头实测 A/B**（960×540，本机无 Vulkan 验证层 ⇒ VUID 判据不适用）：
+  - StartMenu（不 AUTOSTART ⇒ 玻璃遮罩路径）改动前后都出图，图一致：不同像素 2.21%，>30 的只有 194px，
+    集中在 `PRESS ANY KEY TO START` 文字框（该行文字本来会闪烁）；`ERROR/VUID/panicked` 日志 0；
+  - `RV3D_AUTOSTART=1 RV3D_RENDER_SCALE=0.5`（HUD overlay 路径）改动前后都出图：不同 1.88%，
+    集中在 HUD 文字/帧率数字与模拟世界；HUD 边缘清晰（overlay 1:1）；日志 0 错。
+- **文档去陈旧**（AGENTS 未结案）：联网条目里"输入预测/回滚未做"已过时 —— 代码与 PROGRESS 续176/177 早做了
+  （`predict_plan`；`record_input`/`pending_log` + `replay_pending` 当误差参照不改本地物理；`InputAck` 裁剪），
+  改成已做；未结案只剩 NAT 打洞真机与真实两机战场。UR-10 从剩余清单移到已结案。
+- **门禁**：build 0 警告；test **1186 lib + 1(rdv)**（新判据；首次跑 cjk 守门抓出注释新字「盯」无字模，
+  换文案后过）；claim_coverage **265/267**；cjk/commit_guard/judge_audit(+self-test)/spv_check/inject_check self-test 通过。
+- **仍剩**：UR-12/14/15/18 错误路径泄漏、UR-19 PT 道具 key 缺内容、UR-16 CHUNK 槽位不变量（均 NEEDS-RUNTIME）。

@@ -991,4 +991,75 @@ fn idle_waits_without_a_timeout_are_counted_and_pinned() {
          新增的每一处都要能回答：为什么这一次可以无界地等？\
          （确有必要就更新这个基线，并在注释里写清理由。）"
     );
+
+
+}
+
+/// UR-10 收尾（2026-12-19）：headless 下 HUD overlay / 磨砂玻璃的布局一律走
+/// `helpers::swapchain_final_layout`；`PRESENT_SRC_KHR` 只许出现在那个 helper 里。
+#[cfg(test)]
+mod overlay_layout_tests {
+    use super::*;
+
+    fn overlay_is_comment(line: &str) -> bool {
+        let t = line.trim_start();
+        t.starts_with("//") || t.starts_with("/*") || t.starts_with('*')
+    }
+
+
+    /// 统计"非注释代码里出现 `PRESENT_SRC_KHR` 的行"（UR-10 收尾的扫描器）。
+    fn present_src_code_lines(src: &str) -> Vec<String> {
+        src.lines()
+            .filter(|l| !overlay_is_comment(l))
+            .filter(|l| l.contains("PRESENT_SRC_KHR"))
+            .map(|l| l.trim().to_string())
+            .collect()
+    }
+
+    /// 判据（UR-10 收尾）：**`PRESENT_SRC_KHR` 在 renderer 生产代码里只许出现一次** ——
+    /// 就是 `helpers::swapchain_final_layout` 里返回 `PRESENT_SRC_KHR` 的那一行。
+    /// 其它地方（HUD overlay 的旋转/终态、玻璃屏障、PT 屏障）一律走这个 helper：
+    /// 无头离屏图不是交换链图，把 `PRESENT_SRC_KHR` 写进它的屏障/render pass 终态就是
+    /// oldLayout/finalLayout 不匹配（本机无验证层，这条静态判据代它检查）。
+    ///
+    /// 反向验证：把 `record.rs` 里
+    /// `let sw_now = crate::engine::renderer::helpers::swapchain_final_layout(self.headless);`
+    /// 替换成 `let sw_now = vk::ImageLayout::PRESENT_SRC_KHR;` ⇒ 扫描得到 2 行，本判据红。
+    #[test]
+    fn present_src_only_comes_from_swapchain_final_layout() {
+        // 自检：检测器必须在样本上抓得到、且不把注释算进去
+        assert_eq!(
+            present_src_code_lines("let x = vk::ImageLayout::PRESENT_SRC_KHR;").len(),
+            1,
+            "自检失败：代码里写死的 PRESENT_SRC_KHR 没被抓到"
+        );
+        assert!(
+            present_src_code_lines("// 注释里提到 PRESENT_SRC_KHR 不算").is_empty(),
+            "自检失败：注释被误算成硬编码"
+        );
+        assert!(
+            present_src_code_lines("let x = swapchain_final_layout(headless);").is_empty(),
+            "自检失败：具名 helper 被误判"
+        );
+
+        let full = super::tests_support::renderer_production_sources();
+        assert!(
+            full.contains("fn swapchain_final_layout"),
+            "检查失效：生产源码扫描面里没有 helpers::swapchain_final_layout"
+        );
+        let lines = present_src_code_lines(&full);
+        assert_eq!(
+            lines.len(),
+            1,
+            "PRESENT_SRC_KHR 在 renderer 生产代码里必须只出现一次（helpers::swapchain_final_layout），\
+             实际 {} 行：{:?}",
+            lines.len(),
+            lines
+        );
+        assert!(
+            lines[0].contains("helpers::swapchain_final_layout") || lines[0].starts_with("vk::ImageLayout::PRESENT_SRC_KHR"),
+            "唯一那一行应是 helper 的返回值，实际：{}",
+            lines[0]
+        );
+    }
 }

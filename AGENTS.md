@@ -70,7 +70,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 264 / 共 266**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 265 / 共 267**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -594,13 +594,13 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
 
 1. **D12 士兵近距观感**：默认载入 `assets/soldier/soldier_rig.glb`（`tools/blender/build_soldier_rig.py` 生成；skin=1、7 骨骼、**idle/walk/run/aim 四 clip**（run 0.6s）、**2544 三角 / 1368 顶点**、1.84 m；**用 Blender 基本体建模**（bmesh UV 球 / 圆锥柱 / 倒角立方 + 平滑着色，不再是手摆四边形），配色按引擎观感提亮一档）。状态映射：`Idle→idle`、`Patrol→walk`、`Chase→run`、`Attack→aim`（缺 run/walk 互相回退）；0.15s 交叉淡入、有界 FK `<=4`/帧、`<=768` 实例、`sim.pause`/`sim.step` 同步。`npc.state <idx> <Idle|Patrol|Chase|Attack>` 只改状态机状态（固定机位下保持），`python3 tools/showcase_soldier.py` 出四态剧照 `docs/showcase/soldier_states.png`（2x2，clip 映射断言）；`python3 tools/proof_soldier_walk.py` 三帧取证 + 固定姿态 GPU/CPU 0 差异。**仍是程序化替身**（不是美术级角色模型）；换正式角色资产只需替换该 GLB（保持 skin + 四 clip 名）。
 2. **PT 与光栅同屏**：分屏对比已做（`RV3D_PT_SPLIT`，第 20 批）。**未做**：像素重投影复用或运动自适应 spp；
-   `signature()` 分层（~0.5m/~3°/~0.01），**勿回退到 1mm**。PT 曝光已进 `config.rs`；UR-10 的 PT 半边已收口，
-   `hud_render_pass` 的 headless finalLayout 仍按 PRESENT_SRC 写（剩余部分）。
+   `signature()` 分层（~0.5m/~3°/~0.01），**勿回退到 1mm**。PT 曝光已进 `config.rs`；UR-10 已全部收尾（第 20 批 PT 半边 + 第 22 批；见已结案）。
 3. **联网**：UDP Input/Snapshot + 插值 + 超时 + 清理 + 重连已接线（`net.rs` 单测）；
    **双进程握手已验通**（`net_pair.sh`）；**S2 握手 + 会话恢复 + 快照增量压缩（SnapshotQ/D、SnapAck、Resume、InputAck）已实现并接线**（2026-12-15 复核更正旧条目）。
-   **未做**：NAT 打洞真机、输入预测/回滚、真实两机实战场。
+   输入预测 + 回滚重放已接线（`predict_plan`；`record_input`/`pending_log` + `replay_pending` 当误差参照，
+   不改本地物理；`InputAck` 裁剪，2026-11-19 续177）。**未做**：NAT 打洞真机、真实两机实战场。
 4. **GLB `byteStride`**：已支持交错布局。⚠️ 读错时每个数**都是合法浮点数** ⇒ 凡"支持"都要补一条会红的测试。
-5. **渲染器在飞帧竞争 / 生命周期收尾（2026-12-15 复核）**：已修 HUD/地形 per-frame 缓冲、Drop 漏项、`queue_submit` 早退、`set_props` 失败态、PT 道具 stride/写序等（详见 `docs/PROGRESS.md` 2026-12-15 节）；**剩**：`UR-10` headless overlay/PT 布局假设、`UR-12/14/15/18` 错误路径泄漏、`UR-19` PT 道具 key 缺内容、`UR-16` CHUNK 槽位不变量——均 Medium/潜在且 NEEDS-RUNTIME（本机 Vulkan 验证层不可用）。
+5. **渲染器在飞帧竞争 / 生命周期收尾（2026-12-15 复核）**：已修 HUD/地形 per-frame 缓冲、Drop 漏项、`queue_submit` 早退、`set_props` 失败态、PT 道具 stride/写序等（详见 `docs/PROGRESS.md` 2026-12-15 节）；**剩**：`UR-12/14/15/18` 错误路径泄漏、`UR-19` PT 道具 key 缺内容、`UR-16` CHUNK 槽位不变量——均 Medium/潜在且 NEEDS-RUNTIME（本机 Vulkan 验证层不可用）。
 
 ### 已结案（一行一条，别再照旧条目找；细节见 `docs/PROGRESS.md`）
 
@@ -617,6 +617,11 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
   **且**战果 < 8；**红蓝阵营不对称**：噪声主导，结论撤回。
 - **PT 盒上限** 2048（一次分配 + 一次性告警）；**溢出**有 `warn_npc_cap_once`；**道具进阴影 pass** 已补
   （🔴 剔除用**光源**视锥）。
+- **UR-10 布局收敛（第 20/22 批）**：`swapchain_final_layout(headless)` 是交换链本帧终态布局唯一真源
+  （窗口 PRESENT_SRC_KHR / 无头离屏 TRANSFER_SRC_OPTIMAL）。PT blit/`sw_back`、`hud_render_pass.finalLayout`、
+  玻璃屏障 `old_layout`、overlay `from_layout` 全部取它（**`PRESENT_SRC_KHR` 只许出现在 helper 那一行**）；
+  判据 `present_src_only_comes_from_swapchain_final_layout`（注入 record.rs 写死 ⇒ 2 行 ⇒ 红）。
+  本机无 Vulkan 验证层，靠这条静态判据 + 无头玻璃/`RENDER_SCALE` 两模式出图检查。
 
 ## 教训清单（跨迭代去重合并）
 
