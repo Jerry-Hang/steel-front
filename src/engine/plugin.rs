@@ -269,6 +269,22 @@ impl PluginRegistry {
         }
     }
 
+    /// 安装一个同进程插件（P7）：先登记名字（同名重复安装 = 编程错误），再调它的 `register`。
+    ///
+    /// `register` 里用 `add_system` / `add_importer` / `add_command` / `add_editor_row` 注册内容；
+    /// 引擎真的调用它们（不做热重载、不做沙箱，见 `docs/ENGINE-PLAN.md` §5.1/§5.3）。
+    pub fn install(&mut self, plugin: &mut dyn EnginePlugin) {
+        assert!(
+            !self.plugins.iter().any(|p| *p == plugin.name()),
+            "插件重复安装：{}",
+            plugin.name()
+        );
+        self.add_plugin(plugin.name());
+        if true { // install_runs_register
+            plugin.register(self);
+        }
+    }
+
     /// 注册一个资产导入器（扩展名不带点；大小写不敏感；重复注册 = 编程错误）。
     pub fn add_importer(&mut self, ext: &'static str, func: ImporterFn) {
         assert!(
@@ -528,6 +544,31 @@ fn import_glb(ctx: &mut PluginCtx<'_>, args: &[&str]) -> Result<String, String> 
         info.bounds_max[2],
         ctx.scene.len()
     ))
+}
+
+/// 同进程插件（P7）：与引擎一起编译，启动时 `install` 一次；**不做热重载、不做沙箱**。
+///
+/// trait 只留 `name` + `register` 两件事 —— 每帧系统 = 在 `register` 里 `add_system`、
+/// 编辑器行 = `add_editor_row`、资产导入器 = `add_importer`，这些引擎都真的在调；
+/// 不在 trait 上再挂一层没接线的 `update` / `editor_ui`。
+pub trait EnginePlugin {
+    /// 唯一名字（`plugin.list` 与 `plugins/<name>/plugin.toml` 对得上）。
+    fn name(&self) -> &'static str;
+    /// 注册系统 / 导入器 / 命令 / 编辑器行；只在启动时调一次。
+    fn register(&mut self, reg: &mut PluginRegistry);
+}
+
+/// 内置 debug 插件（名字 `debug`）：编辑器与 AIPC 的全部命令 + `debug.tick` 系统 +
+/// 内置 glb 导入器 + `debug.sim` 编辑器行。
+pub struct DebugPlugin;
+
+impl EnginePlugin for DebugPlugin {
+    fn name(&self) -> &'static str {
+        "debug"
+    }
+    fn register(&mut self, reg: &mut PluginRegistry) {
+        register_debug_plugin(reg);
+    }
 }
 
 pub fn register_debug_plugin(reg: &mut PluginRegistry) {
@@ -2923,6 +2964,48 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     reg.add_command("plugin.list", "列出已注册插件与命令", |_ctx, _args| {
         Ok(String::from("SELF"))
     });
+}
+
+/// 启动安装内置插件：`plugins/<name>/plugin.toml` 的 `enabled` 决定装不装，
+/// 已装插件的 `commands` / `asset_types` 声明必须真的注册到了注册表里。
+///
+/// - 清单目录不存在 ⇒ 空清单 = 全部内置插件默认启用（向后兼容）；
+/// - 清单里写了未知的内置插件名 ⇒ Err（防止拼错名字以为禁用了某个插件）；
+/// - `enabled = false` ⇒ 不装该插件，也不做声明校验（它的命令本来就不该在表里）；
+/// - 声明校验失败 ⇒ Err（调用方按 fail-closed 丢弃整个半成品注册表）。
+pub fn install_builtin_plugins(
+    reg: &mut PluginRegistry,
+    plugins_dir: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    let manifests = crate::engine::plugin_manifest::load_manifests(plugins_dir)?;
+    for m in &manifests {
+        if m.name != "debug" {
+            return Err(format!(
+                "未知的内置插件名：{}（plugins/{}/plugin.toml）",
+                m.name, m.name
+            ));
+        }
+    }
+    let mut installed: Vec<String> = Vec::new();
+    let enabled = if true { // manifest_enabled_gate
+        manifests
+            .iter()
+            .find(|m| m.name == "debug")
+            .map(|m| m.enabled)
+            .unwrap_or(true)
+    } else {
+        true
+    };
+    if enabled {
+        reg.install(&mut DebugPlugin);
+        installed.push("debug".to_string());
+    }
+    for m in &manifests {
+        if m.enabled && installed.iter().any(|n| *n == m.name) {
+            crate::engine::plugin_manifest::validate_declaration(m, reg)?;
+        }
+    }
+    Ok(installed)
 }
 
 #[cfg(test)]
@@ -5984,5 +6067,141 @@ mod tests {
         assert_eq!(&lines[lines.len() - rows.len()..], rows.as_slice());
         assert!(lines.iter().any(|l| l == "plugrow ents=1"));
     }
+
+
+    struct MockTraitPlugin;
+    impl EnginePlugin for MockTraitPlugin {
+        fn name(&self) -> &'static str {
+            "mock_trait"
+        }
+        fn register(&mut self, reg: &mut PluginRegistry) {
+            reg.add_command("mock.ping", "mock 插件命令", |_ctx, _args| {
+                Ok("pong".to_string())
+            });
+        }
+    }
+
+    /// 🔴 第 21 批（P7 收尾 `EnginePlugin` trait）：`Registry::install` 登记名字并真的调 `register`。
+    /// 1) `install` 后 `plugin_names` 含该名字；2) 命令真能跑；3) 同名二次安装 panic。
+    ///
+    /// 反向验证：把 `plugin.rs` 里 `if true { // install_runs_register` 改成 `if false {`
+    /// ⇒ `register` 不被调用、命令不存在，本判据红。
+    #[test]
+    fn engine_plugin_trait_registers_and_rejects_duplicate_install() {
+        let mut reg = PluginRegistry::new();
+        reg.install(&mut DebugPlugin);
+        assert_eq!(reg.plugin_names(), &["debug"]);
+        reg.install(&mut MockTraitPlugin);
+        assert!(reg.plugin_names().contains(&"mock_trait"));
+
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(8);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        assert_eq!(
+            reg.run_command("mock.ping", &[], &mut ctx).unwrap(),
+            "pong"
+        );
+
+        let dup = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            reg.install(&mut MockTraitPlugin);
+        }));
+        assert!(dup.is_err(), "同名二次安装必须 panic");
+    }
+
+    /// 🔴 第 21 批（P7 收尾 清单 `plugins/<name>/plugin.toml`）：数据驱动启停 + 声明校验。
+    /// 1) 没有 plugins 目录 ⇒ 内置 debug 默认装上、命令可用；
+    /// 2) `enabled = false` ⇒ 不安装（plugin_names 空、命令连不上）；
+    /// 3) 声明了未注册的命令 / 未注册的资产类型 ⇒ Err 且都列出；
+    /// 4) 清单写未知的内置插件名 ⇒ Err（防止名字拼错以为禁用了）。
+    ///
+    /// 反向验证：把 `plugin.rs` 里 `let enabled = if true { // manifest_enabled_gate` 改成 `if false {`
+    /// ⇒ 禁用清单被无视、debug 照样装上，第 2 条红。
+    #[test]
+    fn plugin_manifest_controls_enablement_and_validates_declarations() {
+        let base = std::env::temp_dir().join(format!("sf_plugin_enable_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // 1) 没有清单目录 = 默认启用
+        let mut reg = PluginRegistry::new();
+        let names = install_builtin_plugins(&mut reg, &base.join("absent")).unwrap();
+        assert_eq!(names, vec!["debug".to_string()], "无清单时应默认装上内置插件");
+
+        // 2) enabled = false ⇒ 不装
+        let off = base.join("off");
+        std::fs::create_dir_all(off.join("debug")).unwrap();
+        std::fs::write(
+            off.join("debug/plugin.toml"),
+            "name = \"debug\"\nenabled = false\n",
+        )
+        .unwrap();
+        let mut reg = PluginRegistry::new();
+        let names = install_builtin_plugins(&mut reg, &off).unwrap();
+        assert!(names.is_empty(), "enabled=false 的插件不得安装");
+        assert!(reg.plugin_names().is_empty());
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(8);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        let e = reg
+            .run_command("scene.count", &[], &mut ctx)
+            .expect_err("没装 debug 插件时命令必须不存在");
+        assert!(e.contains("没有这条命令"), "{e}");
+
+        // 3) 声明校验：未注册命令 + 未注册资产类型 ⇒ Err 一次列全
+        let bad = base.join("bad");
+        std::fs::create_dir_all(bad.join("debug")).unwrap();
+        std::fs::write(
+            bad.join("debug/plugin.toml"),
+            "name = \"debug\"\ncommands = [\"no.such_cmd\"]\nasset_types = [\"obj\"]\n",
+        )
+        .unwrap();
+        let mut reg = PluginRegistry::new();
+        let err = install_builtin_plugins(&mut reg, &bad).unwrap_err();
+        assert!(
+            err.contains("no.such_cmd") && err.contains("资产类型 obj"),
+            "{err}"
+        );
+
+        // 4) 未知插件名
+        let unknown = base.join("unknown");
+        std::fs::create_dir_all(unknown.join("ghost")).unwrap();
+        std::fs::write(unknown.join("ghost/plugin.toml"), "name = \"ghost\"\n").unwrap();
+        let mut reg = PluginRegistry::new();
+        let err = install_builtin_plugins(&mut reg, &unknown).unwrap_err();
+        assert!(err.contains("ghost"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 仓库的 `plugins/debug/plugin.toml` 必须与内置 debug 插件当前注册面**逐项一致**
+    /// （命令全集 + 导入器扩展名）—— 加/删命令时清单要跟着改，否则这份数据驱动声明会过期说谎。
+    #[test]
+    fn debug_manifest_matches_registered_surface() {
+        let dir = std::path::Path::new("plugins");
+        let manifests = crate::engine::plugin_manifest::load_manifests(dir)
+            .expect("仓库 plugins/ 清单必须合法");
+        let m = manifests
+            .iter()
+            .find(|m| m.name == "debug")
+            .expect("仓库应有 plugins/debug/plugin.toml");
+        let mut reg = PluginRegistry::new();
+        install_builtin_plugins(&mut reg, dir).expect("仓库清单应可安装");
+        let mut reg_cmds: Vec<String> = reg.command_names().into_iter().map(str::to_string).collect();
+        reg_cmds.sort();
+        let mut man_cmds = m.commands.clone();
+        man_cmds.sort();
+        assert_eq!(
+            man_cmds, reg_cmds,
+            "plugins/debug/plugin.toml 的 commands 必须等于当前注册的全部命令（加/删命令要同步清单）"
+        );
+        let mut man_ext = m.asset_types.clone();
+        man_ext.sort();
+        assert_eq!(
+            man_ext,
+            vec!["glb".to_string()],
+            "plugins/debug/plugin.toml 的 asset_types 必须等于内置导入器扩展名"
+        );
+        assert!(m.enabled, "仓库的 debug 清单必须 enabled = true（默认启用）");
+    }
+
 
 }

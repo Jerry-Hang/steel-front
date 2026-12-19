@@ -81,7 +81,29 @@ impl GameApp {
         game.hud.quality_index = cfg.quality.min(2) as u8;
         // 插件注册表：内置调试插件先装上（`RV3D_PLUGIN_CMD` 与 `RV3D_PLUGIN_DIAG` 走它）。
         let mut plugins = crate::engine::plugin::PluginRegistry::new();
-        crate::engine::plugin::register_debug_plugin(&mut plugins);
+        // P7 清单：`plugins/<name>/plugin.toml` 的 enabled 决定装不装（RV3D_PLUGINS_DIR 可指到别处做启停实验）。
+        // 清单/声明有错 ⇒ **一个插件都不装**（fail-closed；半成品注册表丢弃重建）。
+        let plugins_dir = crate::syscfg::cfg("RV3D_PLUGINS_DIR")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                game.scene
+                    .project_base_dir()
+                    .map(|d| d.join("plugins"))
+                    .unwrap_or_else(|| std::path::PathBuf::from("plugins"))
+            });
+        match crate::engine::plugin::install_builtin_plugins(&mut plugins, &plugins_dir) {
+            Ok(names) => log::info!(
+                "plugins: 已安装 {:?}（清单目录 {}）",
+                names,
+                plugins_dir.display()
+            ),
+            Err(e) => {
+                log::error!("plugins: 清单错误 ⇒ fail-closed，一个插件都不装：{e}");
+                plugins = crate::engine::plugin::PluginRegistry::new();
+            }
+        }
         // AI 控制面：只有显式给了端口才监听（默认关，且只绑 127.0.0.1）。
         let aipc = match crate::syscfg::parse::<u16>("RV3D_AIPC") {
             Some(p) if p > 0 => match crate::engine::aipc::AiServer::start(p) {

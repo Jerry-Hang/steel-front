@@ -42,6 +42,7 @@ pub mod mode;
 pub mod objective;
 pub mod physics;
 pub mod plugin;
+pub mod plugin_manifest;
 pub mod procedural;
 pub mod props;
 pub mod ray_tracer;

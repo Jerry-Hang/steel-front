@@ -56,14 +56,21 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **插件扩展点（P7b/P7c，2026-12-18）**：`PluginRegistry::add_importer(ext, fn)` → `asset.import` 按扩展名分派
   （内置 `glb`；`plugin.list` 自描述含 `importers=[...] editor_rows=[...]`）；`add_editor_row(fn)` → 检视面板
   追加插件行（内置 `debug.sim`）。`PluginCtx.registry` 为空时 `asset.import` 显式报错（**不回退内置**）；
-  修 `panel_quads_with_stats` 无生产调用者时**标 `#[cfg(test)]` 而不是 `#[allow]`**。`EnginePlugin` trait /
-  `plugins/<name>/plugin.toml` 清单仍**未做**（扩展点先落，trait 后补）。
+  修 `panel_quads_with_stats` 无生产调用者时**标 `#[cfg(test)]` 而不是 `#[allow]`**。
+- **插件体系（P7 收尾，2026-12-19）**：`EnginePlugin { name, register }` + `Registry::install`（重名 panic）；
+  `plugins/<name>/plugin.toml`（`name`/`enabled`/`asset_types`/`commands`，零依赖严格解析，跨行数组）由
+  `install_builtin_plugins` 读取：`enabled=false` ⇒ 不装；**已装**插件的 `commands`/`asset_types` 声明必须真注册过
+  （拼错/过期 ⇒ Err）；清单/声明有错 ⇒ 启动 **fail-closed 一个插件都不装**（半成品注册表丢弃重建）。
+  仓库清单 `plugins/debug/plugin.toml` 列全 74 条命令（判据 `debug_manifest_matches_registered_surface` 盯同步）。
+  `RV3D_PLUGINS_DIR` 可指到别处做启停实验。不做热重载/沙箱；trait 不挂没接线的 update/editor_ui
+  （每帧系统与编辑器行走注册表 `add_system`/`add_editor_row`，引擎真的在调）。清单读取用 `std::fs` 并已进
+  `ALLOWED_STD_FS_READS`（不在 `assets/**`；Android 无此目录 ⇒ 空清单 = 默认启用）。
 - **分层**：`core ← engine ← {editor, game} ← app / aipc`；判据
   `engine_layer_does_not_grow_game_dependencies`（engine 不反向依赖 game，基线 0）。
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 262 / 共 264**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 264 / 共 266**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），

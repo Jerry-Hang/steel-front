@@ -279,3 +279,7 @@ editor_rows_hook_appends_plugin_rows_to_inspector_panel | src/engine/plugin.rs |
 
 # ── 2026-12-19 第 20 批（PT/光栅分屏对比 RV3D_PT_SPLIT）──
 pt_split_rect_keeps_aspect_and_clamps | src/engine/renderer/helpers.rs |     let dst = if true { // pt_split_fraction |     let dst = if false { // pt_split_fraction
+
+# ── 2026-12-19 第 21 批（P7 收尾：EnginePlugin trait + plugin.toml 清单）──
+engine_plugin_trait_registers_and_rejects_duplicate_install | src/engine/plugin.rs |         if true { // install_runs_register |         if false { // install_runs_register
+plugin_manifest_controls_enablement_and_validates_declarations | src/engine/plugin.rs |     let enabled = if true { // manifest_enabled_gate |     let enabled = if false { // manifest_enabled_gate

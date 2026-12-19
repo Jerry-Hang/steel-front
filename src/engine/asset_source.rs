@@ -641,6 +641,10 @@ mod asset_path_scan_tests {
         ("src/engine/plugin.rs", "std::fs::read_to_string(path)"),
         // 场景读回（引擎化 P3g）：用户数据，同 scene.save/load。
         ("src/engine/plugin.rs", "std::fs::read_to_string(&path[..])"),
+        // 插件清单（P7，第 21 批）：`plugins/<name>/plugin.toml` 是随仓库/工程发布的开发者配置，
+        // 不在 `assets/**` 里；Android 上没有这个目录 ⇒ 空清单（内置插件默认启用），与桌面无清单时一致。
+        ("src/engine/plugin_manifest.rs", "std::fs::read_dir(dir).map_err"),
+        ("src/engine/plugin_manifest.rs", "std::fs::read_to_string(&manifest_path)"),
         // 工程读回（第 5 批任务 2）：读用户工程文件，同 scene.save/load，不进随包资产。
         ("src/engine/scene_io.rs", "std::fs::read_to_string(path)"),
         // 工程导出前非空检查（第 9 批任务 3）：检查用户指定导出目录，同 scene.save/load，不进随包资产。

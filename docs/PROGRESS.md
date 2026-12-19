@@ -8415,3 +8415,33 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   BLAS 只含盒体（对照图的光栅侧有道具、PT 侧没有）。
 - **门禁**：build 0 警告；test **1179 passed（lib）+ 1（rdv）**；claim_coverage **262/264**；
   cjk/commit_guard/judge_audit(+self-test)/spv_check 通过；生产命令不变（74）。
+
+### 2026-12-19 第 21 批：P7 收尾 —— `EnginePlugin` trait + `plugins/<name>/plugin.toml` 清单
+
+- **trait**（`src/engine/plugin.rs`）：`pub trait EnginePlugin { name() -> &'static str; register(&mut self, reg: &mut PluginRegistry) }`
+  + `Registry::install(&mut dyn EnginePlugin)`（先断言不重名 → `add_plugin(name)` → `register(self)`；
+  `register_debug_plugin` 里 `add_plugin` 幂等，老入口照旧可用）；内置 `DebugPlugin`（name `debug`，register 调
+  `register_debug_plugin`）。trait 只留 name+register —— 系统/编辑器行/导入器走注册表 `add_system`/`add_editor_row`/
+  `add_importer`（引擎真在调），**不在 trait 上挂没接线的 `update`/`editor_ui`**。
+- **清单**（新文件 `src/engine/plugin_manifest.rs`，零依赖严格子集解析）：`plugins/<name>/plugin.toml`
+  字段 `name`（必填，与目录名一致）/`enabled`（缺省 true）/`asset_types`/`commands`（字符串数组，可跨行 + 行内注释 +
+  尾逗号）；未知键/缺 name/类型错/重复键/一行两条/转义/不闭合 ⇒ 带行号 Err；CRLF 支持。`load_manifests(dir)`：
+  目录不存在 ⇒ 空（默认启用）；子目录缺 plugin.toml 或 name 与目录名不一致 ⇒ Err。`validate_declaration`：
+  `commands` 每个名字必须在命令表、`asset_types` 每个扩展名必须在导入器表（缺失项一次列全）。
+- **启动**：`install_builtin_plugins(reg, dir)` —— 清单写未知内置插件名 ⇒ Err；`enabled=false` ⇒ 不装也不校验；
+  装上后校验声明；`app_init.rs` 读 `RV3D_PLUGINS_DIR`（缺省 `<项目目录或 cwd>/plugins`），**任何 Err ⇒ 丢弃半成品
+  注册表重建（fail-closed，一个插件都不装）**并 log error。仓库 `plugins/debug/plugin.toml` 已入库（74 条命令 + glb）。
+- **判据**：
+  - `engine_plugin_trait_registers_and_rejects_duplicate_install`（注入 `// install_runs_register`，实跑 RED 登记）；
+  - `plugin_manifest_controls_enablement_and_validates_declarations`（注入 `// manifest_enabled_gate`，实跑 RED 登记）：
+    无清单默认装、`enabled=false` 不装且命令「没有这条命令」、未注册命令+未注册资产类型 Err、未知插件名 Err；
+  - `debug_manifest_matches_registered_surface`：仓库清单的命令全集与 `command_names()` 逐项相等、asset_types 等于
+    `["glb"]`、enabled=true（加/删命令忘了改清单就红）；
+  - plugin_manifest 自带 3 条解析/目录测试（无"反向验证"声称）。
+- **真机无头 AIPC**：默认 ⇒ log `plugins: 已安装 ["debug"]（清单目录 plugins）`、`scene.count` OK entities=257、
+  `plugin.list` OK；`RV3D_PLUGINS_DIR=/tmp/p21_off`（enabled=false）⇒ `已安装 []`、`scene.count`/`plugin.list` 都
+  `ERR 没有这条命令`；`RV3D_PLUGINS_DIR=/tmp/p21_bad`（声明 no.such_cmd）⇒ log error fail-closed、命令都没有。
+- **闸门**：build 0 警告；test **1185 passed（lib）+ 1（rdv）**；claim_coverage **264/266**；cjk/commit_guard/
+  judge_audit(+self-test)/spv_check 通过。首次全量跑踩了两条守卫（新模块 `std::fs` 未入白名单、注释里「审阅/逗」无字模）
+  —— 换文案 + 白名单加两条带理由项，未加 `#[allow]`。
+- **未做（仍在后续）**：P7 清单「覆盖内置导入器」的能力（现为声明校验，不做插件覆盖）；其余候选见未结案清单。
