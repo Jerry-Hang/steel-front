@@ -2169,10 +2169,10 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "scene.set_transform",
-        "设置指定实体位置与朝向：scene.set_transform <id> <x> <y> <z> [yaw]",
+        "设置指定实体位置/朝向/缩放：scene.set_transform <id> <x> <y> <z> [yaw] [sx sy sz]",
         |ctx, args| {
-            if args.len() < 4 {
-                return Err("参数不足：需要 id x y z [yaw]".to_string());
+            if !matches!(args.len(), 4 | 5 | 8) {
+                return Err("用法：scene.set_transform <id> <x> <y> <z> [yaw] [sx sy sz]".to_string());
             }
             let raw_id = args[0].trim().trim_start_matches('#');
             let idx: usize = raw_id
@@ -2208,21 +2208,44 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             } else {
                 local.rotation
             };
+            // 8 参数形式带逐轴缩放（检视面板 SX/SY/SZ 数值编辑用）；5 参数时 scale 保持不变。
+            let scale = if args.len() == 8 {
+                let mut sc = [0.0f32; 3];
+                for i in 0..3 {
+                    let v: f32 = args[5 + i]
+                        .parse()
+                        .map_err(|_| format!("scale 分量不是数字：{}", args[5 + i]))?;
+                    if !v.is_finite() || v <= 0.0 {
+                        return Err(format!("scale 必须为正有限数：{}", args[5 + i]));
+                    }
+                    sc[i] = v;
+                }
+                glam::Vec3::new(sc[0], sc[1], sc[2])
+            } else {
+                local.scale
+            };
             ctx.scene
                 .set_local(
                     id,
                     crate::engine::scene::Transform {
                         translation: glam::Vec3::new(xyz[0], xyz[1], xyz[2]),
                         rotation,
-                        scale: local.scale,
+                        scale,
                     },
                 )
                 .map_err(|_| "写回变换失败".to_string())?;
             let (yaw_now, _, _) = rotation.to_euler(glam::EulerRot::YXZ);
-            Ok(format!(
-                "transform #{idx} pos=({:.3},{:.3},{:.3}) yaw={yaw_now:.3}",
-                xyz[0], xyz[1], xyz[2]
-            ))
+            if args.len() == 8 {
+                Ok(format!(
+                    "transform #{idx} pos=({:.3},{:.3},{:.3}) yaw={yaw_now:.3} scale=({:.3},{:.3},{:.3})",
+                    xyz[0], xyz[1], xyz[2], scale.x, scale.y, scale.z
+                ))
+            } else {
+                Ok(format!(
+                    "transform #{idx} pos=({:.3},{:.3},{:.3}) yaw={yaw_now:.3}",
+                    xyz[0], xyz[1], xyz[2]
+                ))
+            }
         },
     );
     reg.add_command(
@@ -6203,5 +6226,112 @@ mod tests {
         assert!(m.enabled, "仓库的 debug 清单必须 enabled = true（默认启用）");
     }
 
+
+
+    /// 🔴 第 25 批（E3 工具化：检视面板可编辑缩放）：
+    /// 1) `InspectorField` 循环包含 ScaleX/ScaleY/ScaleZ（label SX/SY/SZ）；
+    /// 2) `build_set_transform_args_for_field` 对缩放字段生成 8 参数（id x y z yaw sx sy sz）→
+    ///    `scene.set_transform` 逐轴写回 `Transform.scale`；`field_value` 能读回缩放；
+    /// 3) 5 参数 `scene.set_transform` 保持 scale 不变；
+    /// 4) 非正 / NaN 缩放（命令与 builder）一律拒绝；
+    /// 5) 检视面板 16 行，末行显示 `scale x y z`（旧索引 0..14 不动）。
+    ///
+    /// 反向验证：把 `editor.rs` 里的 `if true { // inspector_scale_args` 改成 `if false {`
+    /// ⇒ builder 不再附带 sx sy sz，`scene.set_transform` 只收到 5 个参数，scale 不变，本判据红。
+    #[test]
+    fn inspector_scale_fields_edit_transform_scale_through_set_transform() {
+        use crate::engine::editor::{
+            build_set_transform_args_for_field, inspector_lines, InspectorField,
+            InspectorNumericEdit,
+        };
+        use crate::engine::scene::Transform;
+
+        // 1) 字段循环
+        let mut f = InspectorField::PosX;
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            seen.push(f);
+            f = f.next();
+        }
+        assert_eq!(
+            seen,
+            vec![
+                InspectorField::PosX,
+                InspectorField::PosY,
+                InspectorField::PosZ,
+                InspectorField::Yaw,
+                InspectorField::ScaleX,
+                InspectorField::ScaleY,
+                InspectorField::ScaleZ
+            ]
+        );
+        assert_eq!(f, InspectorField::PosX, "7 步后回到 PosX");
+        assert_eq!(InspectorField::ScaleX.label(), "SX");
+        assert_eq!(InspectorField::ScaleY.label(), "SY");
+        assert_eq!(InspectorField::ScaleZ.label(), "SZ");
+
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let e = scene.spawn(None, Transform::IDENTITY);
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        // 2) builder：ScaleY → 8 参数；命令写回 scale (1, 2.5, 1)
+        let args = build_set_transform_args_for_field(ctx.scene, e, InspectorField::ScaleY, 2.5)
+            .expect("缩放字段应能生成参数");
+        assert_eq!(
+            args.len(),
+            8,
+            "缩放字段应是 8 参数（id x y z yaw sx sy sz）：{args:?}"
+        );
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        reg.run_command("scene.set_transform", &argv, &mut ctx).unwrap();
+        let sc = ctx.scene.local(e).unwrap().scale;
+        assert!(
+            (sc - glam::Vec3::new(1.0, 2.5, 1.0)).length() < 1e-6,
+            "{sc:?}"
+        );
+        assert_eq!(
+            InspectorNumericEdit::field_value(ctx.scene, e, InspectorField::ScaleY),
+            Some(2.5)
+        );
+
+        // 3) 5 参数调用保持 scale 不变
+        reg.run_command(
+            "scene.set_transform",
+            &["0", "1.0", "2.0", "3.0", "0.5"],
+            &mut ctx,
+        )
+        .unwrap();
+        assert!(
+            (ctx.scene.local(e).unwrap().scale - glam::Vec3::new(1.0, 2.5, 1.0)).length() < 1e-6
+        );
+
+        // 4) 非正 / NaN 缩放拒绝（命令）
+        for bad in [
+            vec!["0", "0", "0", "0", "0", "0", "1", "1"],
+            vec!["0", "0", "0", "0", "0", "1", "-1", "1"],
+            vec!["0", "0", "0", "0", "0", "1", "NaN", "1"],
+        ] {
+            let r = reg.run_command("scene.set_transform", &bad, &mut ctx);
+            assert!(r.is_err(), "{bad:?} 必须被拒");
+        }
+        // builder 也拒绝非正缩放
+        assert!(
+            build_set_transform_args_for_field(ctx.scene, e, InspectorField::ScaleX, 0.0).is_err()
+        );
+        assert!(
+            build_set_transform_args_for_field(ctx.scene, e, InspectorField::ScaleX, -2.0).is_err()
+        );
+        assert!(
+            (ctx.scene.local(e).unwrap().scale - glam::Vec3::new(1.0, 2.5, 1.0)).length() < 1e-6
+        );
+
+        // 5) 检视面板：16 行，末行是 scale
+        let lines = inspector_lines(ctx.scene, Some(e));
+        assert_eq!(lines.len(), 16, "{lines:?}");
+        assert_eq!(lines[15], "scale 1.000 2.500 1.000");
+    }
 
 }

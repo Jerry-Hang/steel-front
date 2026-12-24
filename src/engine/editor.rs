@@ -728,6 +728,10 @@ pub fn inspector_lines_with_edit(
         Ok(Some(a)) => format!("anim {} {:.2} x{:.2}", a.clip, a.time, a.speed),
         _ => "anim -".to_string(),
     };
+    let scale_line = format!(
+        "scale {:.3} {:.3} {:.3}",
+        local.scale.x, local.scale.y, local.scale.z
+    );
     vec![
         format!("#{}", scene.index_of(id)),
         format!("pos {:.3} {:.3} {:.3}", t.x, t.y, t.z),
@@ -759,6 +763,7 @@ pub fn inspector_lines_with_edit(
         edit_line,
         beh_line,
         anim_line,
+        scale_line,
     ]
 }
 
@@ -806,6 +811,9 @@ pub enum InspectorField {
     PosY,
     PosZ,
     Yaw,
+    ScaleX,
+    ScaleY,
+    ScaleZ,
 }
 
 impl InspectorField {
@@ -814,7 +822,10 @@ impl InspectorField {
             Self::PosX => Self::PosY,
             Self::PosY => Self::PosZ,
             Self::PosZ => Self::Yaw,
-            Self::Yaw => Self::PosX,
+            Self::Yaw => Self::ScaleX,
+            Self::ScaleX => Self::ScaleY,
+            Self::ScaleY => Self::ScaleZ,
+            Self::ScaleZ => Self::PosX,
         }
     }
 
@@ -824,6 +835,9 @@ impl InspectorField {
             Self::PosY => "Y",
             Self::PosZ => "Z",
             Self::Yaw => "YAW",
+            Self::ScaleX => "SX",
+            Self::ScaleY => "SY",
+            Self::ScaleZ => "SZ",
         }
     }
 }
@@ -855,6 +869,9 @@ impl InspectorNumericEdit {
             InspectorField::PosY => local.translation.y,
             InspectorField::PosZ => local.translation.z,
             InspectorField::Yaw => yaw,
+            InspectorField::ScaleX => local.scale.x,
+            InspectorField::ScaleY => local.scale.y,
+            InspectorField::ScaleZ => local.scale.z,
         })
     }
 
@@ -901,26 +918,53 @@ pub fn build_set_transform_args_for_field(
     id: EntityId,
     field: InspectorField,
     value: f32,
-) -> Result<[String; 5], String> {
+) -> Result<Vec<String>, String> {
     if !value.is_finite() {
         return Err("输入数值必须有限".to_string());
     }
     let local = scene.local(id).map_err(|_| "选中实体句柄失效".to_string())?;
     let (mut yaw, _, _) = local.rotation.to_euler(glam::EulerRot::YXZ);
     let mut pos = local.translation;
+    let mut scale = local.scale;
     match field {
         InspectorField::PosX => pos.x = value,
         InspectorField::PosY => pos.y = value,
         InspectorField::PosZ => pos.z = value,
         InspectorField::Yaw => yaw = value,
+        InspectorField::ScaleX => scale.x = value,
+        InspectorField::ScaleY => scale.y = value,
+        InspectorField::ScaleZ => scale.z = value,
     }
-    Ok([
+    let mut out = vec![
         scene.index_of(id).to_string(),
         pos.x.to_string(),
         pos.y.to_string(),
         pos.z.to_string(),
         yaw.to_string(),
-    ])
+    ];
+    let scale_field = matches!(
+        field,
+        InspectorField::ScaleX | InspectorField::ScaleY | InspectorField::ScaleZ
+    );
+    if scale_field
+        && (!scale.x.is_finite()
+            || !scale.y.is_finite()
+            || !scale.z.is_finite()
+            || scale.x <= 0.0
+            || scale.y <= 0.0
+            || scale.z <= 0.0)
+    {
+        return Err("缩放必须为正有限数".to_string());
+    }
+    if true { // inspector_scale_args
+        // 缩放字段带 3 个尾参（sx sy sz）走 8 参数形式；位置/朝向字段保持 5 参数（旧调用点零改动）。
+        if scale_field {
+            out.push(scale.x.to_string());
+            out.push(scale.y.to_string());
+            out.push(scale.z.to_string());
+        }
+    }
+    Ok(out)
 }
 
 pub fn next_grid_snap_preset(cur: f32) -> f32 {
@@ -1608,7 +1652,7 @@ mod tests {
             Transform::from_translation(Vec3::new(1.5, -2.0, 3.25)),
         );
         let lines = inspector_lines(&s, Some(e));
-        assert_eq!(lines.len(), 15, "行数固定为 15，面板高度才稳定：{lines:?}");
+        assert_eq!(lines.len(), 16, "行数固定为 16（第 25 批追加 scale 行），面板高度才稳定：{lines:?}");
         assert_eq!(lines[0], format!("#{}", s.index_of(e)));
         assert_eq!(lines[1], "pos 1.500 -2.000 3.250");
         assert_eq!(lines[2], format!("parent #{}", s.index_of(root)));
@@ -1662,6 +1706,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(inspector_lines(&s, Some(e))[14], "anim rigAction 0.25 x1.50");
+        assert_eq!(lines[15], "scale 1.000 1.000 1.000", "新增 scale 行在末尾（旧索引不动）");
+        s.set_local(
+            e,
+            Transform {
+                scale: Vec3::new(1.5, 2.0, 0.5),
+                ..Transform::IDENTITY
+            },
+        )
+        .unwrap();
+        assert_eq!(inspector_lines(&s, Some(e))[15], "scale 1.500 2.000 0.500");
     }
 
     #[test]

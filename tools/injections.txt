@@ -293,3 +293,6 @@ telemetry_multiline_payload_sends_each_line_in_order | src/engine/aipc.rs |     
 # ── 2026-12-24 第 24 批（UR-14/UR-15 错误路径资源生命周期）──
 screenshot_error_paths_pair_resources_and_keep_pending_cmd_buffer | src/engine/renderer/frame.rs |     buffers.max(memories) // screenshot_pair_max |     buffers.min(memories) // screenshot_pair_max
 chunk_and_lod_cleanup_destroys_instead_of_dropping_handles | src/engine/renderer/parts.rs | self.destroy_chunk_geometry(); // chunk_merge_empty_cleanup | self.chunk_bins.clear(); // chunk_merge_empty_cleanup
+
+# ── 2026-12-25 第 25 批（E3 工具化：检视面板可编辑缩放）──
+inspector_scale_fields_edit_transform_scale_through_set_transform | src/engine/editor.rs |     if true { // inspector_scale_args |     if false { // inspector_scale_args

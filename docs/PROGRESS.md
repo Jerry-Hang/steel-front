@@ -8534,3 +8534,27 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   spv_check/inject_check self-test 通过；生产命令 74。AGENTS 63,683 B（余量 ~1.8KB，后续批次注意精简）。
 - 计划按用户补充重排：E3 = 工具化主线（编辑器能力 → 资产管线工具 → AIPC 协议深化 → 编辑器 UI 细节）优先，
   渲染器审查漏项小步穿插收尾，玩法功能与美术排后。
+
+### 2026-12-25 第 25 批：E3 工具化主线——检视面板可编辑缩放（SX/SY/SZ）+ `scene.set_transform` 8 参数
+
+- **背景**：盘点编辑器命令/按键（场景树、gizmo、复制/粘贴/复制体、删除键、撤销/重做、滚轮滚动、存盘命令、
+  多选 tint 等）后，明确缺口 = `Transform.scale` 只能靠 gizmo 拖，**检视面板无数值编辑、命令也设不了 scale**。
+- **改法**：
+  - `plugin.rs`：`scene.set_transform` 参数 `4 | 5 | 8`（其余报用法错）；8 参数 = `id x y z yaw sx sy sz`
+    （逐轴缩放，有限且 >0，否则 Err；输出带 `scale=(sx,sy,sz)`）；5 参数保持 `scale` 不变（旧调用零改动）。
+  - `editor.rs`：`InspectorField` 增 `ScaleX/ScaleY/ScaleZ`（循环 X→Y→Z→YAW→SX→SY→SZ→X；label SX/SY/SZ）；
+    `field_value` 读缩放；`build_set_transform_args_for_field` 返回 `Result<Vec<String>, String>`
+    （位置/朝向 5 参数；缩放字段 8 参数；非正缩放 Err「缩放必须为正有限数」）。
+    `inspector_lines_with_edit` 在 anim 行后追加 `scale x y z`（第 16 行；旧索引 0..14 不变）。
+  - 调用点（`app_events.rs` Enter 直填、`app_window.rs` StepFieldDown/Up）改按 `Vec<String>` 动态切片调用；
+    步进到 ≤0 时 builder 返回 Err，命令不执行（scale 保持）。
+- **判据**：`inspector_scale_fields_edit_transform_scale_through_set_transform`（注入 `editor.rs`
+  `// inspector_scale_args` if true→false ⇒ builder 不带 sx sy sz、scale 不变，实跑 RED 已登记）：
+  字段循环、8 参数写回 scale (1,2.5,1)、field_value 读回、5 参数不改 scale、命令与 builder 拒绝 0/-1/NaN、
+  检视 16 行末行 `scale 1.000 2.500 1.000`。旧判据 `inspector_lines_reflect_the_actual_transform` 更新为
+  16 行并加 scale 行断言（旧索引全保留）。
+- **真机无头 AIPC**（本轮 shell 无 `DISPLAY/WAYLAND_DISPLAY`，用 `WAYLAND_DISPLAY=wayland-1` 才起得来 —— 记一笔）：
+  `scene.spawn` → #257；`scene.set_transform 257 0 0 0 0 1 2 3` → `OK ... scale=(1.000,2.000,3.000)`；
+  0/NaN → `ERR scale 必须为正有限数：…`；`scene.set_transform 257 0 1 0 0`（5 参数）→ OK；日志 0 错。
+- 门禁：build 0 警告；test **1192 lib + 1(rdv)** + 见收尾；claim **269/271**；cjk/commit_guard/judge_audit/
+  spv_check/inject_check self-test 通过；生产命令 74。AGENTS ~63.9KB。

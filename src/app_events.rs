@@ -583,10 +583,9 @@ impl GameApp {
                                                 val,
                                             )
                                         {
-                                            self.run_editor_command(
-                                                "scene.set_transform",
-                                                &[&args[0], &args[1], &args[2], &args[3], &args[4]],
-                                            );
+                                            let argv: Vec<&str> =
+                                                args.iter().map(String::as_str).collect();
+                                            self.run_editor_command("scene.set_transform", &argv);
                                         }
                                     }
                                 }
