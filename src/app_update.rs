@@ -181,9 +181,16 @@ impl GameApp {
             } else {
                 None
             };
+            let mut pick_tel: Option<String> = None;
             aipc.pump(|name, args| {
                 let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-                plugins.run_command(name, &argv, &mut ctx)
+                let r = plugins.run_command(name, &argv, &mut ctx);
+                if name == "pick.at" {
+                    if let Ok(out) = &r {
+                        pick_tel = crate::engine::aipc::pick_telemetry_from_reply(out);
+                    }
+                }
+                r
             });
             // 命令可能改了选中项（`scene.spawn` 会接管）与 gizmo 模式 —— 写回持久状态。
             self.selections = ctx.selected_ids();
@@ -206,7 +213,11 @@ impl GameApp {
             }
             pending_bakes = bakes;
             pending_reloads = reloads;
-            // 上报：机读 key=value，字段与 `RV3D_SCENE_DIAG` 的日志**同源同义**。
+            if let Some(t) = pick_tel {
+                self.last_pick_tel = Some(t);
+            }
+            // 上报：多行上报包（一个包 = 一份当前状态；每行 `tel.<类型> key=value ...`）。
+            // `tel.scene` 的 `world=` 与 `RV3D_SCENE_DIAG` 同源同义（玩家实体世界矩阵平移）。
             let e = self.game.player_entity();
             let world = self
                 .game
@@ -214,14 +225,30 @@ impl GameApp {
                 .world_matrix(e)
                 .map(|m| m.w_axis.truncate())
                 .unwrap_or_default();
-            aipc.push_telemetry(format!(
-                "entities={} t={:.2} world=({:.2},{:.2},{:.2})",
-                self.game.scene().len(),
-                self.game.time,
-                world.x,
-                world.y,
-                world.z
-            ));
+            let primary = self.selection.and_then(|id| {
+                let sc = self.game.scene();
+                sc.is_alive(id).then(|| sc.index_of(id))
+            });
+            let frame = crate::engine::aipc::TelemetryFrame {
+                fps: self.last_fps as f32,
+                frame_us: self.frame_dt_us,
+                sim_time: self.game.time,
+                edit_mode,
+                sim_paused: self.sim.paused,
+                time_scale: self.sim.time_scale,
+                entities: self.game.scene().len(),
+                selected: self.selections.len(),
+                primary,
+                undo_past: self.undo.past_len(),
+                undo_future: self.undo.future_len(),
+                player_world: [world.x, world.y, world.z],
+            };
+            let mut payload = frame.format();
+            if let Some(lp) = &self.last_pick_tel {
+                payload.push('\n');
+                payload.push_str(lp);
+            }
+            aipc.push_telemetry(payload);
         }
         self.apply_bake_requests(pending_bakes);
         self.apply_reload_requests(pending_reloads);

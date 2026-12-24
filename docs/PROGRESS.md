@@ -8472,3 +8472,34 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **门禁**：build 0 警告；test **1186 lib + 1(rdv)**（新判据；首次跑 cjk 守门抓出注释新字「盯」无字模，
   换文案后过）；claim_coverage **265/267**；cjk/commit_guard/judge_audit(+self-test)/spv_check/inject_check self-test 通过。
 - **仍剩**：UR-12/14/15/18 错误路径泄漏、UR-19 PT 道具 key 缺内容、UR-16 CHUNK 槽位不变量（均 NEEDS-RUNTIME）。
+
+### 2026-12-24 第 23 批：全面转引擎化（用户指示）+ E1 AIPC 上报补全（多行 TEL 包）
+
+- **用户指示**：暂停游戏玩法/美术推进，全面改为引擎化；自定长计划持续迭代，不再逐轮询问。
+  长计划写入 `docs/ENGINE-PLAN.md` §6（E1 AIPC 上报 → E2 渲染器审查漏项 UR-12/14/15/16/18/19 →
+  E3 资产管线（GLB byteStride 等）→ E4 编辑器/AI 协议 → E5 分层收尾）。
+- **AIPC 上报包**（`src/engine/aipc.rs`）：
+  - `TelemetrySlot` 仍是「整包最新值 + seq」，负载可含 `\n`：`telemetry_payload_lines()` 按行切、
+    丢空行；`serve_conn` 对每行写一条 `TEL <行>`。单行负载行为逐字节不变（两条旧判据照绿）。
+  - `TelemetryFrame { fps, frame_us, sim_time, edit_mode, sim_paused, time_scale, entities, selected,
+    primary, undo_past, undo_future, player_world }` → `format()`：
+    `tel.frame fps=143.2 frame_us=6980 t=12.34 mode=play sim=running scale=1.00` +
+    `tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00)`。
+  - `pick_telemetry_from_reply()`：`pick.at` 回执 → `tel.pick hit=#3 t=0.412` / `tel.pick hit=none`；
+    非 pick 回执 ⇒ None。`app_update` 在 pump 里捕获 `pick.at` 的 OK 回执存进新字段
+    `GameApp.last_pick_tel`（`lib.rs`；`app_init.rs` 初始 None），随每帧包重发（迟到客户端也能看到最近一次点选）。
+  - `app_update` 每帧用 `TelemetryFrame` 组包 push：fps=`last_fps`、frame_us=`frame_dt_us`、
+    `edit_mode`、`sim`、`selections.len()`、`selection`（`is_alive` 校验后取 `index_of`）、
+    `undo.past_len()/future_len()`、玩家实体世界矩阵平移（同旧 `world=`）。
+- **判据**：
+  - `telemetry_multiline_payload_sends_each_line_in_order`（注入 `// telemetry_split_lines`，实跑 RED 登记）：
+    一包 `tel.frame...\n\ntel.scene...` → 客户端依次收到 `TEL tel.frame ...`、`TEL tel.scene ...`；
+  - `telemetry_frame_format_is_machine_readable`：两行逐字比对 + 每 token 为 `key=value` + `primary=-`、`mode=edit sim=running`；
+  - `pick_reply_maps_to_telemetry_line`：命中/未命中/非 pick 回执。
+- **真机无头 AIPC**（640x360 autostart，port 42431）：SUB 后读到
+  `TEL tel.frame fps=18.6 frame_us=53762 t=4.63 mode=play sim=running scale=1.00`、
+  `TEL tel.scene entities=257 sel=0 primary=- undo=0/0 world=(0.00,0.00,0.00)`；
+  `CMD pick.at 0 0` → `OK picked none`，随后包带上 `TEL tel.pick hit=none`（帧内顺序 frame→scene→pick）；日志 0 错。
+  （`world=(0,0,0)`：`player_entity()` 为 None 时旧行为也如此，未改。）
+- **门禁**：build 0 警告；test **1189 lib + 1(rdv)**；claim **266/268**；cjk/commit_guard/judge_audit/
+  spv_check/inject_check self-test 通过；生产命令 74 不变。首次 cjk 守门抓出「遥/订/阅」无字模，全部换文案（未加字模/未加 allow）。

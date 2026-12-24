@@ -143,6 +143,7 @@ impl GameApp {
             ctrl_held: false,
             editor_clipboard: Vec::new(),
             aipc,
+            last_pick_tel: None,
             plugins,
             plugin_cmd_done: false,
             shot_pending,

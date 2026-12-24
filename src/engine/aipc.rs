@@ -5,7 +5,9 @@
 //!
 //! 1. **命令**：`CMD <名字> [参数...]` —— 走的就是 `PluginRegistry::run_command`，
 //!    **与编辑器按钮是同一张表、同一个函数**（铁律 4：人能做的 AI 也能做，反之亦然）；
-//! 2. **上报**：`SUB` 之后每 `TELEMETRY_PERIOD` 秒推一行 `TEL key=value ...`；
+//! 2. **上报**：`SUB` 之后每 `TELEMETRY_PERIOD` 秒推**最新一包**上报；一包可有多行
+//!    （`TEL tel.frame ...` / `TEL tel.scene ...` / `TEL tel.pick ...`，每行空格分隔的 `key=value`）。
+//!    一个包 = 一份**当前状态快照**（不是增量事件）：`tel.pick` 是最近一次 `pick.at` 的命中结果；
 //! 3. **自描述**：连上立刻发 `HELLO`，含协议版本与命令条数 —— AI 不需要预先知道能力清单。
 //!
 //! ## 为什么用通道而不是共享状态
@@ -70,7 +72,8 @@ pub struct AiServer {
     telemetry: Arc<Mutex<TelemetrySlot>>,
 }
 
-/// 上报槽：只保留最新一行 + 单调版本号（广播最新值，见 `AiServer::telemetry`）。
+/// 上报槽：只保留最新一包（整段负载，可含 `\n` 分成多行 `TEL`）+ 单调版本号
+/// （广播最新值，见 `AiServer::telemetry`）。
 #[derive(Default)]
 struct TelemetrySlot {
     seq: u64,
@@ -154,9 +157,90 @@ impl AiServer {
     pub fn push_telemetry(&self, line: impl Into<String>) {
         // 锁被 poison 也恢复：上报不该因某次 panic 永久失声（F-12 同口径）。
         let mut slot = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
-        // 只保留最新一行：覆盖旧值（不是排队/追加）。
+        // 只保留最新一包：覆盖旧值（不是排队/追加）。负载可含 '\n'（一个包多行）。
         slot.line = Some(line.into());
         slot.seq = slot.seq.wrapping_add(1);
+    }
+}
+
+/// 把一个上报负载切成要写的各行（每行各写一条 `TEL <行>`）；空行丢弃。
+///
+/// 多行负载 = 一次状态快照（`tel.frame` / `tel.scene` / 可选 `tel.pick`）。单行负载的行为与
+/// 旧协议逐字节相同（判据 `telemetry_multiline_payload_sends_each_line_in_order` 与两条旧上报判据）。
+pub fn telemetry_payload_lines(payload: &str) -> Vec<&str> {
+    if true { // telemetry_split_lines
+        payload
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect()
+    } else {
+        vec![payload]
+    }
+}
+
+/// 一帧的上报快照（纯数据）→ 多行 `TEL` 负载。字段顺序固定、每个值都是不含空白的 token。
+///
+/// 行格式（判据 `telemetry_frame_format_is_machine_readable`）：
+/// ```text
+/// tel.frame fps=143.2 frame_us=6980 t=12.34 mode=play sim=running scale=1.00
+/// tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00)
+/// ```
+/// `mode=edit|play`；`sim=paused|running`；`primary=#<场景序号>` 或 `-`（无选中）；
+/// `undo=<可撤销数>/<可重做数>`。
+#[derive(Debug, Clone, Copy)]
+pub struct TelemetryFrame {
+    pub fps: f32,
+    pub frame_us: u64,
+    pub sim_time: f32,
+    pub edit_mode: bool,
+    pub sim_paused: bool,
+    pub time_scale: f32,
+    pub entities: usize,
+    pub selected: usize,
+    pub primary: Option<usize>,
+    pub undo_past: usize,
+    pub undo_future: usize,
+    pub player_world: [f32; 3],
+}
+
+impl TelemetryFrame {
+    pub fn format(&self) -> String {
+        let primary = match self.primary {
+            Some(i) => format!("#{i}"),
+            None => "-".to_string(),
+        };
+        format!(
+            "tel.frame fps={:.1} frame_us={} t={:.2} mode={} sim={} scale={:.2}\n\
+             tel.scene entities={} sel={} primary={} undo={}/{} world=({:.2},{:.2},{:.2})",
+            self.fps,
+            self.frame_us,
+            self.sim_time,
+            if self.edit_mode { "edit" } else { "play" },
+            if self.sim_paused { "paused" } else { "running" },
+            self.time_scale,
+            self.entities,
+            self.selected,
+            primary,
+            self.undo_past,
+            self.undo_future,
+            self.player_world[0],
+            self.player_world[1],
+            self.player_world[2],
+        )
+    }
+}
+
+/// `pick.at` 的 OK 回执（`picked #<i> t=<..>` / `picked none`）→ `tel.pick` 行；
+/// 不是 pick 回执 ⇒ `None`（不写这一行）。
+pub fn pick_telemetry_from_reply(reply: &str) -> Option<String> {
+    let rest = reply.trim().strip_prefix("picked ")?;
+    if rest == "none" {
+        Some("tel.pick hit=none".to_string())
+    } else if rest.starts_with('#') {
+        Some(format!("tel.pick hit={rest}"))
+    } else {
+        None
     }
 }
 
@@ -403,8 +487,10 @@ fn serve_conn(
             };
             if let Some((seq, l)) = next {
                 last_tel_seq = seq;
-                if writer.write_all(format!("TEL {l}\n").as_bytes()).is_err() {
-                    return;
+                for one in telemetry_payload_lines(&l) {
+                    if writer.write_all(format!("TEL {one}\n").as_bytes()).is_err() {
+                        return;
+                    }
                 }
             }
         }
@@ -708,4 +794,96 @@ mod tests {
             "超长行应回 ERR 并断开，实际 {line:?}"
         );
     }
+
+    /// 上报包格式（纯函数）：`tel.frame` / `tel.scene` 两行固定字段、每个 token 都是 `key=value`。
+    #[test]
+    fn telemetry_frame_format_is_machine_readable() {
+        let f = TelemetryFrame {
+            fps: 143.24,
+            frame_us: 6980,
+            sim_time: 12.34,
+            edit_mode: false,
+            sim_paused: true,
+            time_scale: 0.5,
+            entities: 257,
+            selected: 2,
+            primary: Some(3),
+            undo_past: 5,
+            undo_future: 2,
+            player_world: [62.0, 0.0, -134.0],
+        };
+        let text = f.format();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert_eq!(
+            lines[0],
+            "tel.frame fps=143.2 frame_us=6980 t=12.34 mode=play sim=paused scale=0.50"
+        );
+        assert_eq!(
+            lines[1],
+            "tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00)"
+        );
+        for l in &lines {
+            let mut toks = l.split_whitespace();
+            assert!(
+                toks.next().is_some_and(|t| t.starts_with("tel.") && !t.contains('=')),
+                "行首应为 tel.<类型>：{l}"
+            );
+            for tok in toks {
+                assert!(tok.contains('='), "每个 token 必须是 key=value：{tok:?} 于 {l}");
+            }
+        }
+        // 无选中 ⇒ primary=-；编辑态 ⇒ mode=edit / sim=running
+        let g = TelemetryFrame {
+            edit_mode: true,
+            sim_paused: false,
+            primary: None,
+            ..f
+        };
+        let t2 = g.format();
+        assert!(t2.contains("mode=edit sim=running"), "{t2}");
+        assert!(t2.contains("primary=- "), "{t2}");
+    }
+
+    /// `pick.at` 回执 → `tel.pick` 行：命中 / 未命中 / 非 pick 回执不产行。
+    #[test]
+    fn pick_reply_maps_to_telemetry_line() {
+        assert_eq!(
+            pick_telemetry_from_reply("picked #3 t=0.412").as_deref(),
+            Some("tel.pick hit=#3 t=0.412")
+        );
+        assert_eq!(
+            pick_telemetry_from_reply("picked none").as_deref(),
+            Some("tel.pick hit=none")
+        );
+        assert_eq!(pick_telemetry_from_reply("pong"), None);
+        assert_eq!(pick_telemetry_from_reply("picked weird"), None);
+    }
+
+    /// 🔴 多行上报负载：一次 `push_telemetry` 的每一行各写一条 `TEL`（空行丢弃），顺序不变。
+    ///
+    /// 反向验证：把 `aipc.rs` 的 `if true { // telemetry_split_lines` 改成 `if false {`
+    /// ⇒ 整包挤成一条 `TEL tel.frame ...\ntel.scene ...`，客户端读到的第二行是空行/缺行，本判据红。
+    #[test]
+    fn telemetry_multiline_payload_sends_each_line_in_order() {
+        let server = AiServer::start(0).expect("应能绑定");
+        let addr = format!("127.0.0.1:{}", server.port);
+        let mut c = Client::connect(&addr).expect("应能连上");
+        c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap(); // HELLO
+        c.write_all(b"SUB\n").unwrap();
+        line.clear();
+        r.read_line(&mut line).unwrap(); // OK subscribed
+        assert!(line.starts_with("OK"), "{line:?}");
+        server.push_telemetry("tel.frame fps=60.0\n\ntel.scene entities=1\n");
+        line.clear();
+        r.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "TEL tel.frame fps=60.0", "{line:?}");
+        line.clear();
+        r.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "TEL tel.scene entities=1", "{line:?}");
+    }
+
 }

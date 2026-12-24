@@ -162,3 +162,28 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
 🔴 它在跑测试**之前**先判 `before != after` 与 `git diff` 非空 —— 因为这一晚我三次
 栽在"注入没落盘"上（缩进差两空格、删参数导致编译失败、展平恰好等价），
 每次都得出"这条声称是假的"的错误结论。`NO-OP` 与 `NOT-RED` 是**两种不同**的失败。
+
+---
+
+## 6. 2026-12-24 起：引擎化优先长计划（用户：暂停玩法/美术，全面引擎化，自定不问）
+
+每批一个 commit；每批必过六道闸门 + 新判据注入 RED 登记 + 无头实机数值 + PROGRESS + ACDM。
+队列按顺序推进，某批遇到事实变化（已做/不可做）先改本节再继续：
+
+- **E1 AIPC 上报（P5 收尾）**
+  - ✅ 23（2026-12-24）多行 `TEL` 包：`tel.frame`（fps/frame_us/t/mode/sim/scale）、`tel.scene`
+    （entities/sel/primary/undo/world）、`tel.pick`（最近一次 `pick.at` 命中）——一包 = 一份当前状态快照。
+- **E2 渲染器审查漏项（`docs/reviews/2026-12-15/unsafe-renderer.md`；本机无 VVL，逐条静态判据 + 出图）**
+  - 24 UR-14 + UR-15：frame 截图/一次性命令缓冲错误路径泄漏；parts/chunk/prop_lods 陈旧句柄与空合并。
+  - 25 UR-12 + UR-18：PT init/重建 与 pipeline 初始化错误路径资源泄漏。
+  - 26 UR-16 + UR-19 + UR-04 + UR-13 + UR-21：CHUNK 槽位不变量、PT 道具 key 含内容、Drop 顺序、
+    textures 长度等式检查、`bytemuck_bytes` 收窄。
+- **E3 资产管线闭合**
+  - 27 GLB `byteStride` 红测（stride=0 / 非 4 倍数 / 交错 / 越界访问器 fail-closed）。
+  - 28 导入/导出原子性补强（prefab 原子化与工程导出清单按盘点）。
+- **E4 编辑器 + AI 协议深化**
+  - 29 编辑器检视面板 / 场景树 操作补齐（重命名、删除、多选变换等按盘点）。
+  - 30 AIPC 协议增强（批量/自述/回执语义等按盘点）。
+- **E5 分层收尾（大件，末期）**
+  - 31+ 玩法模块自 `engine/` 迁到 `game/`（`engine/game`、map、weapons、ai、city、objective），
+    棘轮冻结为「engine 不含 `crate::engine::game`」；renderer 只吃 Scene/SceneView。

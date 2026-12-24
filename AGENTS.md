@@ -51,7 +51,11 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   `Home` 对准选中；全部复用 `ui.rs` 的 quad + 点阵字，**没引 egui**。
 - **AI 控制面**（`RV3D_AIPC=<端口>`）：TCP 行文本协议，命令表**只有一张**
   （`src/engine/plugin.rs`）——编辑器点出来与 AI 发过来走同一条路径。`pick.at <ndc_x> <ndc_y>`
-  就注册在 `:403`（按 NDC 点选，**存在**，别照旧结论说它被删了）。
+  就注册在 `:403`（按 NDC 点选，**存在**，别照旧结论说它被删了）。遥测：`SUB` 后每周期一包（多行 `TEL`）=
+  `tel.frame fps=.. frame_us=.. t=.. mode=edit|play sim=paused|running scale=..` +
+  `tel.scene entities=.. sel=.. primary=#i|- undo=可撤/可重 world=(..)` + 可选 `tel.pick hit=#i t=..|none`
+  （最近一次 `pick.at`；随包重发）。一包 = 当前状态快照；仍整包最新值覆盖（seq 版本化广播给所有客户端）。
+  长计划 = `docs/ENGINE-PLAN.md` §6（E1 上报 → E2 渲染器审查漏项 → E3 资产管线 → E4 编辑器/协议 → E5 分层收尾）。
   🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **74** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **77**，扣去 1 条 `fn add_command` 定义与 `#[cfg(test)]` 2 条测试桩；此前只扫独立行 `^\s+"[a-z_]+\.[a-z_.]+",\s*$` 的正则会漏掉单行写法 `reg.add_command("plugin.list", …)` 而误计为 37）。
 - **插件扩展点（P7b/P7c，2026-12-18）**：`PluginRegistry::add_importer(ext, fn)` → `asset.import` 按扩展名分派
   （内置 `glb`；`plugin.list` 自描述含 `importers=[...] editor_rows=[...]`）；`add_editor_row(fn)` → 检视面板
@@ -70,7 +74,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 265 / 共 267**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 266 / 共 268**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），

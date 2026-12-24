@@ -335,6 +335,9 @@ struct GameApp {
     /// 网络线程只做字符串进出，命令经通道交给主线程执行 —— 与编辑器按钮**同一张表、
     /// 同一个线程**，行为不会因为来源不同而变（`docs/ENGINE-PLAN.md` 铁律 4）。
     aipc: Option<crate::engine::aipc::AiServer>,
+    /// 最近一次 `pick.at` 的 `tel.pick` 行（`tel.pick hit=#3 t=0.412` / `hit=none`）。
+    /// 随每帧上报包重发 ⇒ 迟到的客户端也能看到「最近一次点选」；`None` = 还没点选过。
+    last_pick_tel: Option<String>,
     /// 插件注册表（引擎化 P7a，见 `docs/ENGINE-PLAN.md` §5）。
     ///
     /// 系统每帧按阶段跑；命令表是**编辑器与 AI 接口共用的唯一入口**。

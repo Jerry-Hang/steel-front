@@ -286,3 +286,6 @@ plugin_manifest_controls_enablement_and_validates_declarations | src/engine/plug
 
 # ── 2026-12-19 第 22 批（UR-10 收尾：headless overlay/glass 布局收敛）──
 present_src_only_comes_from_swapchain_final_layout | src/engine/renderer/record.rs |                 let sw_now = crate::engine::renderer::helpers::swapchain_final_layout(self.headless); |                 let sw_now = vk::ImageLayout::PRESENT_SRC_KHR;
+
+# ── 2026-12-24 第 23 批（AIPC 遥测补全：多行 TEL 包 tel.frame/tel.scene/tel.pick）──
+telemetry_multiline_payload_sends_each_line_in_order | src/engine/aipc.rs |     if true { // telemetry_split_lines |     if false { // telemetry_split_lines
