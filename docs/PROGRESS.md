@@ -8558,3 +8558,24 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   0/NaN → `ERR scale 必须为正有限数：…`；`scene.set_transform 257 0 1 0 0`（5 参数）→ OK；日志 0 错。
 - 门禁：build 0 警告；test **1192 lib + 1(rdv)** + 见收尾；claim **269/271**；cjk/commit_guard/judge_audit/
   spv_check/inject_check self-test 通过；生产命令 74。AGENTS ~63.9KB。
+
+### 2026-12-25 第 26 批：E3 工具化——多选批量操作补齐（despawn / visible / set_emissive）
+
+- **背景**：盘点编辑器命令面发现多选已能 `scene.select_many`，`nudge`/`duplicate`/`copy`/`paste`/`set_tint_many`
+  已用 `ctx.selected_ids()`，但 **`scene.despawn`、`scene.visible`、`scene.set_emissive` 只认主选中** ⇒
+  Ctrl 多选后按 Delete 只删一个。
+- **改法**（`plugin.rs`，沿用 `ensure_editable_targets` 原子只读拒绝）：
+  - `scene.despawn`：遍历 `selected_ids()` 全部删；祖先先删导致级联失效的子项按 `is_alive` 跳过不报错；
+    单选中输出保持旧格式 `despawned #i（连同子实体共 N 个）`；多选 `despawned [#a,#b]（连同子实体共 N 个）`；
+    删完 `set_single_selection(None)`。
+  - `scene.visible <0|1>`：对全部选中写 `set_visible`；单选中保持 `visible #i = on`，多选 `visible N entities = on`。
+  - `scene.set_emissive <v>`：`ensure_editable_targets` 后对全部选中写；单选中 `emissive #i = v`，多选 `emissive N entities = v`。
+- **判据**：`multi_selection_despawn_visible_emissive_operate_on_all_selected`（注入 `plugin.rs`
+  `if ctx.scene.is_alive(id) { // multi_despawn_alive` → `if false {`，实跑 RED 已登记）：
+  多选 `#0(根),#1(子),#3` despawn → 共 3 个、只余 #2、清空选中、undo 回 4；visible 多选双隐 + 单选只复原；
+  emissive 多选双写 + 单选格式 + 只读混入原子拒绝（despawn / emissive 都是，实体数不变）。
+- **真机无头 AIPC**（`WAYLAND_DISPLAY=wayland-1`）：spawn #257/#258 → `scene.select_many 257,258` →
+  `visible 0` → `OK visible 2 entities = false`；`set_emissive 1.5` → `OK emissive 2 entities = 1.500`；
+  `despawn` → `OK despawned [#257,#258]（连同子实体共 2 个）`；`scene.count` 回 257；日志 0 错。
+- 字模闸门：新注释「祖先」缺字模（U+7956）⇒ 改写为「上级」，cjk_cover_check OK。
+- 门禁：build 0 警告；test 1193 lib + 1 rdv；claim 270/272；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过。

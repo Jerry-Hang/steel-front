@@ -49,7 +49,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 
 - **编辑器**（`RV3D_EDIT=1`）：场景树 / 检视面板 / 资产列表 / 平移旋转缩放 gizmo / 撤销重做 /
   `Home` 对准选中；全部复用 `ui.rs` 的 quad + 点阵字，**没引 egui**。检视数值直填 X/Y/Z/YAW/SX/SY/SZ
-  （缩放经 `scene.set_transform <id> x y z yaw sx sy sz` 8 参数写回，非正/NaN 拒绝；`scale` 行在检视行末，旧索引不动）。
+  （缩放经 `scene.set_transform <id> x y z yaw sx sy sz` 8 参数写回，非正/NaN 拒绝；`scale` 行在检视行末，旧索引不动）；多选批量：`scene.despawn` / `visible` / `set_emissive`（连带 `nudge` / `duplicate` / `copy` / `set_tint_many`）作用于全部选中，只读成员原子拒绝。
 - **AI 控制面**（`RV3D_AIPC=<端口>`）：TCP 行文本协议，命令表**只有一张**
   （`src/engine/plugin.rs`）——编辑器点出来与 AI 发过来走同一条路径。`pick.at <ndc_x> <ndc_y>`
   就注册在 `:403`（按 NDC 点选，**存在**，别照旧结论说它被删了）。遥测：`SUB` 后每周期一包（多行 `TEL`）=
@@ -75,7 +75,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 269 / 共 271**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 270 / 共 272**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），

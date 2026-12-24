@@ -1819,18 +1819,27 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     // 根本覆盖不到它们（判据里造不出来 ⇒ 等于没测）。
     reg.add_command(
         "scene.visible",
-        "设置选中实体可见性：scene.visible <0|1>",
+        "设置选中实体（多选全部）可见性：scene.visible <0|1>",
         |ctx, args| {
             let on = match args.first().map(|s| &s[..]) {
                 Some("1") | Some("on") | Some("true") => true,
                 Some("0") | Some("off") | Some("false") => false,
                 _ => return Err("参数应是 0 或 1".to_string()),
             };
-            let sel = ctx.selection.ok_or_else(|| "没有选中实体".to_string())?;
-            ctx.scene
-                .set_visible(sel, on)
-                .map_err(|_| "选中实体句柄失效".to_string())?;
-            Ok(format!("visible #{} = {on}", ctx.scene.index_of(sel)))
+            let targets = ctx.selected_ids();
+            if targets.is_empty() {
+                return Err("没有选中实体".to_string());
+            }
+            for &id in &targets {
+                ctx.scene
+                    .set_visible(id, on)
+                    .map_err(|_| "选中实体句柄失效".to_string())?;
+            }
+            if targets.len() == 1 {
+                Ok(format!("visible #{} = {on}", ctx.scene.index_of(targets[0])))
+            } else {
+                Ok(format!("visible {} entities = {on}", targets.len()))
+            }
         },
     );
     reg.add_command(
@@ -2147,7 +2156,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "scene.set_emissive",
-        "设置选中实体自发光强：scene.set_emissive <值>=0",
+        "设置选中实体（多选全部）自发光强：scene.set_emissive <值>=0",
         |ctx, args| {
             let raw = args.first().ok_or_else(|| "缺自发光参数".to_string())?;
             let v: f32 = raw
@@ -2156,15 +2165,21 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             if !v.is_finite() || v < 0.0 {
                 return Err(format!("自发光参数必须 >= 0：{raw}"));
             }
-            let sel = ctx.selection.ok_or_else(|| "没有选中实体".to_string())?;
-            reject_readonly(ctx.scene, sel)?;
-            ctx.scene
-                .set_emissive(sel, v)
-                .map_err(|_| "写回自发光失败".to_string())?;
-            Ok(format!(
-                "emissive #{} = {v:.3}",
-                ctx.scene.index_of(sel)
-            ))
+            let targets = ctx.selected_ids();
+            ensure_editable_targets(ctx.scene, &targets)?;
+            for &id in &targets {
+                ctx.scene
+                    .set_emissive(id, v)
+                    .map_err(|_| "写回自发光失败".to_string())?;
+            }
+            if targets.len() == 1 {
+                Ok(format!(
+                    "emissive #{} = {v:.3}",
+                    ctx.scene.index_of(targets[0])
+                ))
+            } else {
+                Ok(format!("emissive {} entities = {v:.3}", targets.len()))
+            }
         },
     );
     reg.add_command(
@@ -2738,20 +2753,35 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
 
     // 删除选中实体（**级联**：子实体一起走）。撤销栈在 `run_command` 里统一记录，
     // 所以误删能按 Backspace 回来 —— 这也是"能放心给 Del 键"的前提。
+    // 多选：全部选中实体一起删（第 26 批）；上级已删导致随之级联消失的项直接跳过。
     reg.add_command(
         "scene.despawn",
-        "删除选中实体（含子实体）：scene.despawn",
+        "删除选中实体（多选全部删除，含子实体）：scene.despawn",
         |ctx, _args| {
-            let sel = ctx.selection.ok_or_else(|| "没有选中实体".to_string())?;
-            reject_readonly(ctx.scene, sel)?;
-            let idx = ctx.scene.index_of(sel);
+            let targets = ctx.selected_ids();
+            ensure_editable_targets(ctx.scene, &targets)?;
             let before = ctx.scene.len();
-            ctx.scene
-                .despawn(sel)
-                .map_err(|_| "选中实体句柄失效".to_string())?;
+            let idxs: Vec<usize> = targets.iter().map(|&id| ctx.scene.index_of(id)).collect();
+            for &id in &targets {
+                // 上级先被删掉时，本项已被级联带走（句柄失效）⇒ 跳过，不报错。
+                if ctx.scene.is_alive(id) { // multi_despawn_alive
+                    ctx.scene
+                        .despawn(id)
+                        .map_err(|_| "选中实体句柄失效".to_string())?;
+                }
+            }
             let removed = before - ctx.scene.len();
             ctx.set_single_selection(None);
-            Ok(format!("despawned #{idx}（连同子实体共 {removed} 个）"))
+            if idxs.len() == 1 {
+                Ok(format!("despawned #{}（连同子实体共 {removed} 个）", idxs[0]))
+            } else {
+                let list = idxs
+                    .iter()
+                    .map(|i| format!("#{i}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                Ok(format!("despawned [{list}]（连同子实体共 {removed} 个）"))
+            }
         },
     );
 
@@ -6332,6 +6362,96 @@ mod tests {
         let lines = inspector_lines(ctx.scene, Some(e));
         assert_eq!(lines.len(), 16, "{lines:?}");
         assert_eq!(lines[15], "scale 1.000 2.500 1.000");
+    }
+
+
+    /// 🔴 第 26 批（E3 工具化：多选批量操作）：多选后 `scene.despawn` 删全部选中（上级+子级联不重复报错）、
+    /// `scene.visible`、`scene.set_emissive` 都作用于全部选中；只读成员混入多选时原子拒绝；
+    /// 单选中输出与旧格式一致。
+    ///
+    /// 反向验证：把 `scene.despawn` 循环里的 `if ctx.scene.is_alive(id) { // multi_despawn_alive`
+    /// 改成 `if false {` ⇒ 多选删除一个都不删，本判据红。
+    #[test]
+    fn multi_selection_despawn_visible_emissive_operate_on_all_selected() {
+        use crate::engine::scene::Transform;
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            let root = ctx.scene.spawn(None, Transform::IDENTITY);
+            let _child = ctx.scene.spawn(Some(root), Transform::IDENTITY);
+            let _a = ctx.scene.spawn(None, Transform::IDENTITY);
+            let _b = ctx.scene.spawn(None, Transform::IDENTITY);
+        }
+        // 多选 #0(根)+#1(子)+#3 → despawn：根级联带走 #1，#3 单独删，共 3 个；#2 留下
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            reg.run_command("scene.select_many", &["0,1,3"], &mut ctx).unwrap();
+            let msg = reg.run_command("scene.despawn", &[], &mut ctx).expect("多选删除应成功");
+            assert!(msg.contains("#0,#1,#3"), "输出应列出全部选中：{msg}");
+            assert!(msg.contains("共 3 个"), "级联计数：{msg}");
+            assert_eq!(ctx.scene.len(), 1, "只应剩 #2：{msg}");
+            assert!(
+                ctx.selection.is_none() && ctx.selected_ids().is_empty(),
+                "删完清空选中"
+            );
+        }
+        // 撤销回到 4 个
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            reg.run_command("scene.undo", &[], &mut ctx).expect("撤销");
+            assert_eq!(ctx.scene.len(), 4, "撤销后实体数回 4");
+        }
+        // visible 多选
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            reg.run_command("scene.select_many", &["2,3"], &mut ctx).unwrap();
+            let msg = reg.run_command("scene.visible", &["0"], &mut ctx).unwrap();
+            assert!(msg.contains("2 entities"), "{msg}");
+            let i2 = ctx.scene.entity_at_index(2).unwrap();
+            let i3 = ctx.scene.entity_at_index(3).unwrap();
+            assert!(!ctx.scene.is_visible(i2) && !ctx.scene.is_visible(i3), "两个都要隐藏");
+            // 单选恢复 #2 → #3 保持隐藏；单选输出保持旧格式
+            reg.run_command("scene.select_many", &["2"], &mut ctx).unwrap();
+            let msg = reg.run_command("scene.visible", &["1"], &mut ctx).unwrap();
+            assert!(msg.contains("#2 = true"), "单选输出保持旧格式：{msg}");
+            assert!(ctx.scene.is_visible(i2) && !ctx.scene.is_visible(i3), "单选只恢复 #2");
+        }
+        // emissive 多选 + 只读原子拒绝
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            reg.run_command("scene.select_many", &["2,3"], &mut ctx).unwrap();
+            let msg = reg.run_command("scene.set_emissive", &["2.5"], &mut ctx).unwrap();
+            assert!(msg.contains("2 entities"), "{msg}");
+            let i2 = ctx.scene.entity_at_index(2).unwrap();
+            let i3 = ctx.scene.entity_at_index(3).unwrap();
+            assert!((ctx.scene.emissive_of(i2).unwrap() - 2.5).abs() < 1e-6);
+            assert!((ctx.scene.emissive_of(i3).unwrap() - 2.5).abs() < 1e-6);
+            // 单选格式（旧行为）
+            reg.run_command("scene.select_many", &["2"], &mut ctx).unwrap();
+            let msg = reg.run_command("scene.set_emissive", &["0.5"], &mut ctx).unwrap();
+            assert!(msg.contains("emissive #2 = 0.500"), "{msg}");
+            // 只读混入多选 → 整批拒绝，一个都不改
+            ctx.scene.set_readonly(i3, true).unwrap();
+            reg.run_command("scene.select_many", &["2,3"], &mut ctx).unwrap();
+            let err = reg
+                .run_command("scene.set_emissive", &["9.0"], &mut ctx)
+                .expect_err("只读成员必须拒绝");
+            assert!(err.contains("只读"), "{err}");
+            let i2 = ctx.scene.entity_at_index(2).unwrap();
+            assert!(
+                (ctx.scene.emissive_of(i2).unwrap() - 0.5).abs() < 1e-6,
+                "拒绝了就不许改 #2"
+            );
+            // 多选删除同样原子拒绝
+            let err = reg
+                .run_command("scene.despawn", &[], &mut ctx)
+                .expect_err("多选里有只读必须拒绝删除");
+            assert!(err.contains("只读"), "{err}");
+            assert_eq!(ctx.scene.len(), 4, "拒绝后实体数不变");
+        }
     }
 
 }

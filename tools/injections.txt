@@ -296,3 +296,6 @@ chunk_and_lod_cleanup_destroys_instead_of_dropping_handles | src/engine/renderer
 
 # ── 2026-12-25 第 25 批（E3 工具化：检视面板可编辑缩放）──
 inspector_scale_fields_edit_transform_scale_through_set_transform | src/engine/editor.rs |     if true { // inspector_scale_args |     if false { // inspector_scale_args
+
+# ── 2026-12-25 第 26 批（E3 工具化：多选批量 despawn/visible/emissive）──
+multi_selection_despawn_visible_emissive_operate_on_all_selected | src/engine/plugin.rs |                 if ctx.scene.is_alive(id) { // multi_despawn_alive |                 if false { // multi_despawn_alive
