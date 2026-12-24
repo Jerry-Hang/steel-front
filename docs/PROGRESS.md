@@ -8503,3 +8503,34 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   （`world=(0,0,0)`：`player_entity()` 为 None 时旧行为也如此，未改。）
 - **门禁**：build 0 警告；test **1189 lib + 1(rdv)**；claim **266/268**；cjk/commit_guard/judge_audit/
   spv_check/inject_check self-test 通过；生产命令 74 不变。首次 cjk 守门抓出「遥/订/阅」无字模，全部换文案（未加字模/未加 allow）。
+
+### 2026-12-24 第 24 批：UR-14 + UR-15 错误路径资源生命周期（E2 收尾第一刀）
+
+- **UR-14（frame.rs 截图读回）**：
+  - `screenshot_pair_count(buffers, memories) = max`：`destroy_screenshot_resources` 改为按配对 max 长度遍历
+    （不再 `zip` 短侧为准）；`init_screenshot_resources` 在 `screenshot_buffers.push(buffer)` 后**立即**推
+    `screenshot_buffers_memory.push(vk::DeviceMemory::null())` 占位，分配成功再回填 —— 中间任何失败
+    （找不到内存类型 / allocate_memory 失败）由 `destroy_screenshot_resources` 一并销毁，不漏 staging buffer。
+  - `do_screenshot_readback`：分配命令缓冲后建 `ScreenshotCmdGuard`（Drop 释放；begin/end/reset_fences/
+    queue_submit 的 `?` 早退都不再漏 cb）；**提交后等待超时**保持原取舍 —— `cmd_guard.keep = true` 不释放
+    （pending cb 释放 = UB）；函数体内不再显式 `free_command_buffers`（避免与守卫叠加二次释放）。
+- **UR-15（parts.rs chunk / prop_lods）**：
+  - 新 `destroy_chunk_geometry()`（销毁 4 个句柄 + memory、计数归零、清 chunk_bins）；`set_city_chunks`
+    的「空清单」与「合并为空」分支都调它（不再清计数却留旧 buffer / 直接 return 留旧 chunk 几何）；
+    替换旧几何也复用它。
+  - 新 `destroy_local_pair_result(&device, Result<(Buffer,Memory),String>)`：`(vb, ib)` 一侧失败时把已建成功的
+    另一侧 buffer/memory 真销毁（chunk 与 prop LOD 两处上传都改），旧几何保留。
+  - 新 `destroy_prop_lods()`（`drain` 后逐个销毁）；`set_prop_lod_geometry` 在 `lod1` 为空时调它（不再
+    `prop_lods.clear()` 丢句柄）；lod2 为空而上一关有 LOD2 时移除并销毁旧 LOD2（防 bins 数碰巧相同画旧几何）。
+- **判据（均带注入点，实跑 RED 并登记）**：
+  - `screenshot_error_paths_pair_resources_and_keep_pending_cmd_buffer`（frame.rs `screenshot_pair_max` 注入
+    max→min）：纯函数配对长度 + frame.rs 代码扫描（守卫结构、init 占位、destroy 用 pair_count、readback 有
+    守卫/keep=true/无显式 free/无 zip）。
+  - `chunk_and_lod_cleanup_destroys_instead_of_dropping_handles`（parts.rs `chunk_merge_empty_cleanup` 注入
+    改回 `chunk_bins.clear()`）：三销毁函数存在 + 三处 chunk 路径 + 配对失败销毁 + 无 LOD1 真销毁。
+- **无头实机冒烟**：640×360 autostart 截图（走 readback 新守卫路径）与 800×600 编辑态截图都正常保存、
+  日志 0 `ERROR/panicked/VUID`。
+- 门禁：build 0 警告；test 1191 lib + 1(rdv)；claim 268/270；cjk/commit_guard/judge_audit(+self-test)/
+  spv_check/inject_check self-test 通过；生产命令 74。AGENTS 63,683 B（余量 ~1.8KB，后续批次注意精简）。
+- 计划按用户补充重排：E3 = 工具化主线（编辑器能力 → 资产管线工具 → AIPC 协议深化 → 编辑器 UI 细节）优先，
+  渲染器审查漏项小步穿插收尾，玩法功能与美术排后。

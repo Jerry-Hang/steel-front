@@ -1063,3 +1063,144 @@ mod overlay_layout_tests {
         );
     }
 }
+
+/// UR-14 / UR-15（2026-12-24）：截图与 chunk/LOD 的错误路径资源生命周期判据。
+///
+/// 本机无 Vulkan 验证层、单测也起不了设备 ⇒ 用「源码扫描 + 纯函数」把修好的形状钉住：
+/// 修复点一旦退回旧写法（zip 短侧 / 显式 free / 直接 return / clear 丢句柄 / 配对失败不漏销毁）就红。
+#[cfg(test)]
+mod error_path_lifetime_tests {
+    use super::*;
+
+    fn strip_comments(src: &str) -> String {
+        src.lines()
+            .filter(|l| {
+                let t = l.trim_start();
+                !(t.starts_with("//") || t.starts_with('*') || t.starts_with("/*"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// 取一个函数区域：从签名起，到下一个同缩进 `fn` / `pub(crate) fn` 或 impl 收尾 `}` 为止。
+    fn region<'a>(code: &'a str, sig: &str) -> &'a str {
+        let start = code
+            .find(sig)
+            .unwrap_or_else(|| panic!("找不到 {sig}（扫描面塌了？）"));
+        let rest = &code[start + sig.len()..];
+        let mut end = rest.len();
+        for pat in ["\n    pub(crate) fn ", "\n    fn ", "\n}\n"] {
+            if let Some(i) = rest.find(pat) {
+                if i < end {
+                    end = i;
+                }
+            }
+        }
+        &code[start..start + sig.len() + end]
+    }
+
+    /// 判据（UR-14）：截图资源错误路径不泄漏。
+    /// 1) `screenshot_pair_count` 取 max（长度不齐时多出来的 buffer/memory 也要销毁）；
+    /// 2) init 里 buffer 一 push 就推 null memory 占位；destroy 用配对长度、不再 `zip`（短侧为准）；
+    /// 3) `do_screenshot_readback` 的分配后命令缓冲走 `ScreenshotCmdGuard`（有 Drop），
+    ///    等待超时路径 `keep = true`（pending 不释放），函数体不再显式 `free_command_buffers`。
+    ///
+    /// 反向验证：把 `frame.rs` 里 `buffers.max(memories) // screenshot_pair_max` 改成
+    /// `buffers.min(memories) // screenshot_pair_max` ⇒ `screenshot_pair_count(2, 1)` 变 1，本判据红。
+    #[test]
+    fn screenshot_error_paths_pair_resources_and_keep_pending_cmd_buffer() {
+        use super::frame::screenshot_pair_count as pair_count;
+        assert_eq!(pair_count(2, 1), 2, "多出来的 buffer 也要被遍历到");
+        assert_eq!(pair_count(1, 2), 2, "多出来的 memory 也要被遍历到");
+        assert_eq!(pair_count(3, 3), 3);
+        assert_eq!(pair_count(0, 0), 0);
+
+        let src = include_str!("frame.rs");
+        let code = strip_comments(src);
+        assert!(
+            code.contains("struct ScreenshotCmdGuard"),
+            "UR-14: 截图命令缓冲没有 RAII 守卫（begin/end/reset/submit 的 ? 早退会漏 cb）"
+        );
+        assert!(
+            code.contains("impl Drop for ScreenshotCmdGuard"),
+            "UR-14: ScreenshotCmdGuard 没有 Drop 实现"
+        );
+        assert!(
+            !code.contains(".zip(self.screenshot_buffers_memory"),
+            "UR-14: destroy 又回到 zip（短侧为准）—— 长度不齐时多出来的 buffer 会漏"
+        );
+
+        let init = region(&code, "fn init_screenshot_resources(");
+        assert!(
+            init.contains("screenshot_buffers_memory.push(vk::DeviceMemory::null())"),
+            "UR-14: init 必须紧跟 buffer 推 null memory 占位（buffer 先 push、memory 后 push 中间失败会漏）"
+        );
+        let destroy = region(&code, "fn destroy_screenshot_resources(");
+        assert!(
+            destroy.contains("screenshot_pair_count("),
+            "UR-14: destroy 没按配对 max 长度遍历"
+        );
+
+        let readback = region(&code, "fn do_screenshot_readback(");
+        assert!(readback.contains("ScreenshotCmdGuard"), "UR-14: readback 没接守卫");
+        assert!(
+            readback.contains("cmd_guard.keep = true"),
+            "UR-14: 等待超时路径缺 keep=true（会释放可能仍 pending 的 cb = UB）"
+        );
+        assert!(
+            !readback.contains("free_command_buffers"),
+            "UR-14: readback 里又显式 free_command_buffers（与守卫叠加 = 释放两次，UB）"
+        );
+    }
+
+    /// 判据（UR-15）：chunk / prop LOD 的换关与错误路径不丢句柄、不留旧几何。
+    /// - `destroy_chunk_geometry` / `destroy_prop_lods` / `destroy_local_pair_result` 存在；
+    /// - `set_city_chunks`：空清单、合并为空、替换旧几何三处都走 `destroy_chunk_geometry`；
+    ///   `(vb, ib)` 配对失败时销毁已成功的一侧；
+    /// - `upload_prop_lod` 配对失败同样销毁已成功的一侧；
+    /// - `set_prop_lod_geometry` 无 LOD1 时真销毁（不再是 `prop_lods.clear()` 丢句柄）。
+    ///
+    /// 反向验证：把 `parts.rs` 里 `self.destroy_chunk_geometry(); // chunk_merge_empty_cleanup`
+    /// 改成 `self.chunk_bins.clear(); // chunk_merge_empty_cleanup` ⇒ 合并为空又不清旧几何，本判据红。
+    #[test]
+    fn chunk_and_lod_cleanup_destroys_instead_of_dropping_handles() {
+        let src = include_str!("parts.rs");
+        let code = strip_comments(src);
+        assert!(code.contains("fn destroy_chunk_geometry(&mut self)"), "UR-15: 缺 destroy_chunk_geometry");
+        assert!(code.contains("fn destroy_prop_lods(&mut self)"), "UR-15: 缺 destroy_prop_lods");
+        assert!(code.contains("fn destroy_local_pair_result("), "UR-15: 缺配对销毁 helper");
+
+        let chunks = region(&code, "fn set_city_chunks(");
+        assert!(
+            chunks.contains("self.destroy_chunk_geometry(); // chunk_merge_empty_cleanup"),
+            "UR-15: set_city_chunks 的「合并为空」分支必须清旧几何（不是直接 return 留旧 chunk 几何）"
+        );
+        assert!(
+            chunks.matches("self.destroy_chunk_geometry();").count() >= 3,
+            "UR-15: set_city_chunks 的空清单 / 合并为空 / 替换旧几何都应走 destroy_chunk_geometry，实际 {} 处",
+            chunks.matches("self.destroy_chunk_geometry();").count()
+        );
+        assert!(
+            chunks.contains("destroy_local_pair_result(&self.device, vb_res)")
+                && chunks.contains("destroy_local_pair_result(&self.device, ib_res)"),
+            "UR-15: chunk 的 (vb, ib) 配对失败必须销毁已成功的一侧"
+        );
+
+        let lod = region(&code, "fn upload_prop_lod(");
+        assert!(
+            lod.contains("destroy_local_pair_result(&self.device, vb_res)")
+                && lod.contains("destroy_local_pair_result(&self.device, ib_res)"),
+            "UR-15: prop LOD 的 (vb, ib) 配对失败必须销毁已成功的一侧"
+        );
+
+        let geom = region(&code, "fn set_prop_lod_geometry(");
+        assert!(
+            geom.contains("self.destroy_prop_lods();"),
+            "UR-15: 无 LOD1 时必须真销毁旧 LOD（不是 clear 丢句柄）"
+        );
+        assert!(
+            !geom.contains("prop_lods.clear()"),
+            "UR-15: set_prop_lod_geometry 里不许再 clear() 丢句柄"
+        );
+    }
+}

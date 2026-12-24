@@ -3,6 +3,26 @@
 // `use super::*;` 把上一层的名字（含它的 use 绑定）转发进来。
 use super::*;
 
+/// 失败路径上配对销毁「已建好的一侧」（UR-15）：`Ok((buffer, memory))` 两半都释放，`Err` 无事。
+///
+/// 用于 chunk / prop LOD 上传的 `(vb, ib)` 配对失败 —— 旧实现 `(Err(e), _) | (_, Err(e)) => return`
+/// 会把已经创建成功的另一侧 buffer/memory 直接漏掉。
+fn destroy_local_pair_result(
+    device: &ash::Device,
+    r: Result<(vk::Buffer, vk::DeviceMemory), String>,
+) {
+    if let Ok((b, m)) = r {
+        unsafe {
+            if b != vk::Buffer::null() {
+                device.destroy_buffer(b, None);
+            }
+            if m != vk::DeviceMemory::null() {
+                device.free_memory(m, None);
+            }
+        }
+    }
+}
+
 impl Renderer {
     /// 计算一名 NPC 的 18 段人形士兵实例数据（10 盒 + 8 圆柱；无球体段）。
     /// 比例贴近真人：总高约 1.795m，肩宽 ~0.55m，腿/臂分上下两段，行走时髋/膝/肩/肘
@@ -709,17 +729,52 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
     ///
     /// 没有 `_lod1` 资产时**整段跳过**（字段保持 null），绘制端会退回"全部用整模"，
     /// 行为与改动前逐字节一致。
+    /// 销毁整城 chunk 的几何与桶（UR-15）：换关空清单 / 合并为空 / 替换旧几何共用。
+    /// 句柄与计数一律归零（公开字段可见的「没有 chunk 几何」状态）。
+    fn destroy_chunk_geometry(&mut self) {
+        unsafe {
+            if self.chunk_vertex_buffer != vk::Buffer::null() {
+                self.device.destroy_buffer(self.chunk_vertex_buffer, None);
+            }
+            if self.chunk_vertex_memory != vk::DeviceMemory::null() {
+                self.device.free_memory(self.chunk_vertex_memory, None);
+            }
+            if self.chunk_index_buffer != vk::Buffer::null() {
+                self.device.destroy_buffer(self.chunk_index_buffer, None);
+            }
+            if self.chunk_index_memory != vk::DeviceMemory::null() {
+                self.device.free_memory(self.chunk_index_memory, None);
+            }
+        }
+        self.chunk_vertex_buffer = vk::Buffer::null();
+        self.chunk_vertex_memory = vk::DeviceMemory::null();
+        self.chunk_index_buffer = vk::Buffer::null();
+        self.chunk_index_memory = vk::DeviceMemory::null();
+        self.chunk_vertex_count = 0;
+        self.chunk_index_count = 0;
+        self.chunk_bins.clear();
+    }
+
+    /// 销毁全部 prop LOD 档位（UR-15）：`set_prop_lod_geometry` 无 LOD1 时用真销毁，不是 clear 丢句柄。
+    fn destroy_prop_lods(&mut self) {
+        for set in self.prop_lods.drain(..) {
+            destroy_local_pair_result(&self.device, Ok((set.vertex_buffer, set.vertex_memory)));
+            destroy_local_pair_result(&self.device, Ok((set.index_buffer, set.index_memory)));
+        }
+    }
+
     /// **上传整城 chunk**（2026-11-04）：每块一个 bin 的独立几何，走 device-local。
     /// 与道具完全分离（不改 `prop_*` 的任何字段），所以多块合并不再与道具共用顶点区间记录。
     pub(crate) fn set_city_chunks(&mut self, set: &crate::engine::props::ChunkSet) {
         if set.is_empty() {
-            self.chunk_bins.clear();
-            self.chunk_vertex_count = 0;
-            self.chunk_index_count = 0;
+            self.destroy_chunk_geometry();
             return;
         }
         let merged = crate::engine::props::merge_chunks(set);
         if merged.verts.is_empty() || merged.indices.is_empty() {
+            // UR-15：合并为空也必须清旧几何 —— 否则上一张地图的 chunk_bins / 计数与旧 buffer
+            // 会被新地图继续画出来。
+            self.destroy_chunk_geometry(); // chunk_merge_empty_cleanup
             return;
         }
         // 逐字段重排（`[f32;11]` 是 pos/nrm/uv/col，`Vertex` 是 pos/col/uv/nrm）
@@ -748,25 +803,22 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
         let ib = self.create_device_local_buffer(vk::BufferUsageFlags::INDEX_BUFFER, &ib_bytes, "chunk-ib");
         let (vb, ib) = match (vb, ib) {
             (Ok(v), Ok(i)) => (v, i),
-            (Err(e), _) | (_, Err(e)) => {
+            (vb_res, ib_res) => {
+                // UR-15：一侧成功一侧失败 ⇒ 成功那侧的 buffer/memory 必须销毁（旧几何保留）。
+                let e = vb_res
+                    .as_ref()
+                    .err()
+                    .or_else(|| ib_res.as_ref().err())
+                    .cloned()
+                    .unwrap_or_default();
+                destroy_local_pair_result(&self.device, vb_res);
+                destroy_local_pair_result(&self.device, ib_res);
                 log::warn!("chunk: 缓冲上传失败，本关不画整城 chunk: {e}");
                 return;
             }
         };
-        unsafe {
-            if self.chunk_vertex_buffer != vk::Buffer::null() {
-                self.device.destroy_buffer(self.chunk_vertex_buffer, None);
-            }
-            if self.chunk_vertex_memory != vk::DeviceMemory::null() {
-                self.device.free_memory(self.chunk_vertex_memory, None);
-            }
-            if self.chunk_index_buffer != vk::Buffer::null() {
-                self.device.destroy_buffer(self.chunk_index_buffer, None);
-            }
-            if self.chunk_index_memory != vk::DeviceMemory::null() {
-                self.device.free_memory(self.chunk_index_memory, None);
-            }
-        }
+        // 先建后拆：新缓冲都建成后才销毁旧 chunk 几何（UR-15 抽出 destroy_chunk_geometry 共用）。
+        self.destroy_chunk_geometry();
         self.chunk_vertex_buffer = vb.0;
         self.chunk_vertex_memory = vb.1;
         self.chunk_index_buffer = ib.0;
@@ -824,7 +876,16 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
         let ib = self.create_device_local_buffer(vk::BufferUsageFlags::INDEX_BUFFER, &ib_bytes, "prop-lod-ib");
         let (vb, ib) = match (vb, ib) {
             (Ok(v), Ok(i)) => (v, i),
-            (Err(e), _) | (_, Err(e)) => {
+            (vb_res, ib_res) => {
+                // UR-15：一侧成功一侧失败 ⇒ 成功那侧的 buffer/memory 必须销毁（旧档保留不动）。
+                let e = vb_res
+                    .as_ref()
+                    .err()
+                    .or_else(|| ib_res.as_ref().err())
+                    .cloned()
+                    .unwrap_or_default();
+                destroy_local_pair_result(&self.device, vb_res);
+                destroy_local_pair_result(&self.device, ib_res);
                 log::warn!("props/LOD{level}: 缓冲上传失败，该档不生效: {e}");
                 return;
             }
@@ -871,12 +932,18 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
         placements: &[crate::engine::props::PropPlacement],
     ) {
         if set.lod1.is_empty() {
-            self.prop_lods.clear();
+            // UR-15：不是 clear() 丢句柄 —— 旧 LOD 的 buffer/memory 要真的销毁。
+            self.destroy_prop_lods();
             return;
         }
         self.upload_prop_lod(set, placements, 1);
         if !set.lod2.is_empty() {
             self.upload_prop_lod(set, placements, 2);
+        } else if self.prop_lods.len() >= 2 {
+            // 上一关有 LOD2、这一关没有 ⇒ 旧 LOD2 不能留下（bins 数碰巧相等时会被远处画出来）。
+            let old = self.prop_lods.remove(1);
+            destroy_local_pair_result(&self.device, Ok((old.vertex_buffer, old.vertex_memory)));
+            destroy_local_pair_result(&self.device, Ok((old.index_buffer, old.index_memory)));
         }
     }
 

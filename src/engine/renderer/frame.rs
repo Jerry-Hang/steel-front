@@ -3,6 +3,38 @@
 // `use super::*;` 把上一层的名字（含它的 use 绑定）转发进来。
 use super::*;
 
+/// 截图 staging (buffer, memory) 的配对遍历长度：取较大值。
+///
+/// 🔴 UR-14：原 `destroy_screenshot_resources` 用 `zip(buffers, memories)`（以短侧为准）——
+/// `init_screenshot_resources` 里 buffer 先 push、memory 后 push，中间任何失败（找不到内存类型 /
+/// allocate_memory 失败）都会让 buffer 比 memory 多 1 个，新 buffer 永远不被 destroy 就 `clear()` 泄漏。
+/// 现在初始化时紧跟 buffer 推一个 null memory 占位，销毁时按 `max(len)` 遍历（缺项也要销毁）。
+pub(crate) fn screenshot_pair_count(buffers: usize, memories: usize) -> usize {
+    buffers.max(memories) // screenshot_pair_max
+}
+
+/// 截图一次性命令缓冲的 RAII 守卫（UR-14）。
+///
+/// 默认**离开作用域即释放**（`begin/end/reset_fences/queue_submit` 的 `?` 早退都覆盖）；
+/// 唯一不释放的情况 = 提交成功后等围栏超时（`keep = true`）：命令缓冲可能仍在 pending，释放 = UB。
+struct ScreenshotCmdGuard<'a> {
+    device: &'a ash::Device,
+    pool: vk::CommandPool,
+    cmd_buffer: vk::CommandBuffer,
+    /// `true` = 故意不释放（提交后等待超时：可能仍在 pending）。
+    keep: bool,
+}
+
+impl Drop for ScreenshotCmdGuard<'_> {
+    fn drop(&mut self) {
+        if !self.keep && self.cmd_buffer != vk::CommandBuffer::null() {
+            unsafe {
+                self.device.free_command_buffers(self.pool, &[self.cmd_buffer]);
+            }
+        }
+    }
+}
+
 impl Renderer {
     /// 当前交换链尺寸（main.rs 每帧与窗口尺寸比对，不一致即重建——防 DPI/全屏错位）
     pub(crate) fn swapchain_size(&self) -> (u32, u32) {
@@ -105,6 +137,8 @@ impl Renderer {
                 }
             };
             self.screenshot_buffers.push(buffer);
+            // UR-14 占位：buffer 一旦 push 就立刻有配对的 memory 槽（错路径按 max 长度销毁也不会漏它）
+            self.screenshot_buffers_memory.push(vk::DeviceMemory::null());
 
             let mem_reqs = unsafe { self.device.get_buffer_memory_requirements(buffer) };
             let memory_type = mem_props
@@ -137,7 +171,9 @@ impl Renderer {
                     return Err(format!("分配截图 staging buffer 内存失败: {}", e));
                 }
             };
-            self.screenshot_buffers_memory.push(memory);
+            if let Some(slot) = self.screenshot_buffers_memory.last_mut() {
+                *slot = memory;
+            }
 
             if let Err(e) = unsafe { self.device.bind_buffer_memory(buffer, memory, 0) } {
                 self.destroy_screenshot_resources();
@@ -160,16 +196,21 @@ impl Renderer {
     }
     /// 销毁截图读回资源（交换链重建 / Drop 时调用；字段归零，下次截图惰性重建）
     pub(crate) fn destroy_screenshot_resources(&mut self) {
-        for (&buffer, &memory) in self
-            .screenshot_buffers
-            .iter()
-            .zip(self.screenshot_buffers_memory.iter())
-        {
-            if buffer != vk::Buffer::null() {
-                unsafe { self.device.destroy_buffer(buffer, None) };
+        // UR-14：按 max(len) 遍历（不再 zip 以短侧为准）—— 长度不齐时多出来的那项也要销毁。
+        let n = screenshot_pair_count(
+            self.screenshot_buffers.len(),
+            self.screenshot_buffers_memory.len(),
+        );
+        for i in 0..n {
+            if let Some(&buffer) = self.screenshot_buffers.get(i) {
+                if buffer != vk::Buffer::null() {
+                    unsafe { self.device.destroy_buffer(buffer, None) };
+                }
             }
-            if memory != vk::DeviceMemory::null() {
-                unsafe { self.device.free_memory(memory, None) };
+            if let Some(&memory) = self.screenshot_buffers_memory.get(i) {
+                if memory != vk::DeviceMemory::null() {
+                    unsafe { self.device.free_memory(memory, None) };
+                }
             }
         }
         self.screenshot_buffers.clear();
@@ -230,6 +271,14 @@ impl Renderer {
                 .allocate_command_buffers(&alloc_info)
                 .map_err(|e| format!("分配截图命令缓冲失败: {}", e))?
         }[0];
+        // UR-14：分配之后用 RAII 守卫兜释放（begin/end/reset/submit 的 `?` 早退不泄漏）；
+        // 提交后等待超时（可能仍 pending）才 keep=true 故意留下它。
+        let mut cmd_guard = ScreenshotCmdGuard {
+            device: &self.device,
+            pool: self.command_pool,
+            cmd_buffer,
+            keep: false,
+        };
         let begin_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         let subresource_range = vk::ImageSubresourceRange::default()
@@ -321,10 +370,19 @@ impl Renderer {
             // 代价是每次超时漏一条一次性命令缓冲 —— 比 UB 便宜得多。同理那条围栏仍是 pending，
             // 下一次截图 `reset_fences` 会踩 UB；但这一路径只在 GPU 已经卡住时才可达
             // （那种情况下主循环的围栏超时判定会先 `gpu_stalled`，画面本来就不再更新）。
-            self.device
-                .wait_for_fences(&[fence], true, SCREENSHOT_WAIT_TIMEOUT_NS)
-                .map_err(|e| format!("等待截图围栏失败（限时 {}s）: {}", SCREENSHOT_WAIT_TIMEOUT_NS / 1_000_000_000, e))?;
-            self.device.free_command_buffers(self.command_pool, &[cmd_buffer]);
+            if let Err(e) =
+                self.device
+                    .wait_for_fences(&[fence], true, SCREENSHOT_WAIT_TIMEOUT_NS)
+            {
+                // 超时后**故意不释放**（可能仍 pending，释放 = UB）⇒ 守卫 keep 留下它（原取舍不变）。
+                cmd_guard.keep = true;
+                return Err(format!(
+                    "等待截图围栏失败（限时 {}s）: {}",
+                    SCREENSHOT_WAIT_TIMEOUT_NS / 1_000_000_000,
+                    e
+                ));
+            }
+            // 正常路径：命令已执行完，守卫离开作用域时释放（这里不再显式 free）。
         }
 
         // 4. map 读取像素 → 格式转换 → 保存 PNG
