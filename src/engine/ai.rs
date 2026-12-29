@@ -13,6 +13,10 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+// 第 40 批（E4）：`NpcState` 提到 `engine::world`（engine 核心的 anim / plugin 也要用它）；
+// 过渡期这里再导出，game 侧既有 `crate::engine::ai::NpcState` 路径保持可用。
+pub use crate::engine::world::NpcState;
+
 /// 阵营：普通波次模式 NPC 全部为 Red（目标=玩家）；压力模式 64v64 红蓝对抗，
 /// NPC 以敌对阵营 NPC 为优先目标（玩家为兜底目标）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -621,19 +625,6 @@ fn note_astar_fail(reason: AstarFailReason) {
     counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// NPC 状态
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NpcState {
-    /// 待机：无目标，原地警戒
-    Idle,
-    /// 巡逻：沿巡逻路线移动
-    Patrol,
-    /// 追击：发现敌人，向敌人移动
-    Chase,
-    /// 攻击：敌人在攻击距离内
-    Attack,
-}
-
 /// 状态机感知输入（由 AI 感知层每帧填充）
 ///
 /// 前 4 项为状态机转换条件；后 5 项为战术决策与躲避机动的输入。
@@ -686,19 +677,6 @@ pub struct NpcPerception {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NpcStateMachine {
     state: NpcState,
-}
-
-impl NpcState {
-    /// 状态名解析（`npc.state` 命令与日志用；大小写不敏感）。
-    pub fn from_name(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "idle" => Some(NpcState::Idle),
-            "patrol" => Some(NpcState::Patrol),
-            "chase" => Some(NpcState::Chase),
-            "attack" => Some(NpcState::Attack),
-            _ => None,
-        }
-    }
 }
 
 impl NpcStateMachine {

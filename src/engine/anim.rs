@@ -238,15 +238,15 @@ pub struct AnimationClip {
 ///
 /// 状态映射：`Idle -> "idle"`、`Patrol -> "walk"`（无则 `"run"`）、`Chase -> "run"`（无则 `"walk"`）、`Attack -> "aim"`。
 pub fn select_npc_clip_for_state<'a>(
-    state: crate::engine::ai::NpcState,
+    state: crate::engine::world::NpcState,
     clip_names: &[&'a str],
 ) -> (&'a str, bool) {
     let preferred: &[&str] = if true { // npc_clip_state_switch
         match state {
-            crate::engine::ai::NpcState::Idle => &["idle"],
-            crate::engine::ai::NpcState::Patrol => &["walk", "run"],
-            crate::engine::ai::NpcState::Chase => &["run", "walk"],
-            crate::engine::ai::NpcState::Attack => &["aim"],
+            crate::engine::world::NpcState::Idle => &["idle"],
+            crate::engine::world::NpcState::Patrol => &["walk", "run"],
+            crate::engine::world::NpcState::Chase => &["run", "walk"],
+            crate::engine::world::NpcState::Attack => &["aim"],
         }
     } else {
         &["idle"]
@@ -268,7 +268,7 @@ pub fn select_npc_clip_for_state<'a>(
 }
 
 /// 同一个 `(NpcState, fallback_clip)` 缺 clip 回退只打印一次日志，避免刷屏。
-pub fn log_npc_clip_fallback_once(state: crate::engine::ai::NpcState, chosen: &str) {
+pub fn log_npc_clip_fallback_once(state: crate::engine::world::NpcState, chosen: &str) {
     use std::sync::{Mutex, OnceLock};
     static LOGGED: OnceLock<Mutex<std::collections::HashSet<(u8, String)>>> = OnceLock::new();
     let key = (state as u8, chosen.to_string());

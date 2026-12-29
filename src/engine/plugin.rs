@@ -98,7 +98,7 @@ pub struct PluginCtx<'a> {
     /// 非自定义工程下的城市渲染基线统计偏移 `(bins, vertices, indices, extra_lights)`。
     pub live_stats_offset: Option<(usize, usize, usize, usize)>,
     /// 当前存活 NPC 状态快照 `(id, state)`（由 App 在命令执行前写入，`npc.dump` 使用）。
-    pub npc_states: Vec<(usize, crate::engine::ai::NpcState)>,
+    pub npc_states: Vec<(usize, crate::engine::world::NpcState)>,
     /// 当前士兵 GLB 内的动画 clip 名列表（空表示静态无骨骼或未提供）。
     pub soldier_clips: Vec<String>,
     /// 与 `SimControl` 同步推进的当前动画时钟（秒）。
@@ -110,7 +110,7 @@ pub struct PluginCtx<'a> {
     pub npc_focus_idx: Option<usize>,
     /// `npc.state <idx> <状态>` 请求直接设定某只 NPC 的 AI 状态（预览/取证用；固定机位分支
     /// 不跑 `game.update`，设定后会保持；正常玩法下一帧 AI 仍按感知重算）。
-    pub npc_state_req: Option<(usize, crate::engine::ai::NpcState)>,
+    pub npc_state_req: Option<(usize, crate::engine::world::NpcState)>,
     /// `render.shot <path>` 请求在本帧渲染结束后保存当前交换链 PNG 到指定路径。
     pub shot_request: Option<String>,
 }
@@ -3073,7 +3073,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .parse()
                 .map_err(|_| "NPC 序号必须是非负整数".to_string())?;
             let raw = args.get(1).ok_or_else(|| "缺状态名".to_string())?;
-            let state = crate::engine::ai::NpcState::from_name(raw)
+            let state = crate::engine::world::NpcState::from_name(raw)
                 .ok_or_else(|| format!("未知状态: {raw}（可选 Idle/Patrol/Chase/Attack）"))?;
             if ctx.npc_states.is_empty() {
                 return Err("当前无存活 NPC".to_string());
@@ -5896,7 +5896,7 @@ mod tests {
     /// 改成 `if false { // npc_clip_state_switch` ⇒ 全部状态恒选 `"idle"`，`Idle -> Chase` 时 clip 不切换，本判据红。
     #[test]
     fn npc_state_switches_animation_clip_and_freezes_on_pause() {
-        use crate::engine::ai::NpcState;
+        use crate::engine::world::NpcState;
         let full_clips = ["idle", "walk", "aim"];
         assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Idle, &full_clips), ("idle", false));
         assert_eq!(crate::engine::anim::select_npc_clip_for_state(NpcState::Patrol, &full_clips), ("walk", false));

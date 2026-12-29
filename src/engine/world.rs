@@ -57,5 +57,32 @@ pub struct MapObstacle {
     pub shape: Shape,
 }
 
+/// NPC 状态（第 40 批，E4 分层：从 `engine::ai` 提到中性类型层）。
+///
+/// 为什么在这里：engine 核心的 `anim`（姿态/动画 clip 映射）与 `plugin`（`npc.state` 命令 /
+/// 状态上报）都要读它，而 `ai` 属玩法模块、终将迁往玩法层 ai —— 放在 `engine::ai` 会让
+/// engine → game 反向依赖。玩法侧经 `ai.rs` 的 `pub use` 继续使用同一类型（单一声明）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NpcState {
+    /// 待机：无目标，原地警戒
+    Idle,
+    /// 巡逻：沿巡逻路线移动
+    Patrol,
+    /// 追击：发现敌人，向敌人移动
+    Chase,
+    /// 攻击：敌人在攻击距离内
+    Attack,
+}
 
-
+impl NpcState {
+    /// 状态名解析（`npc.state` 命令与日志用；大小写不敏感）。
+    pub fn from_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "idle" => Some(NpcState::Idle),
+            "patrol" => Some(NpcState::Patrol),
+            "chase" => Some(NpcState::Chase),
+            "attack" => Some(NpcState::Attack),
+            _ => None,
+        }
+    }
+}

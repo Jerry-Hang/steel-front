@@ -86,4 +86,42 @@ mod layering_tests {
             "objective 又回到 engine 模块树了（应只在 src/game/mod.rs 声明）"
         );
     }
+
+    /// 第 40 批（E4）：`NpcState` 唯一声明在 `engine::world`，`ai` 只是再导出；engine 核心的
+    /// `anim.rs` / `plugin.rs` 生产部分不许再引用 `crate::engine::ai`（它们是引擎/工具层，不是玩法层）。
+    ///
+    /// 反向验证：把 `src/engine/anim.rs` 里 `log_npc_clip_fallback_once` 的参数类型从
+    /// `crate::engine::world::NpcState` 改回 `crate::engine::ai::NpcState` ⇒ 本判据红。
+    #[test]
+    fn npc_state_lives_in_world_and_engine_core_imports_it_from_there() {
+        let world = include_str!("../engine/world.rs");
+        assert!(
+            world.contains("pub enum NpcState"),
+            "engine/world.rs 里没有 NpcState 声明"
+        );
+        let ai = include_str!("../engine/ai.rs");
+        assert!(
+            ai.contains("pub use crate::engine::world::NpcState;"),
+            "engine/ai.rs 没有从 world 再导出 NpcState（game 侧旧路径靠它保持可用）"
+        );
+        for (name, path) in [
+            ("anim.rs", "src/engine/anim.rs"),
+            ("plugin.rs", "src/engine/plugin.rs"),
+        ] {
+            let Ok(src) = std::fs::read_to_string(path) else {
+                panic!("读不到 {path}");
+            };
+            let prod = src.split("#[cfg(test)]\nmod ").next().unwrap_or(&src);
+            assert!(
+                !prod.contains("crate::engine::ai"),
+                "{name} 生产部分仍引用 crate::engine::ai —— engine 核心不许依赖玩法 ai"
+            );
+            // 前置自检：生产段必须覆盖到业务代码，别被早先的 cfg(test) 截断成恒真
+            assert!(
+                prod.len() > 2000,
+                "{name} 生产段只有 {} 字节，扫描面被截断了？",
+                prod.len()
+            );
+        }
+    }
 }

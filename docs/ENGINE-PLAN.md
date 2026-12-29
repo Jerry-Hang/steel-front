@@ -182,6 +182,7 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`
     （扫 `src/engine` 核心、排除未迁玩法文件）。
-  - 40+ 先解 engine 核心对玩法模块的引用（`procedural` → `city` 的 `STREET_EVERY` / `ground_zone`；
-    `anim`/`plugin` → `ai::NpcState`；共享类型提到 `engine::world`），再逐批迁 `city`、`ai`（+`ai_command`）、
+  - ✅ 40 `NpcState` 提到 `engine::world`（`ai` 再导出），`anim` / `plugin` 改从 world 取；
+    判据 `npc_state_lives_in_world_and_engine_core_imports_it_from_there`。
+  - 41+ 解 `procedural` → `city`（`STREET_EVERY` / `ground_zone`），再逐批迁 `city`、`ai`（+`ai_command`）、
     `weapons`（+`weapon_data`）、`map`、`game` 运行时；最终 renderer 只吃 Scene/SceneView。

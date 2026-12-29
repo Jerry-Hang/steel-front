@@ -8864,3 +8864,21 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   再逐批迁 `city`、`ai`（+`ai_command`）、`weapons`（+`weapon_data`）、`map`、`game` 运行时。
 - 门禁：build 0 警告；test 1208 lib + 1 rdv；claim 284/286；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,511 B；ENGINE-PLAN §6 E4 已按事实更新。
+
+### 2026-12-29 第 40 批：E4 分化解耦（1）——`NpcState` 提到 `engine::world`
+
+- **耦合**：engine 核心的 `anim`（四态 → clip 映射）与 `plugin`（`npc.state` 命令 / 遥测字段）都引用
+  `crate::engine::ai::NpcState`，而 `ai` 属玩法、终将迁出 ⇒ 会变成 engine → game 反向依赖。
+- **改法**：
+  - `world.rs` 新增 `NpcState` 枚举 + `from_name`（与 `ai.rs` 逐字同一份，单一声明）；
+  - `ai.rs` 删除本地声明，改 `pub use crate::engine::world::NpcState;`（过渡期 `crate::engine::ai::NpcState`
+    路径继续可用，game 侧 30+ 处引用不用动）；
+  - `anim.rs` 6 处、`plugin.rs` 4 处 `crate::engine::ai::NpcState` → `crate::engine::world::NpcState`。
+- **判据** `npc_state_lives_in_world_and_engine_core_imports_it_from_there`（`src/game/mod.rs`）：
+  world 有声明、ai 有再导出、anim.rs 与 plugin.rs **生产段**（截到 `#[cfg(test)] mod` 之前）不含
+  `crate::engine::ai`；并要求生产段 >2000 字节（防被早先的 cfg(test) 截断成恒真）。
+  注入 anim.rs 的 `log_npc_clip_fallback_once` 参数类型改回 `crate::engine::ai::NpcState` 实跑 RED 已登记。
+- **自己抓到两次**：world 注释里写 "遥测" 缺字模（改「状态上报」）；注释里写 `crate::game::ai`
+  直接触发上一批的分层守门（改写文案）—— 守门生效。
+- 门禁：build 0 警告；test 1209 lib + 1 rdv；claim 285/287；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,511 B。
