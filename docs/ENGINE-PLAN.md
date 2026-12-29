@@ -178,7 +178,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
   - ✅ 27–33（2026-12-24~29）：GLB `byteStride`、存盘原子性、场景树 ↑↓、资产列表过滤、多选批量与 Translate 组拖动、
     工程路径记忆 + Ctrl+S/Ctrl+O。
   - ✅ 38（2026-12-29）：多选 Rotate / Scale 绕组枢轴（主项 + extras 世界位置平均）旋转/缩放。
-  - 续：AIPC 批量回执 / 编辑器面板提示与布局等细节。
+  - ✅ 47（2026-12-29）：场景树标题行常驻按键提示（`editor_hint_text` / `title_hint_x`，放不下不画）。
+  - 续：AIPC 批量回执 / 编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`
     （扫 `src/engine` 核心、排除未迁玩法文件）。

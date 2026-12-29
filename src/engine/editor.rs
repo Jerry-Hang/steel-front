@@ -29,6 +29,30 @@ const HEAD: Color = Color::new(0.55, 0.85, 1.0, 1.0);
 const BODY: Color = Color::new(0.78, 0.80, 0.84, 1.0);
 const DIM: Color = Color::new(0.55, 0.57, 0.62, 1.0);
 
+/// 场景树标题行右侧的按键提示文案（单一真源，纯函数便于判据）。
+///
+/// 三组键与 `key_action_with_mods` 一一对应：TAB 循环 gizmo 模式 / F 切换树过滤 / Del 删除选中。
+/// ⚠ 改文案必须同时过 `editor_title_hint_fits_and_names_its_keys` 的宽度断言（面板 320 逻辑像素）。
+pub fn editor_hint_text() -> &'static str {
+    "TAB模式 F过滤 Del删"
+}
+
+/// 按键提示的 x 坐标：紧跟「场景树」标题之后。
+/// 放不下（越出面板右边界）返回 0.0，调用方据此跳过绘制。
+pub fn title_hint_x(screen_w: f32, ui_scale: f32) -> f32 {
+    let s = ui_scale;
+    let w = PANEL_W * s;
+    let x = (screen_w - w).max(0.0);
+    let text_scale = 2.0 * s;
+    let x0 = x + PAD * s + crate::ui::text_width("场景树", text_scale) + 10.0 * s;
+    let right = x + w - PAD * s;
+    if x0 + crate::ui::text_width(editor_hint_text(), text_scale) <= right {
+        x0
+    } else {
+        0.0
+    }
+}
+
 /// 生成场景树面板的 quad。返回的列表直接 append 到 HUD quad 里。
 ///
 /// `ui_scale` 与 HUD 同源（`HudState::ui_scale()`），保证 720p/1600p 下比例一致。
@@ -166,6 +190,12 @@ pub fn panel_quads_with_stats_and_rows(
     let mut y = PAD * s;
     let text_scale = 2.0 * s;
     crate::ui::render_text("场景树", x + PAD * s, y, HEAD, text_scale, &mut q);
+    // 第 47 批（E3 编辑器提示）：标题行右侧常驻按键提示（放不下就不画，见 title_hint_x）。
+    let hint = editor_hint_text();
+    let hint_x = title_hint_x(screen_w, s);
+    if hint_x > 0.0 {
+        crate::ui::render_text(hint, hint_x, y, DIM, text_scale, &mut q);
+    }
     y += ROW_H * s + 2.0 * s;
     let header = if selections.len() > 1 {
         format!("实体 {} ({}) 选{}", scene.len(), filter.name(), selections.len())
@@ -2544,6 +2574,39 @@ mod tests {
             (lb.translation - Vec3::new(3.0, 0.0, 0.0)).length() < 1e-2,
             "b 绕枢轴缩放位置错：{:?}",
             lb.translation
+        );
+    }
+
+    /// 第 47 批（E3 编辑器提示）：标题行按键提示含 TAB/F/Del 三组键、在 720p/1600p 与
+    /// 1.0/1.5/2.0 缩放下都放得进面板右边界；面板生产代码真的调用了 `editor_hint_text()`。
+    ///
+    /// 反向验证：把 `editor_hint_text()` 的文案加长（多塞几组键）⇒ 宽度断言红。
+    #[test]
+    fn editor_title_hint_fits_and_names_its_keys() {
+        let hint = editor_hint_text();
+        for key in ["TAB", "F", "Del"] {
+            assert!(hint.contains(key), "提示缺按键 {key}：{hint}");
+        }
+        for scale in [1.0f32, 1.5, 2.0] {
+            for sw in [1280.0f32, 2560.0] {
+                let x0 = title_hint_x(sw, scale);
+                assert!(x0 > 0.0, "提示在 {sw}x{scale} 下放不下（返回 0）");
+                let right = (sw - PANEL_W * scale).max(0.0) + PANEL_W * scale - PAD * scale;
+                let end = x0 + crate::ui::text_width(hint, 2.0 * scale);
+                assert!(
+                    end <= right + 0.01,
+                    "提示越出面板右边：end={end} right={right}"
+                );
+            }
+        }
+        // 接线：生产代码必须真的把提示画进面板（而不只是函数存在）
+        let prod = include_str!("editor.rs")
+            .split("#[cfg(test)]\nmod ")
+            .next()
+            .unwrap_or("");
+        assert!(
+            prod.contains("let hint = editor_hint_text();"),
+            "面板没有调用 editor_hint_text()（提示函数成了死代码）"
         );
     }
 }

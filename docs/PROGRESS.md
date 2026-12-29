@@ -9001,3 +9001,21 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   engine 生产代码对 `crate::game::` 引用 = 0（硬零，无排除表）。
 - 门禁：build 0 警告；test 1215 lib + 1 rdv；claim 291/293；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,4xx B。
+
+### 2026-12-29 第 47 批：E3 工具化——场景树标题行按键提示
+
+- **缺口**：编辑器面板没有常驻按键提示，用户/AI 只能翻源码或 `help` 才知道 TAB/F/Del 等键。
+- **改法**（`src/engine/editor.rs`）：
+  - `pub fn editor_hint_text() -> &'static str` = `"TAB模式 F过滤 Del删"`（单一真源，对应
+    `key_action_with_mods` 的 TAB 循环 gizmo 模式 / F 切换树过滤 / Del 删除选中）；
+  - `pub fn title_hint_x(screen_w, ui_scale) -> f32`：紧跟「场景树」标题（`ui::text_width` 量宽 + 10s 间距），
+    若越过面板右边界（`x + PANEL_W*s - PAD*s`）返回 0.0（调用方不画）；
+  - `panel_quads_with_stats_and_rows` 在标题同 y 用 `DIM` 色 `render_text` 画提示（不占新行、不动树行号/
+    命中判定/检视块与按钮布局）。
+- **判据** `editor_title_hint_fits_and_names_its_keys`：提示含 TAB/F/Del；在 1280×720 与 2560×1600、
+  缩放 1.0/1.5/2.0 六档下 `title_hint_x > 0` 且 `x + text_width(hint, 2s) <= 面板右边界`；
+  生产段必须出现 `let hint = editor_hint_text();`（防空函数）。
+  注入把文案加长（多塞 F5/Ctrl+S/Ctrl+O/Ctrl+D/Ctrl+C/Ctrl+V…）⇒ 宽度断言 RED 已登记。
+- **字模**：初稿用「快捷键」的 `捷`(U+6377) 缺字模 ⇒ 改写「按键」（门禁照样先拦后过）。
+- 门禁：build 0 警告；test 1216 lib + 1 rdv；claim 292/294；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,496 B。
