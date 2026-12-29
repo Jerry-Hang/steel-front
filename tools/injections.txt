@@ -367,3 +367,5 @@ browser_select_index_moves_marker_and_page_for_clicks | src/engine/asset_browser
 reveal_tree_selection_scrolls_window_to_the_selected_row | src/engine/editor.rs |         Some(pos) => scroll_to_row(offset, pos, rows.len()), |         Some(_pos) => offset,
 # ── 2026-12-29 第 54 批（E3：资产面板滚轮翻屏）──
 asset_panel_wheel_hit_test_shares_the_click_layout | src/engine/editor.rs |     px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h |     false
+# ── 2026-12-29 第 55 批（E3：编辑器按键命令也滚动跟随）──
+editor_key_commands_reveal_their_new_selection | src/app_events.rs |         self.reveal_tree_selection(prev_selection); |         // reveal removed

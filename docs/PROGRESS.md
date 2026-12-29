@@ -9158,3 +9158,18 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   `step_asset_page(b, page_delta)`。注入把命中表达式改成 `false` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1224 lib + 1 rdv；claim 300/302；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,495 B。
+
+### 2026-12-29 第 55 批：E3 工具化——编辑器按键命令也接场景树滚动跟随
+
+- **缺口**：第 53 批只给 `app_update.rs` 的三条写回路径（插件帧 / AIPC 帧 / RV3D_PLUGIN_CMD）
+  接了滚动跟随；编辑器的 `run_editor_command`（Ctrl+D 复制、Ctrl+V 粘贴、资产面板点击实例化）
+  同样改 `selection`，`tree_scroll` 不跟 ⇒ 新副本/新实例落在窗口外时树里看不到。
+- **改法**：
+  - `GameApp::reveal_tree_selection` 由私有提为 `pub(crate)`（app_update.rs），app_events.rs 可复用；
+  - `app_events.rs::run_editor_command`：开头记 `let prev_selection = self.selection;`，写回与
+    `drop(ctx)` 之后调 `self.reveal_tree_selection(prev_selection);`（与 apply_bake 之前）。
+- **判据** `editor_key_commands_reveal_their_new_selection`：扫描 app_events.rs 断言
+  `self.reveal_tree_selection(prev_selection);` 与 `let prev_selection = self.selection;` 都在。
+  注入把该调用改成 `// reveal removed` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1225 lib + 1 rdv；claim 301/303；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,502 B。

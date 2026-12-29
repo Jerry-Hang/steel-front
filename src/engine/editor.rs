@@ -2795,4 +2795,22 @@ mod tests {
         );
     }
 
+    /// 第 55 批（E3）：编辑器按键命令（Ctrl+D / Ctrl+V / 资产面板实例化）走
+    /// `run_editor_command` 改选中后也要滚动跟随（与 AIPC 三条路径一致）。
+    ///
+    /// 反向验证：把 `app_events.rs` 里 `run_editor_command` 的
+    /// `self.reveal_tree_selection(prev_selection);` 改成 `// reveal removed` ⇒ 断言红。
+    #[test]
+    fn editor_key_commands_reveal_their_new_selection() {
+        let ev = include_str!("../app_events.rs");
+        assert!(
+            ev.contains("self.reveal_tree_selection(prev_selection);"),
+            "run_editor_command 没接滚动跟随"
+        );
+        assert!(
+            ev.contains("let prev_selection = self.selection;"),
+            "run_editor_command 没记下改前的选中"
+        );
+    }
+
 }

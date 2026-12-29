@@ -11,7 +11,7 @@ impl GameApp {
     /// 第 53 批（E3）：选中项变化后让场景树滚到它（AIPC 选中命令不经过编辑器按键分支，
     /// 旧实现 `tree_scroll` 只在↑/↓与滚轮里更新 ⇒ 选中窗口外的实体像没选中）。
     /// 只在 `selection` 变化时动作，不抢用户手动滚轮。
-    fn reveal_tree_selection(&mut self, prev_selection: Option<crate::engine::scene::EntityId>) {
+    pub(crate) fn reveal_tree_selection(&mut self, prev_selection: Option<crate::engine::scene::EntityId>) {
         if self.selection == prev_selection {
             return;
         }
