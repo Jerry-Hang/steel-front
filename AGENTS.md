@@ -75,7 +75,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 271 / 共 273**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 272 / 共 274**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -631,11 +631,10 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
   `destroy_prop_lods` 真销毁；`set_city_chunks` 空清单与合并为空都清旧几何；`(vb, ib)` 配对失败经
   `destroy_local_pair_result` 销毁已成功一侧；无 LOD2 时移除旧 LOD2。判据
   `screenshot_error_paths_pair_resources_and_keep_pending_cmd_buffer` / `chunk_and_lod_cleanup_destroys_instead_of_dropping_handles`（均注入 RED）。
-- **UR-10 布局收敛（第 20/22 批）**：`swapchain_final_layout(headless)` 是交换链本帧终态布局唯一真源
-  （窗口 PRESENT_SRC_KHR / 无头离屏 TRANSFER_SRC_OPTIMAL）。PT blit/`sw_back`、`hud_render_pass.finalLayout`、
-  玻璃屏障 `old_layout`、overlay `from_layout` 全部取它（**`PRESENT_SRC_KHR` 只许出现在 helper 那一行**）；
-  判据 `present_src_only_comes_from_swapchain_final_layout`（注入 record.rs 写死 ⇒ 2 行 ⇒ 红）。
-  本机无 Vulkan 验证层，靠这条静态判据 + 无头玻璃/`RENDER_SCALE` 两模式出图检查。
+- **UR-10 布局收敛（第 20/22 批）**：`swapchain_final_layout(headless)` 是交换链终态布局唯一真源
+  （`PRESENT_SRC_KHR` 只许出现在 helper 那一行）；判据 `present_src_only_comes_from_swapchain_final_layout`。
+- **存盘原子性（第 28 批）**：`scene_io::write_file_atomic`（tmp + rename + 失败清理）接进
+  `scene.save` / `project.save` / `asset.list --csv`；判据 `atomic_save_helper_...`（注入 `atomic_tmp_cleanup`）。
 
 ## 教训清单（跨迭代去重合并）
 

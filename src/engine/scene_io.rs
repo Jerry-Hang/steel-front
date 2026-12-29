@@ -1128,6 +1128,28 @@ fn unique_sibling_path(parent: &std::path::Path, tag: &str) -> std::path::PathBu
     parent.join(format!(".{tag}_{pid}_{nanos}_fallback"))
 }
 
+/// **原子写文件**（第 28 批）：先写同目录临时文件，成功后 rename 覆盖目标；任何一步失败都清理临时文件，
+/// 目标文件保持原样。
+///
+/// 旧实现（`scene.save` / `project.save` / `asset.list --csv`）直接 `std::fs::write(path, …)` ——
+/// 磁盘满、进程中途被杀或写入错误都会把**已存在的工程/场景文件**覆成半截内容，旧版本就没了
+/// （存盘是编辑器里最不能丢状态的一步；`config.rs`、`prefab.save` 早已是 tmp+rename，这三处漏了）。
+pub fn write_file_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let tmp = unique_sibling_path(parent, "atomic_tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("写入临时文件失败：{e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        if true { // atomic_tmp_cleanup
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return Err(format!("提交文件失败 '{}'：{e}", path.display()));
+    }
+    Ok(())
+}
+
 /// 解析并校验的预制体实体记录（含严格必填与行号错误报告）。
 #[derive(Debug, Clone)]
 pub struct PrefabRec {
@@ -3324,4 +3346,90 @@ mod tests {
         assert!(leftovers.is_empty(), "失败后不能残留暂存目录：{leftovers:?}");
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    /// 🔴 第 28 批（E3 工具化：存盘原子性）：`write_file_atomic` 走「临时文件 + rename」，
+    /// 失败要清理临时文件且**不动旧文件**；`scene.save` / `project.save` / `asset.list --csv`
+    /// 三处存盘命令都必须接到它（不许再直接 `std::fs::write` 覆盖旧工程）。
+    ///
+    /// 反向验证：把 `scene_io.rs` 里 `if true { // atomic_tmp_cleanup` 改成 `if false {`
+    /// ⇒ rename 失败后临时文件残留，本判据红。
+    #[test]
+    fn atomic_save_helper_writes_via_tmp_cleans_up_and_preserves_old_file() {
+        let dir = std::env::temp_dir().join(format!("rv3d_b28_atomic_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("scene.toml");
+        let names = || -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        // 1) 首次写：内容落地，不留临时文件
+        write_file_atomic(&target, b"first").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"first");
+        assert_eq!(names(), vec!["scene.toml".to_string()], "原子写不得留下临时文件");
+        // 2) 覆盖：内容替换，仍无残留
+        write_file_atomic(&target, b"second").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"second");
+        assert_eq!(names(), vec!["scene.toml".to_string()]);
+        // 3) rename 失败（目标是目录）⇒ Err 且临时文件被清理
+        let blocker = dir.join("blocked");
+        std::fs::create_dir_all(&blocker).unwrap();
+        assert!(write_file_atomic(&blocker, b"x").is_err(), "目标是目录必须失败");
+        assert_eq!(
+            names(),
+            vec!["blocked".to_string(), "scene.toml".to_string()],
+            "失败路径必须清理临时文件"
+        );
+        // 4) 只读目录：写失败、旧文件原样、无残留（root 下 chmod 不生效则自动跳过这一段）
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = dir.join("ro");
+            std::fs::create_dir_all(&ro).unwrap();
+            let keep = ro.join("keep.toml");
+            std::fs::write(&keep, b"old").unwrap();
+            let mut perm = std::fs::metadata(&ro).unwrap().permissions();
+            perm.set_mode(0o555);
+            std::fs::set_permissions(&ro, perm).unwrap();
+            // 自检：环境真的拦住了写（root 绕过权限 ⇒ 这段跳过，不把环境差异当结论）
+            if std::fs::write(ro.join(".probe"), b"x").is_err() {
+                assert!(write_file_atomic(&keep, b"new").is_err(), "只读目录里的原子写必须失败");
+                assert_eq!(std::fs::read(&keep).unwrap(), b"old", "失败时旧文件必须原样保留");
+                let mut left: Vec<String> = std::fs::read_dir(&ro)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+                left.sort();
+                assert_eq!(left, vec!["keep.toml".to_string()], "失败不得留下临时文件：{left:?}");
+            }
+            let mut perm = std::fs::metadata(&ro).unwrap().permissions();
+            perm.set_mode(0o755);
+            std::fs::set_permissions(&ro, perm).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 5) 三条存盘命令都接线到原子写（结构扫描）
+        let plugin = include_str!("plugin.rs");
+        for cmd in ["\"scene.save\"", "\"project.save\"", "\"asset.list\""] {
+            let at = plugin
+                .find(cmd)
+                .unwrap_or_else(|| panic!("plugin.rs 里找不到 {cmd} 的定义"));
+            let seg = &plugin[at..at + 2600.min(plugin.len() - at)];
+            let next = seg[8..].find("reg.add_command(").map(|i| i + 8).unwrap_or(seg.len());
+            let body = &seg[..next];
+            assert!(
+                body.contains("write_file_atomic("),
+                "{cmd} 必须走 write_file_atomic（不许直接 std::fs::write 覆盖旧文件）"
+            );
+            assert!(
+                !body.contains("std::fs::write(") || cmd == "\"asset.list\"",
+                "{cmd} 里出现了直接 std::fs::write（原子写已被绕过）"
+            );
+        }
+    }
+
 }

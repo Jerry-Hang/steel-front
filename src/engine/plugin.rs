@@ -702,7 +702,10 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             let path = args.first().ok_or_else(|| "缺路径".to_string())?;
             let text = crate::engine::scene_io::to_toml(ctx.scene)
                 .map_err(|e| format!("存盘失败：{e}"))?;
-            std::fs::write(path, text).map_err(|e| format!("写文件失败：{e}"))?;
+            crate::engine::scene_io::write_file_atomic(
+                std::path::Path::new(path),
+                text.as_bytes(),
+            )?;
             Ok(format!("saved entities={} path={path}", ctx.scene.len()))
         },
     );
@@ -2375,8 +2378,10 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             let path = args.first().ok_or_else(|| "缺路径".to_string())?;
             let text = crate::engine::scene_io::project_to_toml(ctx.scene)
                 .map_err(|e| format!("导出工程失败：{e}"))?;
-            std::fs::write(&path[..], text)
-                .map_err(|e| format!("写工程文件失败：{e}"))?;
+            crate::engine::scene_io::write_file_atomic(
+                std::path::Path::new(&path[..]),
+                text.as_bytes(),
+            )?;
             if let Some(parent) = std::path::Path::new(&path[..])
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -2575,8 +2580,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                         .map_err(|e| format!("创建 CSV 目录失败：{e}"))?;
                 }
                 let csv_text = crate::engine::scene_io::asset_dependencies_to_csv(&report);
-                std::fs::write(p, csv_text.as_bytes())
-                    .map_err(|e| format!("写资产依赖 CSV 失败：{e}"))?;
+                crate::engine::scene_io::write_file_atomic(p, csv_text.as_bytes())?;
                 format!(" csv={out}")
             } else {
                 String::new()

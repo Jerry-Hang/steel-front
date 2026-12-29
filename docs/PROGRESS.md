@@ -8605,3 +8605,19 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   （含 stride 8/12 交错视图）；日志 0 错。
 - 字模闸门：注释「离谱」缺字模 ⇒ 改写「离奇」。
 - 门禁：build 0 警告；test 1194 lib + 1 rdv；claim 271/273；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过。
+
+### 2026-12-29 第 28 批：E3 工具化——存盘原子性（scene.save / project.save / asset.list --csv）
+
+- **背景**：`prefab.save`、`config.rs` 早已 tmp+rename，但三条存盘命令仍是直接 `std::fs::write`：
+  磁盘满 / 被中断 / 写入错误会把**已存在的工程或场景文件**覆成半截，旧版就没了（存盘是编辑器最不能丢状态的一步）。
+- **改法**：`scene_io.rs` 新增 `pub fn write_file_atomic(path, bytes)`（同目录 `unique_sibling_path` 临时文件 →
+  rename 覆盖；写失败/rename 失败清理临时文件）。`plugin.rs` 三处接线：
+  `scene.save`、`project.save`、`asset.list --csv`（错误信息不再带旧的「写文件失败」前缀，统一由 helper 报）。
+- **判据**：`atomic_save_helper_writes_via_tmp_cleans_up_and_preserves_old_file`（注入 `scene_io.rs`
+  `if true { // atomic_tmp_cleanup` → `if false {`，实跑 RED 已登记）：
+  1) 首次写落地且目录无残留；2) 覆盖成功无残留；3) 目标是目录（rename 失败）→ Err 且临时文件清理；
+  4) 只读目录（先自检环境真拦得住写，root 自动跳过）→ 写失败且旧文件保持 `old`、无残留；
+  5) 结构扫描：三条命令体内都出现 `write_file_atomic(`（scene.save / project.save 里不许再有 `std::fs::write(`）。
+- **真机无头 AIPC**（`WAYLAND_DISPLAY=wayland-1`）：`scene.save /tmp/sf_b28/scene.toml`（连写两次）→ OK；
+  `project.save` → `OK project_saved entities=257`；`asset.list --csv` → OK；目录内只有 3 个目标文件、无 tmp 残留；日志 0 错。
+- 门禁：build 0 警告；test 1195 lib + 1 rdv；claim 272/274；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS 精简后 64,2xx B。
