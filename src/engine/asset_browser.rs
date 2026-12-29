@@ -111,6 +111,19 @@ impl AssetBrowser {
         self.entries.get(idx)
     }
 
+    /// 选中指定**全局下标**并让屏跟随（点击面板条目用；越界返回 false 且不改状态）。
+    ///
+    /// `>` 标记与 `selected()` 都读 `selected` ⇒ 点击后不写回就会出现
+    /// "放下的模型是第 7 条、面板却还标着第 0 条"。屏号与 `move_selection` 同一套算法。
+    pub fn select_index(&mut self, idx: usize) -> bool {
+        if idx >= self.entries.len() {
+            return false;
+        }
+        self.selected = idx;
+        self.page = idx / self.per_page;
+        true
+    }
+
     /// 每屏条数。
     ///
     /// 🔴 **必须由列表自己提供**，不许调用方再写一遍（我曾在这里硬编码 `8`，
@@ -324,6 +337,33 @@ mod tests {
             crate::ui::text_width(head, 2.0)
                 <= crate::engine::editor::ASSET_PANEL_INNER_W,
             "大计数表头也越界：{head}"
+        );
+    }
+
+    /// 第 52 批（E3）：点击资产条目的选中下标写回 `selected`，`>` 标记与屏号跟随；
+    /// 越界不改状态；并校验 app_window 的点击路径真的调用 `select_index(global)`。
+    ///
+    /// 反向验证：把 `asset_browser.rs` 的 `self.page = idx / self.per_page;`
+    /// 改成 `self.page = 0;` ⇒ 跨屏选中的屏号断言红。
+    #[test]
+    fn browser_select_index_moves_marker_and_page_for_clicks() {
+        let mut b = AssetBrowser::from_paths(paths(9), 4);
+        assert!(b.select_index(7));
+        assert_eq!(b.selected_index(), 7);
+        assert_eq!(b.page(), 1, "屏必须跟着选中项走");
+        let lines = b.panel_lines();
+        assert!(
+            lines[4].starts_with('>'),
+            "第 2 屏第 4 条应带 >：{:?}",
+            lines
+        );
+        assert!(!b.select_index(9), "越界下标必须拒绝");
+        assert_eq!(b.selected_index(), 7, "越界不许改选中");
+        assert_eq!(b.page(), 1, "越界不许改屏号");
+        let window = include_str!("../app_window.rs");
+        assert!(
+            window.contains("b.select_index(global)"),
+            "点击资产面板的路径没有写回选中下标"
         );
     }
 

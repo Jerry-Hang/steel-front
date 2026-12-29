@@ -638,7 +638,7 @@ impl GameApp {
     /// 返回 `true` 时调用方要 `return`（不要再走物体拖拽）——
     /// 面板压在场景上方，点面板不该点穿到后面的物体。
     pub(crate) fn editor_click_asset_panel(&mut self) -> bool {
-        let Some(b) = self.asset_browser.as_ref() else {
+        let Some(b) = self.asset_browser.as_mut() else {
             return false;
         };
         let lines = b.panel_lines();
@@ -662,6 +662,9 @@ impl GameApp {
             return false;
         };
         let path = entry.path.clone();
+        // 第 52 批（E3）：点击即把面板的选中标记挪到这一条（`>` 与实例化的资产一致；
+        // 旧实现只读 `entry_at`、`selected` 不动 ⇒ 面板一直标着首项，像没点中）。
+        b.select_index(global);
         log::info!("编辑器: 点中资产 {path}");
         self.run_editor_command("scene.instantiate", &[path.as_str()]);
         true

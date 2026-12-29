@@ -9105,3 +9105,21 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **字模**：`页`(U+9875)、`思`(U+601D) 缺字模 ⇒ 改「屏号」「同一做法」。
 - 门禁：build 0 警告；test 1221 lib + 1 rdv；claim 297/299；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2026-12-29 第 52 批：E3 工具化——资产面板点击写回选中下标
+
+- **缺口（真 bug）**：`editor_click_asset_panel` 只读 `entry_at(global)` 后实例化，从不写回
+  `AssetBrowser::selected` ⇒ 面板的 `>`（`panel_lines` 按 `selected` 标）一直停在首项，
+  点第 7 条放对了模型、面板却像没点中。
+- **改法**：
+  - `AssetBrowser::select_index(idx) -> bool`：越界返回 false 不改状态；否则 `selected = idx`、
+    `page = idx / per_page`（与 `move_selection` 同一套屏号算法）；
+  - `app_window.rs::editor_click_asset_panel`：`asset_browser.as_ref()` → `as_mut()`，
+    取到 path 后 `b.select_index(global)` 再 `scene.instantiate`。
+- **判据** `browser_select_index_moves_marker_and_page_for_clicks`：选 7/9（每屏 4）→ `page()==1`、
+  `panel_lines()[4]` 带 `>`；越界 9 → false 且选中/屏号不变；`include_str!("../app_window.rs")`
+  校验点击路径确有 `b.select_index(global)`。注入 `self.page = idx / self.per_page;` → `self.page = 0;`
+  实跑 **RED**。
+- **字模**：`盯`(U+76EF) 缺字模 ⇒ 改「校验」。
+- 门禁：build 0 警告；test 1222 lib + 1 rdv；claim 298/300；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,491 B。

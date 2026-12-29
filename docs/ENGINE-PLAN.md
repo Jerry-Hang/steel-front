@@ -188,6 +188,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     `ASSET_PANEL_INNER_W` 与绘制同源）。
   - ✅ 51（2026-12-29）：`asset.step` 接编辑器实时资产列表（`PluginCtx.asset_browser`；
     四条 ctx 接线；无面板仍按磁盘扫描），AI 与用户面板同一份状态；AIPC 真机验证。
+  - ✅ 52（2026-12-29）：资产面板点击写回选中（`AssetBrowser::select_index`，屏号跟随、越界拒绝；
+    `editor_click_asset_panel` 改为 `as_mut` 并写回 ⇒ `>` 标记与实例化一致）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`
