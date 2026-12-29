@@ -75,7 +75,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 279 / 共 281**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 280 / 共 282**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -604,12 +604,12 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
    **双进程握手已验通**（`net_pair.sh`）；**S2 握手 + 会话恢复 + 快照增量压缩（SnapshotQ/D、SnapAck、Resume、InputAck）已实现并接线**（2026-12-15 复核更正旧条目）。
    输入预测 + 回滚重放已接线（`predict_plan`；`record_input`/`pending_log` + `replay_pending` 当误差参照，
    不改本地物理；`InputAck` 裁剪，2026-11-19 续177）。**未做**：NAT 打洞真机、真实两机实战场。
-4. **渲染器在飞帧竞争 / 生命周期收尾（2026-12-15 复核）**：已修 HUD/地形 per-frame 缓冲、Drop 漏项、`queue_submit` 早退、`set_props` 失败态、PT 道具 stride/写序等（详见 `docs/PROGRESS.md` 2026-12-15 节）；**剩**：`UR-12` PT 错误路径泄漏、`UR-19` PT 道具 key 缺内容（NEEDS-RUNTIME，本机无 VVL）。
+4. **渲染器在飞帧竞争 / 生命周期收尾（2026-12-15 复核）**：已修 HUD/地形 per-frame 缓冲、Drop 漏项、`queue_submit` 早退、`set_props` 失败态、PT 道具 stride/写序等（详见 `docs/PROGRESS.md` 2026-12-15 节）；**剩**：`UR-12` PT 错误路径泄漏（NEEDS-RUNTIME，本机无 VVL）。
 
 ### 已结案（一行一条，别再照旧条目找；细节见 `docs/PROGRESS.md`）
 
-- **GLB `byteStride`（第 27 批）**：`accessor_span` 唯一布局校验（`read_acc` 与 skin 共用）：stride ∈ [4,252] 4 倍数且 ≥ 元素、accessor ≤ view.byteLength 与 BIN；判据 `glb_hostile_byte_stride_rejected_and_interleaved_layout_exact`。
-- **多选拖动（第 32 批）**：Translate 同量平移其余顶层选中项（`top_level_drag_targets` 排除主项/子项/只读；Rotate/Scale 只主项）；`gizmo.mouse_drag` 同语义。
+- **GLB `byteStride`（第 27 批）**：`accessor_span` 唯一布局校验：stride ∈ [4,252] 4 倍数且 ≥ 元素、accessor ≤ view.byteLength 与 BIN；判据 `glb_hostile_byte_stride_rejected_and_interleaved_layout_exact`。
+- **多选拖动（第 32 批）**：Translate 同量平移其余顶层选中项（`top_level_drag_targets`；Rotate/Scale 只主项）；`gizmo.mouse_drag` 同语义。
 - **资产列表过滤（第 31 批）**：`AssetBrowser::filtered(needle)`（路径子串，忽略大小写；空表区分无匹配/空目录）；`asset.browse/count/step` 第三参数可带子串。
 - **`config.rs` `pt_enable` 持久化**：`load_from` / `save_to` 均已接线并有单测。
 
@@ -626,11 +626,11 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
   （🔴 剔除用**光源**视锥）。
 - **UR-14 + UR-15（第 24 批）**：截图 buffer/memory 成对占位、destroy 按 max 长度、`ScreenshotCmdGuard`（超时 keep=true）；
   chunk/prop_lods 真销毁 + 配对失败清理；判据 `screenshot_error_paths_pair_resources_and_keep_pending_cmd_buffer` / `chunk_and_lod_cleanup_destroys_instead_of_dropping_handles`。
-- **UR-10 布局收敛（第 20/22 批）**：`swapchain_final_layout(headless)` 是交换链终态布局唯一真源
-  （`PRESENT_SRC_KHR` 只许出现在 helper 那一行）；判据 `present_src_only_comes_from_swapchain_final_layout`。
+- **UR-10 布局收敛（第 20/22 批）**：`swapchain_final_layout(headless)` 唯一直源；判据 `present_src_only_comes_from_swapchain_final_layout`。
 - **存盘原子性（第 28 批）**：`write_file_atomic` 接进 scene.save / project.save / asset.list --csv。
-- **UR-18（第 34 批）**：`ShaderModuleGuard`/`PipelineLayoutGuard`：pipelines/shadow/ssao 全走 `create_guarded_shader_module`（无裸 create/destroy），ssao layout `keep=true`；判据 `pipeline_init_shader_modules_and_ssao_layout_are_drop_guarded`。
-- **UR-16（第 35 批）**：marker 区最后一格留给 chunk：`MAX_MARKER_SLOTS = MAX_MARKER_INSTANCES - 1`，instances 截断/upload `.take` 兜底用它。
+- **UR-18（第 34 批）**：`ShaderModuleGuard`/`PipelineLayoutGuard`：pipelines/shadow/ssao 全走 `create_guarded_shader_module`，ssao layout `keep=true`；判据 `pipeline_init_shader_modules_and_ssao_layout_are_drop_guarded`。
+- **UR-16（第 35 批）**：marker 区最后一格留给 chunk：`MAX_MARKER_SLOTS = MAX_MARKER_INSTANCES - 1`，instances/upload 截断改用它。
+- **UR-19（第 36 批）**：PT 道具缓存键带单调 `prop_generation`，防句柄复用/覆写漏重建（`pt_prop_cache_key`）。
 
 ## 教训清单（跨迭代去重合并）
 

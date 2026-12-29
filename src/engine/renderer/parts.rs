@@ -1292,6 +1292,8 @@ pub(crate) fn prop_index_usage(rt_enabled: bool) -> vk::BufferUsageFlags {
                 }
             }
         }
+        // 第 36 批（UR-19）：成功上传一次就把代数 +1 —— PT 的道具 BLAS 缓存键靠它识别"同句柄原地覆写"。
+        self.prop_generation = self.prop_generation.wrapping_add(1);
         log::info!(
             "props: 上传完成 顶点 {} / 三角 {} / 摆放 {} 处 / 分桶 {} 个（cell={}m），包围盒 x∈[{:.1},{:.1}] y∈[{:.1},{:.1}] z∈[{:.1},{:.1}]",
             need_v, need_i / 3, placements.len(), self.prop_bins.len(), PROP_BIN_CELL_M,

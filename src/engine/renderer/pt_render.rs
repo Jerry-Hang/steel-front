@@ -3,6 +3,29 @@
 // `use super::*;` 把上一层的名字（含它的 use 绑定）转发进来。
 use super::*;
 
+/// PT 道具缓存键（第 36 批，UR-19）：`(generation, 主 VB raw, 属性表 raw, 索引数)`。
+///
+/// 旧键不含 generation：`set_props` 不扩容时复用同一 VB/IB 句柄原地覆写、驱动也常复用刚销毁的
+/// `prop_attr_buf` 句柄 ⇒ 换图后键可能不变，BLAS 继续用旧几何（静默错，NEEDS-RUNTIME 才显形）。
+pub(crate) fn pt_prop_cache_key(
+    generation: u64,
+    vertex_buffer: vk::Buffer,
+    attr_buf: vk::Buffer,
+    index_count: u32,
+) -> (u64, u64, u64, u32) {
+    let gen_field = if true { // pt_prop_key_generation
+        generation
+    } else {
+        0
+    };
+    (
+        gen_field,
+        ash::vk::Handle::as_raw(vertex_buffer),
+        ash::vk::Handle::as_raw(attr_buf),
+        index_count,
+    )
+}
+
 impl Renderer {
     /// PT 场景热替换：重写 BLAS 内容并重建加速结构（关卡加载/据点变色时一次）。
     /// 与光栅化共用同一批 WorldMarker 矩阵 => PT 与画面几何逐米一致。
@@ -63,9 +86,10 @@ impl Renderer {
         let sig = pt_scene_sig(&boxes);
         // 🏢 道具几何句柄/三角数变了 ⇒ BLAS 的尺寸与引用都变 ⇒ 必须整体重建
         //（就地 rebuild 只重写盒体内容，改不了 AS 大小）。
-        let prop_key = (
-            ash::vk::Handle::as_raw(self.prop_vertex_buffer),
-            ash::vk::Handle::as_raw(self.prop_attr_buf),
+        let prop_key = pt_prop_cache_key(
+            self.prop_generation,
+            self.prop_vertex_buffer,
+            self.prop_attr_buf,
             self.prop_index_count,
         );
         let props_changed = prop_key != self.pt_prop_key;

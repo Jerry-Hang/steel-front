@@ -1127,7 +1127,10 @@ pub struct Renderer {
     /// 当前 PT BLAS 创建时的道具几何键：(道具 VB 句柄, 道具属性表句柄, 道具索引数)。
     /// 任一变化 ⇒ BLAS 尺寸/引用都要变 ⇒ 必须整体重建（就地 rebuild 只重写内容）。
     /// 见 2026-09-19「道具喂进 BLAS」专项（用户决策）。
-    pt_prop_key: (u64, u64, u32),
+    pt_prop_key: (u64, u64, u64, u32),
+    /// PT 道具缓存键的单调代数（第 36 批，UR-19）：`set_props` 每成功一次 +1。
+    /// 缓冲区句柄会被驱动复用、不扩容时 `set_props` 还会原地覆写，所以键里必须带它。
+    prop_generation: u64,
     /// 🏢 道具逐三角属性表（2×u32/三角：量化面法线 + 平均顶点色），**device-local**。
     /// 着色器绝不允许直接随机读道具主 VB——那是 HOST_VISIBLE 内存，每次命中都走 PCIe，
     /// pt3 实测把 PT 从 126fps 打到 1.5fps。表在 set_props 里随道具一起重建。

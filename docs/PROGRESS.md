@@ -8765,3 +8765,18 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   对满 8192 输入按 8191 截断比较（正反对照）。
 - **真机无头冒烟**：640×360 截图 336KB，0 `ERROR/panicked/VUID`（marker 上传路径照常）。
 - 门禁：build 0 警告；test 1203 lib + 1 rdv；claim 279/281；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS ~64.4KB。
+
+### 2026-12-29 第 36 批：E2 收尾——UR-19 PT 道具缓存键加单调 generation
+
+- **审查条目**：`pt_prop_key = (prop_vertex_buffer raw, prop_attr_buf raw, prop_index_count)`；`set_props` 不扩容时
+  复用同一 VB/IB 句柄原地覆写、驱动也常复用刚销毁的 `prop_attr_buf` 句柄 ⇒ 换图后键可能不变，PT 的 BLAS 继续用旧几何。
+- **改法**：
+  - `renderer.rs`：`pt_prop_key` 改四元组 `(u64,u64,u64,u32)`；新增 `prop_generation: u64`（device.rs 初始化 0）。
+  - `parts.rs::set_props`：成功上传末尾 `prop_generation = wrapping_add(1)`。
+  - `pt_render.rs`：新纯函数 `pt_prop_cache_key(generation, vb, attr_buf, index_count) -> (gen, raw vb, raw attr, index_count)`；
+    `pt_set_scene_markers` 的键改用它。
+- **判据**：`pt_prop_cache_key_includes_generation_so_overwritten_geometry_rebuilds`（注入 `pt_render.rs`
+  `// pt_prop_key_generation` if→if false，实跑 RED 已登记）：同句柄同索引数、generation 不同键必不同；同 generation 相等；
+  parts.rs 含 `prop_generation = self.prop_generation.wrapping_add(1)`；pt_render 用 helper；字段为四元组。
+- **真机无头冒烟**：正常 640×360 截图 OK；`RV3D_PT_LIVE=1 RV3D_PT_SIZE=640` 跑 6s，PT-BLAS 重建日志出现、0 ERROR/panicked/VUID。
+- 门禁：build 0 警告；test 1204 lib + 1 rdv；claim 280/282；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS ~64.4KB。

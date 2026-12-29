@@ -4445,3 +4445,45 @@ mod chunk_slot_marker_tests {
         ));
     }
 }
+
+/// UR-19（第 36 批）：PT 道具缓存键必须带单调 `prop_generation`。
+#[cfg(test)]
+mod pt_prop_key_tests {
+    use super::*;
+
+    /// 🔴 UR-19（第 36 批）：`pt_prop_cache_key` 把 `prop_generation` 编进键 —— 同句柄同索引数、
+    /// 只是 generation 不同也必须判「场景变了」（否则不扩容原地覆写 / 驱动复用句柄时 BLAS 用旧几何）。
+    ///
+    /// 反向验证：把 `pt_render.rs` 里 `let gen_field = if true { // pt_prop_key_generation`
+    /// 改成 `if false {` ⇒ 键里 generation 恒 0，两条键相等，本判据红。
+    #[test]
+    fn pt_prop_cache_key_includes_generation_so_overwritten_geometry_rebuilds() {
+        use super::super::pt_render::pt_prop_cache_key;
+        let a = pt_prop_cache_key(1, vk::Buffer::null(), vk::Buffer::null(), 1234);
+        let b = pt_prop_cache_key(2, vk::Buffer::null(), vk::Buffer::null(), 1234);
+        assert_ne!(
+            a, b,
+            "同句柄同索引数、generation 不同必须键不同（防句柄复用漏重建）"
+        );
+        assert_eq!(
+            a,
+            pt_prop_cache_key(1, vk::Buffer::null(), vk::Buffer::null(), 1234),
+            "同 generation 必须相等"
+        );
+        // 结构扫描：set_props 成功路径递增代数；pt_render 用 helper 组键；字段是四元组
+        let parts = include_str!("parts.rs");
+        assert!(
+            parts.contains("prop_generation = self.prop_generation.wrapping_add(1)"),
+            "set_props 成功路径未递增 prop_generation"
+        );
+        let pt = include_str!("pt_render.rs");
+        assert!(
+            pt.contains("pt_prop_cache_key("),
+            "pt_render 未用 pt_prop_cache_key 组键"
+        );
+        assert!(
+            include_str!("../renderer.rs").contains("pt_prop_key: (u64, u64, u64, u32)"),
+            "pt_prop_key 字段不是带 generation 的四元组"
+        );
+    }
+}

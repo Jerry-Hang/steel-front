@@ -326,3 +326,6 @@ pipeline_init_shader_modules_and_ssao_layout_are_drop_guarded | src/engine/rende
 
 # ── 2026-12-29 第 35 批（UR-16：marker 区最后一格留给 chunk）──
 marker_slots_leave_last_slot_to_chunk_and_upload_is_capped | src/engine/renderer/gpu_layout.rs | pub(crate) const MAX_MARKER_SLOTS: u32 = MAX_MARKER_INSTANCES - 1; | pub(crate) const MAX_MARKER_SLOTS: u32 = MAX_MARKER_INSTANCES;
+
+# ── 2026-12-29 第 36 批（UR-19：PT 道具缓存键带 generation）──
+pt_prop_cache_key_includes_generation_so_overwritten_geometry_rebuilds | src/engine/renderer/pt_render.rs |     let gen_field = if true { // pt_prop_key_generation |     let gen_field = if false { // pt_prop_key_generation
