@@ -1,6 +1,6 @@
 # Steel Front 渲染器 unsafe / Vulkan 生命周期与竞争态审查（task-1）
 
-- **审查对象**：`D:\Rust\steel-front`，分支基线 lead 给定 `HEAD=8fee8a4`（本仓禁止 git，未自行核验 HEAD）。
+- **审查对象**：`<repo>`，分支基线 lead 给定 `HEAD=8fee8a4`（本仓禁止 git，未自行核验 HEAD）。
 - **范围**：`src/engine/renderer.rs`、`src/engine/renderer/*.rs`（23 个文件，其中生产代码 20 个、测试 4 个）、`src/engine/ray_tracer.rs`、`src/engine/gpu_caps.rs`。
 - **方法**：只用 `read` / `grep` 工具读源码；只读运行 `python -X utf8 tools/audit_vk_resources.py`；未运行 cargo / git / 构建 / 测试，未修改 `src/`。
 - **审查快照**：`drop.rs` 在本人在场期间被更新过（16:26、16:27 两次，加入 `wall_*` 释放，见 UR-05 备注）；本报告以 **16:27 的 `drop.rs`（543 行）** 与其余 2026-12-14 23:12 版本为准。行号以 `read` 工具输出为准。

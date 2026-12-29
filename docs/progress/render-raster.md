@@ -180,7 +180,7 @@ pub fn cylinder(r: f32, height: f32, seg: u32) -> Mesh { frustum(r, r, height, s
 <!-- 原 PROGRESS.md 第 10784-12084 行 · 2026-09-29 · H2 · 1 个标题 -->
 ## 22. 2026-09-29：PT 取景与地面两处同源修复 + 近距阴影棋盘格 + 砌块皮肤砖块尺度与尺寸门
 
-**开工前置**：本机是 Windows 线（`D:\Rust\steel-front`，PowerShell/cap_safe.ps1 体系）。
+**开工前置**：本机是 Windows 线（`<repo>`，PowerShell/cap_safe.ps1 体系）。
 仓库此前合入了 Linux 移植 PR（`80bfa00`，ALSA/Wayland/`RV3D_BACKEND`/`smoke_linux.sh`）。
 🔴 **两条线的坑不互替**：本轮所有验证走 Windows 侧；Linux 侧代码与结论一概不动、不借用。
 合并后 Windows 线先复验：`cargo build --release` **0 警告**、`cargo test --release`

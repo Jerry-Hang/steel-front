@@ -14,7 +14,7 @@
 # on the integrated GPU.
 param([int]$Secs = 780, [int]$ShotEvery = 90, [switch]$NoShot, [string]$PresentMode = "mailbox", [switch]$NoInvincible, [double]$LeadSecs = -1, [int]$Burst = 0)
 $ErrorActionPreference = "Continue"
-$repo = "D:\Rust\steel-front"
+$repo = Split-Path -Parent $PSScriptRoot
 $exe  = Join-Path $repo "target\release\steel-front.exe"
 $LOG  = Join-Path $repo "logs\survive_pm.log"
 $LOGERR = "$LOG.err"

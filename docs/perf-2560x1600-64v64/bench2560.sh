@@ -1,7 +1,7 @@
 #!/bin/bash
 # bench2560.sh — 2560x1600 + 64v64 全压力基准：游戏日志 + WSL硬件 + Windows GPU 三路采样
 set -u
-cd /home/jerry-huang/Rust/Rust_Vulkan_3D
+cd "$(dirname "$0")/../.."
 SECS="${BENCH_SECS:-60}"
 RES="${RES:-2560x1600}"
 CFG="$HOME/.steel_front.cfg"

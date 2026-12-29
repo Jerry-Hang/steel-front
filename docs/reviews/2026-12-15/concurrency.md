@@ -39,7 +39,7 @@
 
 - `rustc --version` → `rustc 1.96.1 (31fca3adb 2026-06-26)`；`cargo --version` → `cargo 1.96.1 (356927216 2026-06-26)`。
 - 根 `Cargo.toml`：`edition = "2021"`；`launcher/Cargo.toml`：`edition = "2021"`。
-- 安装的 rust-src（`rustc --print sysroot` = `C:\Users\Jerry-Huang\.rustup\toolchains\stable-x86_64-pc-windows-msvc`）中：
+- 安装的 rust-src（`rustc --print sysroot` = `%USERPROFILE%\.rustup\toolchains\stable-x86_64-pc-windows-msvc`）中：
 
 ```text
 .../library/std/src/env.rs:354  #[rustc_deprecated_safe_2024(

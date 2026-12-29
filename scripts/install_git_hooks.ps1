@@ -1,10 +1,10 @@
 # install_git_hooks.ps1 - enable the in-repo commit guard (.githooks/), CHAINING any
 # pre-existing hooks directory instead of replacing it.
 #
-# Why chaining: `core.hooksPath` can point at exactly one directory. The DSH Secret
-# Gate lives in ~/.dsh/gates/hooks (its pre-push blocks pushing credentials to a public
-# remote). Repointing hooksPath at .githooks would SILENTLY disable that gate -- the very
-# gate that was added after the 2026-08-21 leak. So this script:
+# Why chaining: `core.hooksPath` can point at exactly one directory. A pre-existing
+# external secret-gate directory (its pre-push blocks pushing credentials to a public
+# remote) must keep receiving pushes. Repointing hooksPath at .githooks would SILENTLY
+# disable that gate -- the very gate added after the 2026-08-21 leak. So this script:
 #   1) records the old hooksPath in `steelfront.baseHooksPath`;
 #   2) points hooksPath at .githooks;
 #   3) .githooks/pre-push forwards to the old pre-push explicitly.

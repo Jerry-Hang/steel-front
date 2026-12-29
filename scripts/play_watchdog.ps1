@@ -30,7 +30,7 @@ param(
     [string]$Beat  = "$env:TEMP\sf_play.beat"
 )
 
-$repo = "D:\Rust\steel-front"
+$repo = Split-Path -Parent $PSScriptRoot
 Write-Host "watchdog up: stale=${StaleSec}s poll=${PollSec}s beat=$Beat"
 while ($true) {
     Start-Sleep -Seconds $PollSec

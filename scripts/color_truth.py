@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 import json, struct, sys, os
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-base = 'D:/Rust/steel-front/assets/guns/'
+import pathlib
+base = str(pathlib.Path(__file__).resolve().parents[1] / 'assets' / 'guns') + '/'
 for name in ['ak12.glb', 'ak12_baked.glb']:
     b = open(base + name, 'rb').read()
     jl = struct.unpack('<I', b[12:16])[0]

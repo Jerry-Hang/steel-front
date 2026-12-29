@@ -5,8 +5,8 @@
 # ============================================================================
 #  用法：bash scripts/install_git_hooks.sh [--uninstall]
 #
-#  为什么要链式：`core.hooksPath` 只能指向**一个**目录。DSH 的密钥门住在
-#  ~/.dsh/gates/hooks（它的 pre-push 拦"把凭据推到公网远端"）。把 hooksPath 直接改指
+#  为什么要链式：`core.hooksPath` 只能指向**一个**目录。外部的密钥门钩子目录
+#  （它的 pre-push 拦"把凭据推到公网远端"）必须继续收到推送。把 hooksPath 直接改指
 #  .githooks 会**静默关掉**那道门 —— 而那道门正是 2026-08-21 真实泄漏（DeepSeek key
 #  被推进公开仓库）之后才加的（AGENTS 铁律 G）。所以顺序是：
 #    1) 把原 hooksPath 记进 `steelfront.baseHooksPath`；
@@ -66,7 +66,7 @@ fi
 # PS 版是在改完 `core.hooksPath` **之后**才检查 pre-commit 的 ⇒ 缺文件时它留下的是一份
 # "已经指过去、但守卫文件根本不存在"的配置：git 从此不再跑任何 pre-commit，
 # 而 `core.hooksPath` 看起来配得好好的 —— 又一个静默失效的安全门。
-# pre-push 同样必须查：它转交的是 DSH 的密钥门，缺了它 = 原目录的 pre-push 再也收不到推送。
+# pre-push 同样必须查：它转交的是外部密钥门，缺了它 = 原目录的 pre-push 再也收不到推送。
 for h in .githooks/pre-commit .githooks/pre-push; do
     if [ ! -f "$h" ]; then
         echo "FAIL: $h 不存在 ⇒ 不往下走（装上去只会是假绿灯）。exit 1" >&2

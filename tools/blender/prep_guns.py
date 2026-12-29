@@ -8,9 +8,9 @@ the origin.  This script bakes everything the engine cannot parse into the one t
 can read: vertices.
 
 Run
-    "D:/3D_Work/blender/blender-5.2.1-windows-x64/blender.exe" --background ^
-        --python tools/blender/prep_guns.py -- [--in D:/Rust/3D] ^
-        [--out D:/Rust/steel-front/assets/guns_ext] [--only sub1,sub2] ^
+    blender --background ^
+        --python tools/blender/prep_guns.py -- [--in models] ^
+        [--out assets/guns_ext] [--only sub1,sub2] ^
         [--verts 12000] [--tris 24000] [--scale longest|none] [--no-reorient] ^
         [--keep-junk] [--shots all|name-sub] [--report FILE]
 
@@ -1147,15 +1147,15 @@ def shoot(ob, shot_dir, tag):
 
 # ------------------------------------------------------------------------------ main
 def main():
-    opts = {"in": opt("--in", r"D:\Rust\3D"),
-            "out": opt("--out", r"D:\Rust\steel-front\assets\guns_ext"),
+    opts = {"in": opt("--in", "models"),
+            "out": opt("--out", "assets/guns_ext"),
             "verts": int(opt("--verts", TARGET_VERTS)),
             "tris": int(opt("--tris", TARGET_TRIS)),
             "scale": opt("--scale", "longest"),
             "reorient": not has("--no-reorient"),
             "keep_junk": has("--keep-junk"),
             "shots": opt("--shots"),
-            "shot_dir": opt("--shot-dir", r"D:\Rust\steel-front\screenshots"),
+            "shot_dir": opt("--shot-dir", "screenshots"),
             "report": opt("--report", os.path.join(
                 os.path.dirname(os.path.abspath(__file__)), "prep_guns_report.json"))}
     os.makedirs(opts["out"], exist_ok=True)

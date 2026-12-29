@@ -1,7 +1,7 @@
 # steel-front Android 移植进度（2026-10-09）
 
 > 本次会话（Operit 手机端 agent，经 SSH 操作 Arch 笔记本）的产出记录。
-> 仓库：`/home/jerry/Work/steel-front`（Arch，jerry@jerry-archlinux）
+> 仓库：`<repo>`（Arch，<user>@<host>）
 
 ## 已完成的提交
 

@@ -58,7 +58,7 @@
 - 检视/压力/联机：RV3D_INSPECT=1 / RV3D_STRESS_AI=1 / RV3D_NET=server|client + RV3D_NET_ADDR
 - 截图：scripts/shot.ps1 + rsz3.ps1 → screenshots/view.png
 - 构建静默失败陷阱：改源码后务必 touch（Get-ChildItem src -Recurse -Filter *.rs | %{$_.LastWriteTime=Get-Date}）+ Remove-Item exe 再 build（系统时间快照差异会致 cargo 认为无变更）
-- Blender：D:\3D_Work\blender\blender-5.2.1-windows-x64\blender.exe（无头 -b --python scripts/blender_bake.py）
+- Blender：blender.exe（无头 -b --python scripts/blender_bake.py）
 - 性能：RV3D_FPS=9999 无上限；nvidia-smi 采样；128v128 实测 311fps@99%GPU
 
 ## 7. 给 Kimi K3 的第一建议

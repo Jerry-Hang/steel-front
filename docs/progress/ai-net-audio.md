@@ -2671,7 +2671,7 @@ cull-diag: 97818 us/s calls=49980 recomputed=… npcs=255 bodies=1240
 
 现场证据：`nvidia-smi` 显示 4.1–5.8 GB 显存被占、功耗 90–94 W（空载时 53 W、占用 87–99%），
 `Get-Counter '\GPU Engine(*)\Utilization Percentage'` 指到 **python pid 21460**：
-`D:\DCLA\.venv` 的 `scripts/train_parser_qlora.py --dataset proofwriter --steps 400`
+独立 venv（`<venv>`）的 `scripts/train_parser_qlora.py --dataset proofwriter --steps 400`
 （另一个项目的 QLoRA 微调，13:20:54 启动）。同一时刻：
 - 基线帧率从 **126.5 掉到 ~97**（同一条命令、同一份二进制、同一份地图）；
 - `run_smoke_pm.ps1` / `cap_safe.ps1` 的**准入闸门**直接拒绝启动：
@@ -3917,7 +3917,7 @@ GLB 加载）：
 
 ### 21.54 未结案 #6 结案：SVD-12M 装上真模型（`c20e154`）+ 顺手修掉 `preview_glb.py` 的假路径
 
-**(a) 为什么它一直挂在 SKIP 里**：源文件 `D:\Rust\3D\svd_63_-_dragunov.glb`（44 MB）是
+**(a) 为什么它一直挂在 SKIP 里**：源文件 `<models-dir>\svd_63_-_dragunov.glb`（44 MB）是
 Sketchfab **产品宣传图** —— 探针列出 22 个对象：**两把相差 90° 的完整枪身**
 （`Dragunov_Unwrapped_0` 侧视：1.32×0.08×0.26；`Dragunov 2_Unwrapped_0` 俯视：1.32×0.29×0.08）、
 独立瞄具、备用弹匣、散落子弹，以及一整套 `*_Wire_0` 描边副本。`prep_guns.py` 会把它们

@@ -27,7 +27,7 @@
 | S13 | Info | 出生点硬编码 `[-110.0, 60.0]`，无占位/安全区校验，多人同点重叠 | — |
 | S14 | Medium | 中继注册仍是 fire-and-forget：`BUSY`/`FULL`/`BAD port` 收不到，日志仍报"已注册"；解析函数只有测试在调 | — |
 
-**证据分级**（借用 `dsh-purge/lib/redteam/evidence-ledger.mjs` 的 `confidence` 口径）：
+**证据分级**（沿用红队审计的 `confidence` 口径）：
 `observed` = 本会话实测；`derived` = 静态推导 + 行号可复核；`inferred` = 推测。
 本报告：编解码/布局类为 **observed**（本机工具实测），信任模型类为 **derived**（逐行可查，但**未在真实战场上抓包验证**——本轮禁止 `cargo build`，游戏进程未启动）。
 
@@ -37,15 +37,15 @@
 
 先读了这些文件（不是凭空发挥）：
 
-| 文件 | 取用的东西 |
+| 红队预设 | 取用的东西 |
 |---|---|
-| `~/.dsh/.agent-presets/redteam/preset.yml` | 角色编制：主会话（指挥）+ 5 个执行角色、最多 3 并发 |
-| `~/.dsh/.agent-presets/redteam/agent.cordis.yml` | **指挥只做四件事**（计划/派活/核对回报/汇报）；"必须用原生 subagent"；子代理是叶子；技能与资源预检先行 |
-| `~/.dsh/profiles/web/node_modules/dsh-purge/lib/redteam/store-core.js` | 五阶段推进（①信息收集 → ②互联网资产权限 → ③边界突破 → ④内网资产权限 → ⑤靶标权限）；**先查库去重**；角色边界不交叉 |
-| `.../lib/redteam/evidence-ledger.mjs` | `confidence ∈ {claimed, observed, derived, inferred}`；`claimed`/`inferred` **必须核实**才能升级为 `observed` |
-| `.../lib/redteam/schema.js` | `stage(code)` 只有 5 个合法值；证据/得分/步骤都要带 stage |
-| `.../lib/redteam/score-rules.js`（`STAGE_LABEL`） | 阶段标签与"按服务封顶"的计分口径（不重复凑数） |
-| `.../docs/redteam-upstream-DISCLOSURE` | "编排/取证/报告层"定位：包本身不含 exploit，价值在**驱动什么、记录什么** |
+| 角色编制 | 主会话（指挥）+ 5 个执行角色、最多 3 并发 |
+| 指挥约定 | **指挥只做四件事**（计划/派活/核对回报/汇报）；子代理是叶子；技能与资源预检先行 |
+| 阶段模型 | 五阶段推进（①信息收集 → ②互联网资产权限 → ③边界突破 → ④内网资产权限 → ⑤靶标权限）；**先查库去重**；角色边界不交叉 |
+| 证据分级 | `confidence ∈ {claimed, observed, derived, inferred}`；`claimed`/`inferred` **必须核实**才能升级为 `observed` |
+| 阶段校验 | `stage(code)` 只有 5 个合法值；证据/得分/步骤都要带 stage |
+| 计分口径 | 阶段标签与"按服务封顶"的计分口径（不重复凑数） |
+| 方法论定位 | "编排/取证/报告层"：工具本身不含 exploit，价值在**驱动什么、记录什么** |
 | 本仓 `AGENTS.md` 教训 46 | 审计工具必须有第三种结局：`0=扫过无命中 / 1=有命中 / 2=没跑成`（扫到 0 个 ≠ 通过） |
 
 这次把它落成 6 个可执行阶段（**对源码审计的等价物**）：

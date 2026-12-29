@@ -952,7 +952,7 @@ pub(crate) fn render_extent_choice(width: u32, height: u32, tier: RenderTier) ->
 mod render_extent_tests {
     use super::*;
 
-    /// 本机屏幕（OPPO PLD110，2400×1080）三档必须落在**用户指定的干净值**上。
+    /// 本机屏幕（<android-test-device>，2400×1080）三档必须落在**用户指定的干净值**上。
     /// ⚠️ 改比例常量时这三条会红 —— 那是预期的。
     #[test]
     fn render_tiers_hit_the_designed_extents_on_this_panel() {

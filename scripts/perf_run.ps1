@@ -58,7 +58,7 @@ param(
 )
 $ErrorActionPreference = "Continue"
 
-$repo = "D:\Rust\steel-front"
+$repo = Split-Path -Parent $PSScriptRoot
 $exe  = Join-Path $repo "target\release\steel-front.exe"
 $LOG    = Join-Path $repo "logs\perf_run.log"
 $LOGERR = "$LOG.err"

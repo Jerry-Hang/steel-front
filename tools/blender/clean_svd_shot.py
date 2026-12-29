@@ -2,7 +2,7 @@
 
 Why this step exists
 --------------------
-The raw source (`D:\\Rust\\3D\\svd_63_-_dragunov.glb`, 44 MB) is a Sketchfab **product
+The raw source (`models/svd_63_-_dragunov.glb`, 44 MB) is a Sketchfab **product
 shot**: two complete Dragunov bodies 90 degrees apart (a side view and a top view), a loose
 scope, a spare magazine, loose bullets, and a set of "Wire" outline helpers, all laid out on
 a backdrop. `prep_guns.py` joins every mesh in the file, so on this source its own report
@@ -41,7 +41,7 @@ import sys
 
 import bpy
 
-SRC = r"D:\Rust\3D\svd_63_-_dragunov.glb"
+SRC = "models/svd_63_-_dragunov.glb"
 KEEP_BODY = "Dragunov_Unwrapped_0"
 KEEP_SCOPE = "Scope_Unwrapped_0"
 # Receiver X range (world units, before normalisation) over which the top surface is the

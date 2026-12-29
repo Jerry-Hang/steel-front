@@ -1092,7 +1092,7 @@ if a > 20.0 && b > 20.0 && exposed > 0.05 && exposed < 0.9 { panic!(...); }
 | 引入提交 | **`583950c`（2026-08-21）** —— 该提交**在 `origin/master` 历史里** ⇒ **已推到远端** |
 | 文件现状 | 两个文件已于 2026-09-12 `0626f80` 从工作树删除；**但 blob 仍在历史里**（删文件清不掉） |
 | 本地残留 | 全盘扫描（含 gitignore 文件）：**0 命中** —— 只剩 git 对象库里那两份 |
-| 旁证 | DSH 的 `~/.dsh/gates/hooks/pre-push`（Secret Gate，2026-09-19 部署）注释写明：**"AI 曾把 API Key 硬编码进脚本并 push 到公开仓库，公网裸奔 28 天后被盗刷"** —— 与本次取证完全对上（08-21 → 09-19 ≈ 29 天） |
+| 旁证 | 本机密钥门 `pre-push` 钩子（Secret Gate，2026-09-19 部署）注释写明：**"AI 曾把 API Key 硬编码进脚本并 push 到公开仓库，公网裸奔 28 天后被盗刷"** —— 与本次取证完全对上（08-21 → 09-19 ≈ 29 天） |
 | 独立复核 | 用**它自己的工具**跑 `secret_gate.py --range 583950c`，同样报 `[DeepSeek/OpenAI Key]`（两条），exit 1 |
 | 唯一性 | 两个 blob 里是**同一个** key（前缀/长度一致），全历史只有这一处 |
 
@@ -2723,7 +2723,7 @@ sw07 ok sw08 ok sw09 ok sw10 ok sw11 ok sw12 ok
 **用与 monitor 完全相同的那条命令行，在 `run_shell_command` 里跑一次**：
 
 ```
-python -u -P D:\Rust\steel-front\target\gpuwatch.py --once
+python -u -P <repo>\target\gpuwatch.py --once
   sentinel alive: watching VRAM, alert at <=3100 MiB (now 6736), heartbeat 240s
   once: used=6736MiB would_alert=False
 ```

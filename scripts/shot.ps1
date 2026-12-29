@@ -23,7 +23,8 @@ $dc = $g.GetHdc()
 [W32]::PrintWindow($h, $dc, 2) | Out-Null
 $g.ReleaseHdc($dc)
 $g.Dispose()
-$out = "D:\Rust\steel-front\screenshots\steel_front_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".png"
+$repo = Split-Path -Parent $PSScriptRoot
+$out = Join-Path $repo ("screenshots\steel_front_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".png")
 $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
 $bmp.Dispose()
 Write-Host "SAVED " $out " " $w "x" $ht

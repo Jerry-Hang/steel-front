@@ -23,7 +23,7 @@
 | 项目 | XERJ（AI 代码/文档检索 + MCP server） |
 | 组织 | `xerj-org`，仓库 `github.com/xerj-org/xerj`（Apache-2.0，公开） |
 | 站点 | `xerj.org` |
-| 请求人 | Ivan N（founders@xerj.org，经 `bounce.xerj.org` 邮件列表转发） |
+| 请求人 | Ivan N（邮箱隐去，经 `bounce.xerj.org` 邮件列表转发） |
 | 用途 | 把指定提交收录进 **Corpus Hub**，供 AI 代理检索、引用 |
 
 ### 授权内容

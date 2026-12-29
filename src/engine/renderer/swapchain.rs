@@ -137,7 +137,7 @@ impl Renderer {
                 Some("mailbox") => vk::PresentModeKHR::MAILBOX,
                 // 🔴 Android 默认改成 **MAILBOX**（2026-10-11 实机改）—— 原为 FIFO。
                 //
-                // 实测（OPPO PLD110 / Adreno 810，加了呈现模式诊断之后才看得见）：
+                // 实测（<android-test-device> / Adreno 810，加了呈现模式诊断之后才看得见）：
                 //   驱动支持: [MAILBOX, FIFO, SHARED_DEMAND_REFRESH, SHARED_CONTINUOUS_REFRESH]
                 //   **IMMEDIATE 不在其中** ⇒ 请求它会被下面那句 `unwrap_or(FIFO)` 静默退回 FIFO，
                 //   而 FIFO 同步 vsync ⇒ **渲染再快也 present 不出去**，被钉在屏幕刷新率上。

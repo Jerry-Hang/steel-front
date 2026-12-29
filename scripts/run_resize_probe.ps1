@@ -41,7 +41,7 @@ param(
     [switch]$PT
 )
 $ErrorActionPreference = "Continue"
-$repo = "D:\Rust\steel-front"
+$repo = Split-Path -Parent $PSScriptRoot
 $exe  = Join-Path $repo "target\release\steel-front.exe"
 $logs = Join-Path $repo "logs"
 $logOut = Join-Path $logs "$Tag.log"

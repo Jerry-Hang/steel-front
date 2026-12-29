@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 import json, struct, sys
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-b = open(r'D:\Rust\steel-front\assets\guns\ak12_baked.glb', 'rb').read()
+import pathlib
+b = open(pathlib.Path(__file__).resolve().parents[1] / 'assets' / 'guns' / 'ak12_baked.glb', 'rb').read()
 jl = struct.unpack('<I', b[12:16])[0]
 j = json.loads(b[20:20+jl])
 bin_start = 20 + jl

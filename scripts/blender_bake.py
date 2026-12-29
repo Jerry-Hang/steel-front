@@ -1,8 +1,11 @@
 import bpy
 import mathutils
+import pathlib
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.ops.import_scene.gltf(filepath=r'D:\Rust\steel-front\assets\guns\ak12.glb')
+bpy.ops.import_scene.gltf(filepath=str(REPO / 'assets' / 'guns' / 'ak12.glb'))
 meshes = [o for o in bpy.data.objects if o.type == 'MESH']
 for obj in meshes:
     obj.parent = None
@@ -48,7 +51,7 @@ for obj in meshes:
     obj.select_set(False)
 
 bpy.ops.export_scene.gltf(
-    filepath=r'D:\Rust\steel-front\assets\guns\ak12_baked.glb',
+    filepath=str(REPO / 'assets' / 'guns' / 'ak12_baked.glb'),
     export_format='GLB',
     export_yup=True,
     export_all_vertex_colors=True,

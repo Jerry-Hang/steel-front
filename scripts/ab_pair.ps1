@@ -50,7 +50,7 @@ param(
     [string]$ExtraB = ""
 )
 $ErrorActionPreference = "Continue"
-$repo = "D:\Rust\steel-front"
+$repo = Split-Path -Parent $PSScriptRoot
 $target = Join-Path $repo "target\release\steel-front.exe"
 $pathA = Join-Path $repo $ExeA
 $pathB = Join-Path $repo $ExeB

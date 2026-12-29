@@ -31,7 +31,7 @@ param(
 # Keys are posted to the game's own window handle (PostMessage) instead of being injected
 # globally, so a mistimed run can never drive another window or steal the user's focus.
 $ErrorActionPreference = "Stop"
-$repo = "D:\Rust\steel-front"
+$repo = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $repo "target\release\steel-front.exe"
 $shots = Join-Path $repo "screenshots"
 $logs = Join-Path $repo "logs"

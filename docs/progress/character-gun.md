@@ -2816,8 +2816,8 @@ NPC 站在 y=0 地面，相机在 1.6m、4m 外**平视**（pitch=0）⇒ 一个
 ## 复现命令
 
 ```powershell
-$bl = "D:\3D_Work\blender\blender-5.2.1-windows-x64\blender.exe"
-& $bl --background --python tools/blender/build_soldier.py -- "D:/Rust/steel-front/build/_soldier" soldier
-& $bl --background --python tools/blender/preview_glb.py -- "D:/Rust/steel-front/build/_soldier/soldier.glb" "D:/Rust/steel-front/build/_soldier/soldier" 4
+$bl = "blender.exe"
+& $bl --background --python tools/blender/build_soldier.py -- "<repo>/build/_soldier" soldier
+& $bl --background --python tools/blender/preview_glb.py -- "<repo>/build/_soldier/soldier.glb" "<repo>/build/_soldier/soldier" 4
 ```
 **⚠️ 路径必须用绝对路径或正斜杠** —— 相对路径会被 Blender 解析到它自己的工作目录（实测写到了 `C:\build\`）。

@@ -32,7 +32,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$repo = "D:\Rust\steel-front"
+$repo = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $repo "logs\aa_probe_raw.txt"
 "" | Set-Content -Encoding ascii $out
 

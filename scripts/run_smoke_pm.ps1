@@ -9,7 +9,7 @@
 #
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run_smoke_pm.ps1
 $ErrorActionPreference = "Continue"
-$repo = "D:\Rust\steel-front"
+$repo = Split-Path -Parent $PSScriptRoot
 $exe  = Join-Path $repo "target\release\steel-front.exe"
 $LOG  = Join-Path $repo "logs\smoke_pm.log"
 $LOGERR = "$LOG.err"

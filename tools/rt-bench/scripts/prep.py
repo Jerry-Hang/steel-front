@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
 import os
-os.makedirs(r'D:\Rust\steel-front\tools\rt-bench\assets', exist_ok=True)
+import pathlib
+os.makedirs(pathlib.Path(__file__).resolve().parents[1] / 'assets', exist_ok=True)
 print('ok')

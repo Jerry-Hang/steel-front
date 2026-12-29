@@ -16,7 +16,7 @@ param(
 # refreshes the heartbeat so the resident watchdog does not fire, and hands the cursor
 # back through release_input.ps1 at the end.
 $ErrorActionPreference = "Continue"
-$repo = "D:\Rust\steel-front"
+$repo = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $repo "target\release\steel-front.exe"
 $log = Join-Path $repo "logs\$Tag.log"
 $logErr = "$log.err"

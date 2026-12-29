@@ -36,7 +36,7 @@ public class MainActivity extends GameActivity {
      * 请求屏幕支持的最高刷新率。
      *
      * 🔴 为什么需要（2026-10-11 实测）：Android 默认给**不声明首选帧率**的应用 60Hz。
-     * 本机（OPPO PLD110）实测：
+     * 本机（<android-test-device>）实测：
      * ```
      * activeMode={id=1, resolution=1080x2400, vsyncRate=60.00 Hz}   ← 显示停在 60
      * 引擎日志: frame-cap: 300 fps (focused=true)                    ← 引擎没限帧

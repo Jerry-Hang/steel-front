@@ -328,7 +328,7 @@ screenshots/modeling/{building_tall,tree_oak,soldier}_fit_{enginefront,side,back
 
 ### 5.1 结论：**兼容，且可逐字节复现**
 
-环境：`/home/jerry/opt/blender-5.2.1-linux-x64/blender`（5.2.1 LTS，build hash `9e2066aef7ef`）。
+环境：`~/opt/blender-5.2.1-linux-x64/blender`（5.2.1 LTS，build hash `9e2066aef7ef`）。
 注意 `~/.local/bin/blender` 是它的符号链接，**非登录 shell 的 PATH 里没有它**，脚本里请用绝对路径或
 `export PATH="$HOME/.local/bin:$PATH"`。
 
@@ -373,7 +373,7 @@ IDENTICAL building_block.glb     IDENTICAL street_lamp.glb     IDENTICAL contain
 
 ### 5.3 建议顺手改的三处（都是低风险，非阻塞）
 
-1. **`gen_props.py:1269` 的默认输出目录是 `D:/Rust/steel-front/assets/props`（Windows 路径）**。
+1. **`gen_props.py:1269` 的默认输出目录是 `<repo>/assets/props`（Windows 路径）**。
    在 Linux 上不带 `--out` 运行会在**当前目录**下创建一棵名为 `D:` 的目录树，
    然后"成功"打印 `BUILT`。建议改成相对仓库根的 `assets/props` 或直接要求必填。
    （本次审计因此全程显式传 `--out /tmp/...`。）
@@ -502,5 +502,5 @@ md5sum assets/soldier/soldier.glb /tmp/soldier_out/soldier.glb             # 应
   只读了它的代码，其 `BLENDER_EEVEE_NEXT` 兜底与 `preview_glb` 同款。
 - **没有验证 `prep_guns.py` / `clean_svd_shot.py`**（枪械链路不在本次范围）；仅静态确认它们的
   `export_vertex_color` 已是 `"NAME"`。`scripts/blender_bake.py` 是历史一次性脚本（硬编码
-  `D:\Rust\...` 输出路径），不在可复现链路里。
+  `<repo>\...` 输出路径），不在可复现链路里。
 - **R1/R2/R3 全部未实现** —— 本文只提方案，`assets/` 与生成器一字未改。

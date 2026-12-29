@@ -158,9 +158,9 @@ if self.gun_index_count > 0 && self.gun_vertex_count > 0 {
 ## 复现命令（**路径必须绝对或正斜杠**，否则 Blender 会写到 `C:\build\`）
 
 ```powershell
-$bl = "D:\3D_Work\blender\blender-5.2.1-windows-x64\blender.exe"
-& $bl --background --python tools/blender/build_soldier.py -- "D:/Rust/steel-front/build/_soldier" soldier
-& $bl --background --python tools/blender/preview_glb.py -- "D:/Rust/steel-front/build/_soldier/soldier.glb" "D:/Rust/steel-front/build/_soldier/soldier" 4
+$bl = "blender.exe"
+& $bl --background --python tools/blender/build_soldier.py -- "<repo>/build/_soldier" soldier
+& $bl --background --python tools/blender/preview_glb.py -- "<repo>/build/_soldier/soldier.glb" "<repo>/build/_soldier/soldier" 4
 & $bl --background --python tools/blender/survey_props.py -- assets/soldier "*.glb"
 ```
 

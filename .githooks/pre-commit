@@ -4,7 +4,7 @@
 # 为什么在钩子里做：`git commit` 是唯一能决定"什么东西进仓库"的地方。
 # 钩子失败 = 提交没发生，改错成本为零；等推到远端再补救要重写历史。
 #
-# 链式：如果本仓原本还有别的钩子目录（例如 DSH 的 gates），install_git_hooks.ps1 会把它
+# 链式：如果本仓原本还有别的钩子目录（外部密钥门 gates），install_git_hooks.ps1 会把它
 # 记在 `steelfront.baseHooksPath` 里，这里先把原 pre-commit 跑完再跑我们的守卫 ——
 # **不覆盖、不吞掉别人的门**。
 #

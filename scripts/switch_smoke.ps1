@@ -1,14 +1,15 @@
 $ErrorActionPreference = "Continue"
-Set-Location "D:\Rust\steel-front"
-$EXE = "D:\Rust\steel-front\target\release\steel-front.exe"
+$repo = Split-Path -Parent $PSScriptRoot
+Set-Location $repo
+$EXE = Join-Path $repo "target\release\steel-front.exe"
 foreach ($w in 35, 14, 32) {
     Get-Process -Name steel-front -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Milliseconds 800
-    $log = "D:\Rust\steel-front\switch_smoke_$w.log"
+    $log = Join-Path $repo "switch_smoke_$w.log"
     Remove-Item -Force $log, "$log.err" -ErrorAction SilentlyContinue
     $env:RV3D_SWITCH_WEAPON = "$w"
     $env:RV3D_AUTOSTART = "1"
-    Start-Process -FilePath $EXE -WorkingDirectory "D:\Rust\steel-front" -RedirectStandardOutput $log -RedirectStandardError "$log.err" | Out-Null
+    Start-Process -FilePath $EXE -WorkingDirectory $repo -RedirectStandardOutput $log -RedirectStandardError "$log.err" | Out-Null
     Start-Sleep -Seconds 9
     Get-Process -Name steel-front -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Milliseconds 500

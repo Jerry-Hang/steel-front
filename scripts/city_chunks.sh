@@ -26,7 +26,7 @@ done
 REPO="$(cd -P -- "$(dirname -- "$src")/.." >/dev/null 2>&1 && pwd)"
 cd -- "$REPO" || exit 2
 
-BLENDER="${BLENDER:-/home/jerry/opt/blender/blender}"
+BLENDER="${BLENDER:-blender}"
 OUT_DIR="assets/city_chunks"
 TSV="${TMPDIR:-/tmp}/city_layout.tsv"
 CELL="${CITY_CHUNK_CELL:-40}"

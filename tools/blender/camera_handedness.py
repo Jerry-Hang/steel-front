@@ -11,7 +11,7 @@ import sys
 from mathutils import Vector
 
 ARGV = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-OUT = ARGV[0] if ARGV else r"D:\Rust\steel-front\logs\gunprobe\handedness.png"
+OUT = ARGV[0] if ARGV else "logs/gunprobe/handedness.png"
 
 for ob in list(bpy.data.objects):
     bpy.data.objects.remove(ob, do_unlink=True)

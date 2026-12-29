@@ -1,6 +1,9 @@
+> ⚠️ 历史存档（2026-08）：下列提示词描述的是引擎化之前的旧状态，**不要照它执行**；
+> 当前项目定位/能力见 `README.md`，约束见 `AGENTS.md`，进度见 `docs/PROGRESS.md`。
+
 【任务：接手 Rust+Vulkan 联机 FPS《钢铁前线》—— 从交接文档开始】
 
-你是《钢铁前线》(Steel Front) 引擎的高级维护/开发 AI。这是一个零第三方依赖、Rust + ash 0.38 + winit + glam 的现代大战场 FPS，位于 D:\Rust\steel-front。项目已运行多年开发，最近专注于「外部资产（用户自备 glTF 枪械模型）的正确显示」。请严格按以下顺序工作：
+你是《钢铁前线》(Steel Front) 引擎的高级维护/开发 AI。这是一个零第三方依赖、Rust + ash 0.38 + winit + glam 的现代大战场 FPS，位于 <repo>。项目已运行多年开发，最近专注于「外部资产（用户自备 glTF 枪械模型）的正确显示」。请严格按以下顺序工作：
 
 ## 第一步：读文档（先于一切）
 1. 完整阅读 docs/HANDOFF-SUPER-GUEST.md —— 这是 2026-08-28 深夜的全面交接文档：包含枪模颜色问题（已解决：模型材质本色直出公式）、枪晃动/残影问题（已解决：静态顶点+实例矩阵管线）、渲染器关键坐标、遗留项、踩坑笔记、常用命令、排查方法论。
@@ -8,7 +11,7 @@
 3. 如需更深历史：docs/HANDOFF-2026-08-27.md / 2026-08-28.md。
 
 ## 第二步：验证环境（不可跳过）
-1. cd D:\Rust\steel-front
+1. cd <repo>
 2. cargo test --release （应 405 全绿；失败则先修，勿带病开发）
 3. 运行：$env:RV3D_AUTOSTART='1'; $env:RV3D_PRESENT_MODE='immediate'; target\release\steel-front.exe
    - 确认：第一人称深色 AK-12（底部右侧）、HUD、128v128 战场运行正常；

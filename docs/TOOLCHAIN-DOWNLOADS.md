@@ -21,7 +21,7 @@
 
 | 工具 | 版本 | 来源 | 安装路径 | 用途 |
 |---|---|---|---|---|
-| Blender | **5.2.1 LTS** | blender.org 官方 Windows x64 包 | `D:\3D_Work\blender\blender-5.2.1-windows-x64\blender.exe` | 建筑/道具/枪械建模与 GLB 导出；**一律 headless** |
+| Blender | **5.2.1 LTS** | blender.org 官方 Windows x64 包 | `blender.exe` | 建筑/道具/枪械建模与 GLB 导出；**一律 headless** |
 | Python（系统） | 3.11.9 | python.org | 系统 PATH | 一次性探针脚本 |
 | （Blender 自带） | Python 3.13 | 随 Blender 分发 | 同上目录内 | 建模脚本运行环境 |
 
