@@ -16,6 +16,7 @@ impl GameApp {
     /// 自动实例化是刻意的：`asset.pose_bake` 的用处就是"看看这一帧什么样"，
     /// 还要再写一条 `scene.instantiate` 就是多余的步骤。要自己挑网格名仍可以用后者。
     pub(crate) fn apply_bake_requests(&mut self, requests: Vec<(String, f32)>) {
+        let prev_selection = self.selection;
         // 🔴 道具套件是**懒载入**的（第一次渲染时才读盘），而命令在帧首执行
         // ⇒ 第一帧的请求必然早于套件就绪。实测把请求丢掉之后，命令回执说"已请求"、
         // 日志却说"未载入，跳过"，用户看到的是"命令成功了但什么都没发生"。
@@ -50,6 +51,8 @@ impl GameApp {
                 Err(e) => log::warn!("bake 失败：{e}"),
             }
         }
+        // 第 59 批：烘焙新实体接管选中后也走统一跟随（滚树 + 取消数值直填）。
+        self.reveal_tree_selection(prev_selection);
     }
 
     /// 处理热重载请求：先校验解析磁盘 GLB 再替换，失败继续保留旧网格。

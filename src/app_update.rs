@@ -48,6 +48,10 @@ impl GameApp {
         if self.selection == prev_selection {
             return;
         }
+        // 第 59 批：选中变了 ⇒ 退出数值直填（输入属于旧实体；面板不再显示编辑态，
+        // Enter 也不会提交到新选中上——commit_target 是第二道保险）。
+        self.inspector_edit
+            .cancel_if_selection_changed(prev_selection, self.selection);
         let Some(id) = self.selection else {
             return;
         };

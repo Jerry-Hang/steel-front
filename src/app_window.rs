@@ -600,6 +600,7 @@ impl GameApp {
 
     /// 编辑态左键：落在**场景树**上就选中那一行，返回是否吃掉点击。
     pub(crate) fn editor_click_scene_tree(&mut self) -> bool {
+        let prev_selection = self.selection;
         let (px, py) = self.last_cursor;
         let (px, py) = (px as f32, py as f32);
         // 🔴 行序来自 `tree_rows`（与绘制、命中判定同一份）
@@ -628,6 +629,8 @@ impl GameApp {
             Some(id),
             self.ctrl_held,
         );
+        // 第 59 批：直接点选的选中变化也走统一跟随（滚树 + 取消数值直填）。
+        self.reveal_tree_selection(prev_selection);
         log::info!(
             "编辑器: 场景树选中 #{}（共 {} 项）",
             self.game.scene().index_of(id),
@@ -678,6 +681,7 @@ impl GameApp {
     /// 逻辑全在 `engine::editor::begin_drag` 里（纯函数，有判据覆盖）；
     /// 这里只负责把 `GameApp` 的字段喂进去再写回 —— 薄适配器，不重复决策。
     pub(crate) fn editor_begin_drag(&mut self) {
+        let prev_selection = self.selection;
         let (mx, my) = self.last_cursor;
         let ndc = crate::engine::editor::ndc_from_pixel(
             mx as f32,
@@ -703,6 +707,8 @@ impl GameApp {
                 sel,
                 true,
             );
+            // 第 59 批：Ctrl 点选的选中变化也走统一跟随（滚树 + 取消数值直填）。
+            self.reveal_tree_selection(prev_selection);
             self.editor_drag = None;
             return;
         }
@@ -724,6 +730,8 @@ impl GameApp {
                 self.selection = None;
             }
         }
+        // 第 59 批：点选（含未选中项塌成单选 / 点空清空）也走统一跟随。
+        self.reveal_tree_selection(prev_selection);
         if let Some(ed) = drag.as_ref() {
             log::info!(
                 "editor: 开始拖拽 #{}",

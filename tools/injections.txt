@@ -375,3 +375,5 @@ tree_visible_rows_leave_room_for_the_inspector_block | src/engine/editor.rs |   
 asset_step_rescans_when_changing_or_clearing_a_live_filter | src/engine/plugin.rs |                     if live.has_filter() { |                     if false {
 # ── 2026-12-29 第 58 批（E3：数值直填绑定目标实体，换选中后丢弃输入）──
 inspector_numeric_edit_commits_only_to_its_target_entity | src/engine/editor.rs |         if self.target.is_some() && self.target == current_selection { |         if self.target.is_some() {
+# ── 2026-12-29 第 59 批（E3：选中变化取消数值直填 + 点选/拖拽/烘焙走统一跟随）──
+numeric_edit_cancels_when_selection_changes | src/engine/editor.rs |         if prev != now && self.active { |         if false {

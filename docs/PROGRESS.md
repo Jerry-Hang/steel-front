@@ -9234,3 +9234,21 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1228 lib + 1 rdv；claim 304/306；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,504 B。
+
+### 2026-12-29 第 59 批：E3 工具化——选中变化统一取消数值直填，点选/拖拽/烘焙接入统一跟随
+
+- **缺陷**：第 58 批只保证 Enter 提交不串实体；但编辑中途鼠标点场景树、视口拖拽点选、烘焙新实体
+  直接写 `self.selection`，不走 `reveal_tree_selection` ⇒ 数值直填仍显示编辑态（面板 `edit ...`），
+  且场景树不滚动跟随。与 AIPC / 命令路径行为分叉。
+- **改法**：
+  - `InspectorNumericEdit::cancel_if_selection_changed(prev, now) -> bool`：`prev != now && active` 时
+    `active = false` 并返回 true；
+  - `GameApp::reveal_tree_selection` 在选中变化分支调它（覆盖 AIPC / 命令 / 按键 / 资产点击路径）；
+  - 直接改选中的入口改走统一跟随：`app_window.rs` 场景树点击 1 处、`editor_begin_drag` 的 Ctrl 分支
+    与结尾 2 处，`app_render.rs` 烘焙生成实体接管选中 1 处（共 4 处 `reveal_tree_selection(prev_selection)`）。
+- **判据** `numeric_edit_cancels_when_selection_changes`：同选中不取消；换 b 取消并返回 true；
+  b→None 取消；扫描 `app_update.rs` 有 `.cancel_if_selection_changed(prev_selection, self.selection)`、
+  `app_window.rs` ≥3 处 reveal、`app_render.rs` 1 处。注入 `if prev != now && self.active {` → `if false {`
+  实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1229 lib + 1 rdv；claim 305/307；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,504 B。

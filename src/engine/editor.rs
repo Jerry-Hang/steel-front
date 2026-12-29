@@ -1164,6 +1164,21 @@ impl InspectorNumericEdit {
         }
     }
 
+    /// 选中变了就退出数值直填（第 59 批）：输入属于旧实体，面板不该继续显示编辑态。
+    /// 返回是否真的取消了（调用方日志/测试用）。
+    pub fn cancel_if_selection_changed(
+        &mut self,
+        prev: Option<EntityId>,
+        now: Option<EntityId>,
+    ) -> bool {
+        if prev != now && self.active {
+            self.active = false;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn push_char(&mut self, ch: char) {
         if ch == '-' {
             if self.buf.is_empty() {
@@ -2956,6 +2971,43 @@ mod tests {
         assert!(
             ev.contains("self.inspector_edit.commit_target(self.selection)"),
             "Enter 提交必须走 commit_target"
+        );
+    }
+
+    /// 第 59 批（E3）：选中变了就取消数值直填（输入属于旧实体；面板不该继续显示编辑态）。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `cancel_if_selection_changed` 的
+    /// `if prev != now && self.active {` 改成 `if false {` ⇒ 换选中后仍 active，断言红。
+    #[test]
+    fn numeric_edit_cancels_when_selection_changes() {
+        let mut s = Scene::new();
+        let a = s.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let b = s.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let mut ed = InspectorNumericEdit::default();
+        ed.cycle_and_begin(&s, Some(a));
+        assert!(ed.active);
+        assert!(!ed.cancel_if_selection_changed(Some(a), Some(a)), "选中没变不取消");
+        assert!(ed.active);
+        assert!(ed.cancel_if_selection_changed(Some(a), Some(b)), "换选中要取消");
+        assert!(!ed.active);
+        ed.cycle_and_begin(&s, Some(b));
+        assert!(ed.cancel_if_selection_changed(Some(b), None));
+        assert!(!ed.active);
+        // 接线：App 的统一选中变化入口必须调它；点选/拖拽/烘焙路径都走 reveal
+        let upd = include_str!("../app_update.rs");
+        assert!(
+            upd.contains(".cancel_if_selection_changed(prev_selection, self.selection)"),
+            "统一选中变化入口没取消数值直填"
+        );
+        let win = include_str!("../app_window.rs");
+        assert!(
+            win.matches("self.reveal_tree_selection(prev_selection)").count() >= 3,
+            "树点击/视图拖拽等直接改选中的入口要走统一跟随"
+        );
+        let ren = include_str!("../app_render.rs");
+        assert!(
+            ren.contains("self.reveal_tree_selection(prev_selection)"),
+            "烘焙新实体选中要走统一跟随"
         );
     }
 

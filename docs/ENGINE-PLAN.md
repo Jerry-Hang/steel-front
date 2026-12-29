@@ -203,6 +203,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     已过滤时按面板同一路径重扫全表再 `filtered`，否则过滤一次就永久变窄）；AIPC 真机验证。
   - ✅ 58（2026-12-29）：数值直填绑定开始编辑时的实体（`InspectorNumericEdit.target` /
     `commit_target`）：选中被 AIPC / 点选换掉后 Enter 丢弃输入，不把旧值写到新选中上。
+  - ✅ 59（2026-12-29）：选中变化统一取消数值直填（`cancel_if_selection_changed` 接进
+    `reveal_tree_selection`）；点树 / 视口拖拽点选 / 烘焙新实体也改走统一跟随（滚树 + 取消编辑）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`
