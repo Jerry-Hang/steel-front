@@ -9157,4 +9157,4 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   右侧场景树区域不命中；并扫描 `app_events.rs` 断言滚轮分支有 `cursor_in_asset_panel(` 与
   `step_asset_page(b, page_delta)`。注入把命中表达式改成 `false` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1224 lib + 1 rdv；claim 300/302；cjk / commit_guard / judge_audit(+self-test) /
-  spv_check 通过；AGENTS 64,4xx B。
+  spv_check 通过；AGENTS 64,495 B。
