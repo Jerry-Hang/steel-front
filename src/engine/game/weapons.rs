@@ -623,7 +623,7 @@ impl Game {
             // 见 `damage_npc` 里 `is_enemy = victim != Blue`）⇒ 玩家弹一律穿蓝方 NPC。
             // S8：旧版只认 `from_player`，远端客户端的弹因此会打自己一方的蓝 NPC。
             let friendly = if p.from_player() || p.remote_owner().is_some() {
-                Some(crate::engine::ai::Team::Blue)
+                Some(crate::game::ai::Team::Blue)
             } else {
                 None
             };
@@ -863,7 +863,7 @@ impl Game {
         // 用户 2026-09-13 实机截图就是这条：右上角 feed 里明明有 `YOU KILLED BLUE #174`
         // （自己人），HUD 却已经 `歼灭敌人 128/128` 并弹出 `VICTORY`，
         // 而小地图上红方还剩一大片 —— 计数把友军伤亡算成了战果。
-        let is_enemy = victim_team != crate::engine::ai::Team::Blue;
+        let is_enemy = victim_team != crate::game::ai::Team::Blue;
         // S8：只有**本机玩家**的击杀记房主分数；远端客户端的击杀只记录不记分，
         // 否则一个客户端就能把房主的胜利进度刷上去。
         // 房主来源 = 本机玩家 / 爆炸（房主手雷）；只有远端客户端的击杀不记房主。

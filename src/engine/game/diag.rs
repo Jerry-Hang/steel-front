@@ -87,7 +87,7 @@ pub(crate) fn blast_kill_line(center: [f32; 3], victim: &str) -> String {
 }
 /// 红蓝阵营存活 NPC 的平均 x/z（阵营为空 → [0.0, 0.0]；命令行军/军情用）
 /// 生成红营态势 JSON（LLM 指挥官输入；严格字段：兵力/重心/接敌/当前命令）
-pub(crate) fn build_llm_situation(a: &crate::engine::ai_command::Army) -> String {
+pub(crate) fn build_llm_situation(a: &crate::game::ai_command::Army) -> String {
     let side = match a.side {
         Team::Red => "red",
         Team::Blue => "blue",
@@ -101,11 +101,11 @@ pub(crate) fn build_llm_situation(a: &crate::engine::ai_command::Army) -> String
             s.push(',');
         }
         let cur = match c.order {
-            crate::engine::ai_command::CompanyOrder::Assault => "Assault",
-            crate::engine::ai_command::CompanyOrder::Hold => "Hold",
-            crate::engine::ai_command::CompanyOrder::Flank(1) => "FlankL",
-            crate::engine::ai_command::CompanyOrder::Flank(_) => "FlankR",
-            crate::engine::ai_command::CompanyOrder::Regroup => "Regroup",
+            crate::game::ai_command::CompanyOrder::Assault => "Assault",
+            crate::game::ai_command::CompanyOrder::Hold => "Hold",
+            crate::game::ai_command::CompanyOrder::Flank(1) => "FlankL",
+            crate::game::ai_command::CompanyOrder::Flank(_) => "FlankR",
+            crate::game::ai_command::CompanyOrder::Regroup => "Regroup",
         };
         s.push_str(&format!(
             "{{\"id\":{i},\"strength\":{:.0},\"x\":{:.0},\"z\":{:.0},\"contact\":{},\"current\":\"{cur}\"}}",

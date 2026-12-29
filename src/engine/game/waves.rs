@@ -29,7 +29,7 @@ impl Game {
             let effective = self.effective_wave(self.wave);
             // 援军同样收口到玩家可达域（与主波次同一条规则）
             let reach =
-                crate::engine::ai::reachable_mask(&self.grid, world_to_grid(player.x, player.z));
+                crate::game::ai::reachable_mask(&self.grid, world_to_grid(player.x, player.z));
             for k in 0..profile.reinforcement_count {
                 self.spawn_npc_ring(
                     player,
@@ -80,8 +80,8 @@ impl Game {
                     if self.is_survive_rule() {
                         if self.wave >= self.survive_total_waves() {
                             self.hud.victory_banner = Some("防区固守！全部波次守住".to_string());
-                            self.game_state = GameState::Victory(crate::engine::ai::Team::Blue);
-                            self.set_won_team(crate::engine::ai::Team::Blue);
+                            self.game_state = GameState::Victory(crate::game::ai::Team::Blue);
+                            self.set_won_team(crate::game::ai::Team::Blue);
                             log::info!(
                                 "survive: 全部 {} 波守住 → 胜利",
                                 self.survive_total_waves()
@@ -151,7 +151,7 @@ impl Game {
         let hp = profile.hp;
         let attack_range = profile.attack_range;
         // 出生点收口用的**玩家可达域**：整个波次算一次（O(格数)），每只出生只做一次查表。
-        let reach = crate::engine::ai::reachable_mask(&self.grid, world_to_grid(player.x, player.z));
+        let reach = crate::game::ai::reachable_mask(&self.grid, world_to_grid(player.x, player.z));
         for i in 0..count {
             // Boss 波最后一只为主怪：替换常规小怪，max_hp 大 → 渲染侧体型/外观体现
             let (spd, hpx, rng) = match profile.boss {
@@ -367,7 +367,7 @@ impl Game {
         // `tmp_stress_spawn_reachability`），于是每秒几百次 A* 全部 `连通域穷尽` ——
         // 红蓝两军各在自己的院子里隔空对射，那套"20 轮红蓝对撞"的 A/B 也受此影响。
         // 参考域取**全图最大连通域**（不能取玩家所在的中央安全区：那是另一个小域）。
-        let reach = crate::engine::ai::largest_component_mask(&self.grid);
+        let reach = crate::game::ai::largest_component_mask(&self.grid);
         for side in 0..2u32 {
             let team = if side == 0 { Team::Red } else { Team::Blue };
             let base_angle = if (side == 0) != swap_sides { 0.0 } else { std::f32::consts::PI };
@@ -483,8 +483,8 @@ impl Game {
         let red_ids: Vec<usize> = self.npcs.iter().filter(|n| n.team == Team::Red).map(|n| n.id).collect();
         let blue_ids: Vec<usize> = self.npcs.iter().filter(|n| n.team == Team::Blue).map(|n| n.id).collect();
         self.command = Some((
-            crate::engine::ai_command::Army::build(Team::Red, &red_ids),
-            crate::engine::ai_command::Army::build(Team::Blue, &blue_ids),
+            crate::game::ai_command::Army::build(Team::Red, &red_ids),
+            crate::game::ai_command::Army::build(Team::Blue, &blue_ids),
         ));
         log::info!("command: 三三制编成 红营 {} 人 / 蓝营 {} 人", red_ids.len(), blue_ids.len());
         self.round_started_at = self.time;

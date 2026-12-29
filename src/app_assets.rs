@@ -426,7 +426,7 @@ fn hash_blend_key(prev: &str, prev_t: u32, cur: &str, cur_t: u32, alpha_bits: u3
 
 #[derive(Clone, Debug)]
 struct NpcAnimEntry {
-    cur_state: crate::engine::ai::NpcState,
+    cur_state: crate::game::ai::NpcState,
     cur_clip: String,
     cur_time: f32,
     prev_clip: String,
@@ -467,7 +467,7 @@ impl NpcAnimTracker {
     pub(crate) fn evaluate_poses(
         &mut self,
         skin: &SoldierSkinData,
-        npcs: &[(usize, crate::engine::ai::NpcState)],
+        npcs: &[(usize, crate::game::ai::NpcState)],
         anim_clock: f32,
         play: bool,
         override_t: Option<f32>,
@@ -622,7 +622,7 @@ impl NpcAnimTracker {
 #[cfg(test)]
 pub(crate) fn evaluate_npc_state_poses(
     skin: &SoldierSkinData,
-    states: &[crate::engine::ai::NpcState],
+    states: &[crate::game::ai::NpcState],
     anim_clock: f32,
     play: bool,
     override_t: Option<f32>,
@@ -869,7 +869,7 @@ mod tests {
 
     #[test]
     fn evaluate_npc_state_poses_is_bounded_and_matches_pause_step() {
-        use crate::engine::ai::NpcState;
+        use crate::game::ai::NpcState;
         use crate::engine::renderer::Renderer;
         let bytes = std::fs::read("tools/fixtures/skinned_bar.glb").expect("fixture exists");
         let parsed = parse_soldier_glb_bytes(&bytes).expect("parse fixture");
@@ -1023,7 +1023,7 @@ mod tests {
     /// 改成 `if false { // crossfade_weight_norm` ⇒ 权重不再归一（和=0.5），混合结果缩小一半，本判据红。
     #[test]
     fn npc_state_crossfade_smooths_transition_and_converges_to_target() {
-        use crate::engine::ai::NpcState;
+        use crate::game::ai::NpcState;
         for alpha in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
             let (w0, w1) = normalized_crossfade_weights(alpha);
             assert!(

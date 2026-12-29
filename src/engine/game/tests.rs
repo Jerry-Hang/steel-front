@@ -330,7 +330,7 @@ mod session;
     /// 反向验证：删掉 `update_objectives` 里设置横幅那行 ⇒ 红。
     #[test]
     fn objective_victory_sets_a_visible_banner() {
-        use crate::engine::ai::Team;
+        use crate::game::ai::Team;
         use crate::game::objective::{CapturePoint, GameRule, ObjectiveState};
         let mut g = Game::new();
         g.on_any_key();
@@ -625,7 +625,7 @@ mod session;
     /// 探针 5：**据点胜利判定必须幂等**（重复调用不得重复播报/改状态）。
     #[test]
     fn objective_victory_evaluation_is_idempotent() {
-        use crate::engine::ai::Team;
+        use crate::game::ai::Team;
         use crate::game::objective::{CapturePoint, GameRule, ObjectiveState};
         let mut g = Game::new();
         g.on_any_key();

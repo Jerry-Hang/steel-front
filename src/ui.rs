@@ -630,7 +630,7 @@ pub struct HudState {
     /// 任务目标进度（已歼灭/目标；0/0 = 未启用），game.rs 每帧同步
     pub objective: (u32, u32),
     /// 占领据点状态（id/归属/进度 0..=1），game.rs 每帧同步；空 = 无据点
-    pub capture_points: Vec<(String, Option<crate::engine::ai::Team>, f32)>,
+    pub capture_points: Vec<(String, Option<crate::game::ai::Team>, f32)>,
     /// 胜利横幅（任务目标达成时置位；重开/升关/新一轮时由 game.rs 清除）
     pub victory_banner: Option<String>,
     /// 累计运行时间（秒，由 `tick(dt)` 累加，驱动开始菜单闪烁）
@@ -1022,8 +1022,8 @@ impl HudState {
                     Color::new(0.08, 0.08, 0.10, 0.75),
                 );
                 let fill_color = match owner {
-                    Some(crate::engine::ai::Team::Blue) => Color::new(0.08, 0.55, 0.98, 1.0),
-                    Some(crate::engine::ai::Team::Red) => Color::new(0.95, 0.12, 0.08, 1.0),
+                    Some(crate::game::ai::Team::Blue) => Color::new(0.08, 0.55, 0.98, 1.0),
+                    Some(crate::game::ai::Team::Red) => Color::new(0.95, 0.12, 0.08, 1.0),
                     None => Color::new(0.45, 0.45, 0.45, 1.0),
                 };
                 let fill = Quad::new(
@@ -1036,8 +1036,8 @@ impl HudState {
                     ratio: progress.clamp(0.0, 1.0),
                 });
                 let owner_txt = match owner {
-                    Some(crate::engine::ai::Team::Blue) => "BLUE",
-                    Some(crate::engine::ai::Team::Red) => "RED",
+                    Some(crate::game::ai::Team::Blue) => "BLUE",
+                    Some(crate::game::ai::Team::Red) => "RED",
                     None => "NONE",
                 };
                 let id_txt = format!("{}: {}", id, owner_txt);

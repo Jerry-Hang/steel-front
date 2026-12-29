@@ -15,7 +15,7 @@ use crate::net::{
     SERVER_TIMEOUT,
 };
 use super::camera::{Camera, CameraMode};
-use super::ai::{
+use crate::game::ai::{
     ambush_goal, angle_diff, find_cover_points, find_cover_shielding, find_path, flank_goal,
     pick_tactic, role_for, should_charge, wave_profile, yaw_to_target, zigzag_offset, GridMap,
     GridPos, NpcPerception, NpcState, NpcStateMachine, TacticalRole, Tactic, Team, WaveKind,
@@ -232,7 +232,7 @@ pub enum GameState {
     /// 死亡结算：R 重开
     GameOver,
     /// 关卡胜利结算（获胜方）：R 重开本关 / N 下一关
-    Victory(crate::engine::ai::Team),
+    Victory(crate::game::ai::Team),
     /// 关卡失败结算（时间到/规则失败）：R 重开本关
     Defeat,
 }
@@ -691,7 +691,7 @@ pub struct Game {
     /// 压力模式每边 NPC 数量（默认 64 → 64v64）
     stress_sides: usize,
     /// 指挥体系（压力模式）：红蓝各一营（三三制 营连排班，见 ai_command.rs）
-    command: Option<(crate::engine::ai_command::Army, crate::engine::ai_command::Army)>,
+    command: Option<(crate::game::ai_command::Army, crate::game::ai_command::Army)>,
     /// LLM 指挥官（RV3D_LLM 启用）：战役级决策（红/蓝各一独立上下文窗口）
     llm: Option<crate::llm_cmd::LlmCommander>,
     /// 玩家无敌（数据收集/演示用：RV3D_INVINCIBLE=1 或 RV3D_LLM 启用时自动开）

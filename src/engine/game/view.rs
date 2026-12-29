@@ -27,7 +27,7 @@ impl Game {
                 (
                     n.position[0],
                     n.position[2],
-                    if n.team == crate::engine::ai::Team::Red { 0 } else { 1 },
+                    if n.team == crate::game::ai::Team::Red { 0 } else { 1 },
                 )
             })
             .collect();
@@ -63,8 +63,8 @@ impl Game {
                 .iter()
                 .map(|(id, code, progress)| {
                     let owner = match code {
-                        1 => Some(crate::engine::ai::Team::Red),
-                        2 => Some(crate::engine::ai::Team::Blue),
+                        1 => Some(crate::game::ai::Team::Red),
+                        2 => Some(crate::game::ai::Team::Blue),
                         _ => None,
                     };
                     (id.clone(), owner, *progress)

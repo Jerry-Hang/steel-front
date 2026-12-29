@@ -511,7 +511,7 @@ impl Game {
                     // 手榴弹炸死自己：普通模式 GameOver；survive 规则 Defeat
                     if self.is_survive_rule() {
                         if let Some(obj) = self.obj_state.as_mut() {
-                            obj.won_team = Some(crate::engine::ai::Team::Red);
+                            obj.won_team = Some(crate::game::ai::Team::Red);
                         }
                         self.game_state = GameState::Defeat;
                     } else {

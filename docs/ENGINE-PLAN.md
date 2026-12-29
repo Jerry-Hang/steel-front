@@ -190,5 +190,7 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     （只剩 `world.rs` 注释里的历史路径）。
   - ✅ 42 `city` → `crate::game::city`（`session.rs` 改新路径；`tools/injections.txt` 5 条 city 注入路径同步；
     `src/game/mod.rs` 排除表去掉 `city.rs`）；判据 `city_lives_in_game_layer_and_session_loads_it_by_new_path`。
-  - 43+ 逐批迁 `ai`（+`ai_command`）、`weapons`（+`weapon_data`）、`map`、`game` 运行时；
-    最终 renderer 只吃 Scene/SceneView。
+  - ✅ 43 `ai` + `ai_command` → `crate::game::{ai, ai_command}`（`crate::engine::ai` 约 79 处改道、
+    `engine/game.rs` 的 `use super::ai` 改 `crate::game::ai`；注入路径同步）；engine 核心守门改为
+    **只扫生产代码**（测试模块可构造 Game 夹具）；判据 `ai_lives_in_game_layer_and_team_state_work_from_new_path`。
+  - 44+ 逐批迁 `weapons`（+`weapon_data`）、`map`、`game` 运行时；最终 renderer 只吃 Scene/SceneView。

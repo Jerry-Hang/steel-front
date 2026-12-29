@@ -14,7 +14,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 // 第 40 批（E4）：`NpcState` 提到 `engine::world`（engine 核心的 anim / plugin 也要用它）；
-// 过渡期这里再导出，game 侧既有 `crate::engine::ai::NpcState` 路径保持可用。
+// 过渡期这里再导出，game 侧既有 `crate::game::ai::NpcState` 路径保持可用。
 pub use crate::engine::world::NpcState;
 
 /// 阵营：普通波次模式 NPC 全部为 Red（目标=玩家）；压力模式 64v64 红蓝对抗，

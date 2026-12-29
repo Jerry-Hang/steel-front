@@ -32,7 +32,7 @@ impl GameApp {
 
     fn snapshot_npc_anim_inputs(
         game: &crate::engine::game::Game,
-    ) -> (Vec<(usize, crate::engine::ai::NpcState)>, Vec<String>) {
+    ) -> (Vec<(usize, crate::game::ai::NpcState)>, Vec<String>) {
         let npc_states = game
             .npcs
             .iter()
@@ -1140,7 +1140,7 @@ impl GameApp {
 
     /// 应用 `npc.state <idx> <状态>`：只改这只 NPC 的状态机状态（预览/取证）。
     /// 固定机位分支不跑 `game.update`，所以设定后保持；正常玩法下一帧 AI 仍按感知重算。
-    fn apply_npc_state(&mut self, req: Option<(usize, crate::engine::ai::NpcState)>) {
+    fn apply_npc_state(&mut self, req: Option<(usize, crate::game::ai::NpcState)>) {
         let Some((idx, state)) = req else {
             return;
         };

@@ -16,11 +16,11 @@ scale_factor_is_clamped_away_from_zero | src/engine/gizmo.rs |     (1.0 + delta 
 anim_step_holds_the_previous_keyframe | src/engine/anim.rs | Interp::Step => values[i], | Interp::Step => values[i + 1],
 anim_rotation_uses_slerp_not_lerp | src/engine/anim.rs | Interp::Linear => a.slerp(b, u), | Interp::Linear => a.lerp(b, u).normalize(),
 telemetry_keeps_only_the_latest_line | src/engine/aipc.rs |         slot.line = Some(line.into()); |         slot.line.get_or_insert_with(|| line.into());
-llm_orders_with_nan_or_out_of_grid_coordinates_are_ignored | src/engine/ai_command.rs | .all(|cmd| cmd.x.is_finite() && cmd.z.is_finite()) | .all(|_cmd| true)
+llm_orders_with_nan_or_out_of_grid_coordinates_are_ignored | src/game/ai_command.rs | .all(|cmd| cmd.x.is_finite() && cmd.z.is_finite()) | .all(|_cmd| true)
 tests_never_open_the_real_audio_device | src/engine/game/session.rs | if cfg!(test) { | if false {
 # （手工注入：判据扫源码字面量，全局替换会改掉它自己的期望值，见 PROGRESS）
-flank_goal_never_lands_in_a_blocked_cell | src/engine/ai.rs |     passable_or_nearest(grid, clamped, 4).unwrap_or_else(|| { |     Some(clamped).unwrap_or_else(|| {
-flank_sides_are_distinct_and_symmetric | src/engine/ai.rs |     let (px, py) = if side >= 0 { (-uy, ux) } else { (uy, -ux) }; |     let (px, py) = (-uy, ux);
+flank_goal_never_lands_in_a_blocked_cell | src/game/ai.rs |     passable_or_nearest(grid, clamped, 4).unwrap_or_else(|| { |     Some(clamped).unwrap_or_else(|| {
+flank_sides_are_distinct_and_symmetric | src/game/ai.rs |     let (px, py) = if side >= 0 { (-uy, ux) } else { (uy, -ux) }; |     let (px, py) = (-uy, ux);
 auto_restart_stays_opt_in | src/app_update.rs | if *AUTO_RESTART.get_or_init(|| env_truthy("RV3D_AUTO_RESTART")) { | if *AUTO_RESTART.get_or_init(|| true) {
 contract_matches_loaded_assets | src/engine/props.rs | ("crate_military", 1.816, 0.976, 0.300), | ("crate_military", 1.816, 0.976, 0.999),
 mesh_bounds_matches_hand_computed_extents | src/engine/assets.rs | hi[k] = hi[k].max(v[k]); | hi[k] = v[k]; | all
@@ -78,7 +78,7 @@ decimation_preserves_effective_time | src/engine/game/ai_util.rs |         AI_FA
 editor_panel_draws_a_row_per_entity | src/engine/editor.rs |     for id in rows[wstart..wend].iter().copied() { |     for id in rows[wstart..wstart].iter().copied() {
 marker_skin_has_no_brick_center_tone_step | src/engine/procedural.rs |     let col = ((u * SKIN_BRICK_COLS + off).floor() as i32).rem_euclid(cols); |     let col = ((u * 8.0 + off).floor() as i32).rem_euclid(cols);
 first_frame_resets_the_sampling_window | src/perf_log.rs |         if self.frames == 1 { |         if false {
-tick_does_not_accumulate_before_companies_exist | src/engine/ai_command.rs |         if self.companies.is_empty() { |         if false && self.companies.is_empty() {
+tick_does_not_accumulate_before_companies_exist | src/game/ai_command.rs |         if self.companies.is_empty() { |         if false && self.companies.is_empty() {
 box_triangles_are_all_outward_facing | src/engine/ray_tracer.rs |         idx[(f * 6 + 1) as usize] = b + 1; |         idx[(f * 6 + 1) as usize] = b + 2;
 burst_fire_respects_the_fire_cooldown | src/engine/game/weapons.rs |         if self.fire_cooldown > 0.0 { |         if false { | all
 replay_step_up_matches_the_player | src/engine/game/net.rs | const PLAYER_STEP_UP: f32 = 0.45; | const PLAYER_STEP_UP: f32 = 0.3; | all
@@ -337,8 +337,10 @@ multi_selection_scale_drag_scales_extras_around_group_pivot | src/engine/editor.
 # ── 2026-12-29 第 39 批（E4 分层：objective 迁出 + engine 核心棘轮）──
 engine_core_does_not_reference_game_layer | src/engine/scene.rs | use glam::{Mat4, Quat, Vec3}; | use glam::{Mat4, Quat, Vec3}; use crate::game::objective;
 # ── 2026-12-29 第 40 批（E4：NpcState 提到 engine::world）──
-npc_state_lives_in_world_and_engine_core_imports_it_from_there | src/engine/anim.rs | pub fn log_npc_clip_fallback_once(state: crate::engine::world::NpcState, chosen: &str) { | pub fn log_npc_clip_fallback_once(state: crate::engine::ai::NpcState, chosen: &str) {
+npc_state_lives_in_world_and_engine_core_imports_it_from_there | src/engine/anim.rs | pub fn log_npc_clip_fallback_once(state: crate::engine::world::NpcState, chosen: &str) { | pub fn log_npc_clip_fallback_once(state: crate::game::ai::NpcState, chosen: &str) {
 # ── 2026-12-29 第 41 批（E4：街道常量/ground_zone 提到 engine::world）──
 procedural_reads_city_layout_from_world_not_city | src/engine/procedural.rs |             let fx = (x / crate::engine::world::STREET_EVERY).round(); |             let fx = (x / crate::game::city::STREET_EVERY).round();
 # ── 2026-12-29 第 42 批（E4：city 迁到 crate::game）──
 city_lives_in_game_layer_and_session_loads_it_by_new_path | src/engine/game/session.rs |                 self.map = crate::game::city::generate_city(); |                 self.map = crate::game::city::generate_city_with_set(crate::engine::props::PropSet::default());
+# ── 2026-12-29 第 43 批（E4：ai + ai_command 迁到 crate::game）──
+ai_lives_in_game_layer_and_team_state_work_from_new_path | src/game/ai.rs |             Team::Red => Team::Blue, |             Team::Red => Team::Red,

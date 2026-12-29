@@ -371,7 +371,7 @@ pub(crate) fn advance_npc(
         // 这样"身体所在格 = 路径起点"重新自洽，第一个路点就是它的邻格。
         let own = world_to_grid(npc.position[0], npc.position[2]);
         if !grid.is_passable(own) {
-            if let Some(gp) = crate::engine::ai::passable_or_nearest(grid, own, 8) {
+            if let Some(gp) = crate::game::ai::passable_or_nearest(grid, own, 8) {
                 let (wx, wz) = grid_to_world(gp);
                 npc.position[0] = wx;
                 npc.position[2] = wz;
@@ -436,7 +436,7 @@ pub(crate) fn advance_npc(
                         // ⇒ `.first()` 拿到的是**离 NPC 最远**的那个，与注释相反。
                         //
                         // 穿越障碍带时想的是"就近凑过去"，所以这里显式按 `dist` 取最小。
-                        crate::engine::ai::find_cover_shielding(
+                        crate::game::ai::find_cover_shielding(
                             grid,
                             npc_g,
                             target_g,
@@ -505,13 +505,13 @@ pub(crate) fn advance_npc(
         // （实测 `calls=108 fails=108 起点阻挡=108`），NPC 从此**完全没有路径**，
         // 只能继续直行贴墙 ⇒ `occluded=true` ⇒ 玩家打不到 ⇒ 波次永远清不掉（#17 的可见症状）。
         // ⇒ 起点先搬到最近的可通行格（确定性的），再寻路。
-        let start = crate::engine::ai::passable_or_nearest(grid, start_raw, 8).unwrap_or(start_raw);
+        let start = crate::game::ai::passable_or_nearest(grid, start_raw, 8).unwrap_or(start_raw);
         // 寻路兜底（2026-08-23 残局卡死修复）：目标不可达时先找最近可行格，
         // 仍无路径则直行进逼（可能蹭障碍但绝不原地踏步），保证任何局面都在动。
         let mut path = find_path(grid, start, goal);
         if path.is_none() {
             // 目标侧同样搬一次：螺旋扫描目标周边（半径 8 格）找可行的最近格
-            if let Some(gp) = crate::engine::ai::passable_or_nearest(grid, goal, 8) {
+            if let Some(gp) = crate::game::ai::passable_or_nearest(grid, goal, 8) {
                 path = find_path(grid, start, gp);
             }
         }

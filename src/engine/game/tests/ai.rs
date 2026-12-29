@@ -94,7 +94,7 @@ use super::*;
     fn wave_spawn_ring_is_reachable_from_the_player() {
         let assert_ring = |name: &str, grid: &GridMap| {
             let w = grid.width();
-            let reach = crate::engine::ai::reachable_mask(grid, world_to_grid(0.0, 0.0));
+            let reach = crate::game::ai::reachable_mask(grid, world_to_grid(0.0, 0.0));
             let mut ok = 0;
             let mut bad: Vec<(i32, GridPos)> = Vec::new();
             for k in 0..32 {
@@ -232,7 +232,7 @@ use super::*;
         let blue = cell_of(Team::Blue);
         assert!(red.len() >= 2 && !blue.is_empty(), "两侧都要有人：{red:?} {blue:?}");
         // 以红 0 为参考域：每一只（红与蓝）都必须在里面
-        let mask = crate::engine::ai::reachable_mask(&grid, red[0]);
+        let mask = crate::game::ai::reachable_mask(&grid, red[0]);
         let n = mask.iter().filter(|b| **b).count();
         assert!(
             n > 1000,
@@ -256,7 +256,7 @@ use super::*;
         game.spawn_wave(1, &player);
         assert!(!game.npcs.is_empty());
         let mask =
-            crate::engine::ai::reachable_mask(&game.grid, world_to_grid(player.x, player.z));
+            crate::game::ai::reachable_mask(&game.grid, world_to_grid(player.x, player.z));
         let w = game.grid.width();
         for n in &game.npcs {
             let g = world_to_grid(n.position[0], n.position[2]);
@@ -1132,7 +1132,7 @@ use super::*;
         let mut game = Game::new();
         // 追加一个蓝方（友军）NPC，复制 npc[0] 的位置（红方敌人对照）
         let blue_idx = game.npcs.len();
-        let mut b = npc_at(blue_idx, crate::engine::ai::Team::Blue, game.npcs[0].position);
+        let mut b = npc_at(blue_idx, crate::game::ai::Team::Blue, game.npcs[0].position);
         b.hp = 100.0;
         b.max_hp = 100.0;
         game.npcs.push(b);

@@ -35,7 +35,7 @@
 //! 同时提供：连长对班长投掷压制的指挥权加成（压制翻倍）、班长大致向敌方向
 //! 投掷的信息（投掷逻辑在 game.rs，此处仅编制/目标/报告）。
 
-use crate::engine::ai::{GridMap, Team};
+use crate::game::ai::{GridMap, Team};
 
 /// 连队军情报告（自下而上汇总：营司令据此决策）
 #[derive(Debug, Clone, Copy, Default)]
@@ -502,7 +502,7 @@ impl Army {
 
 fn npc_state(npcs: &[crate::engine::game::Npc], id: usize) -> StateKind {
     match npcs.iter().find(|n| n.id == id).map(|n| n.state_machine.state()) {
-        Some(crate::engine::ai::NpcState::Attack) | Some(crate::engine::ai::NpcState::Chase) => {
+        Some(crate::game::ai::NpcState::Attack) | Some(crate::game::ai::NpcState::Chase) => {
             StateKind::Combat
         }
         Some(_) => StateKind::Patrol,

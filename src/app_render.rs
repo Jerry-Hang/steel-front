@@ -5,7 +5,7 @@
 // 而这几段已经是"参数进出、无隐藏状态"的形态，整体搬出来最干净。
 use crate::engine;
 use crate::net;
-use crate::engine::ai::Team;
+use crate::game::ai::Team;
 use crate::engine::camera::CameraMode;
 use crate::{gun_diag_on, idle_sway, GameApp, GameState, Particle};
 use crate::{DECAL_LIFT_M, DECAL_SIZE_M, DECAL_THICK_M};
@@ -546,8 +546,8 @@ impl GameApp {
         .into_iter()
         .flat_map(|(_id, x, z, radius, owner, _progress)| {
             let tint = match owner {
-                Some(crate::engine::ai::Team::Blue) => [0.08, 0.35, 0.98, 1.0],
-                Some(crate::engine::ai::Team::Red) => [0.95, 0.12, 0.08, 1.0],
+                Some(crate::game::ai::Team::Blue) => [0.08, 0.35, 0.98, 1.0],
+                Some(crate::game::ai::Team::Red) => [0.95, 0.12, 0.08, 1.0],
                 None => [0.45, 0.45, 0.45, 1.0],
             };
             // 底盘配色：三通道等比缩放 → 色相/饱和度不变，归属色语义（蓝/红/灰）保持
@@ -720,7 +720,7 @@ impl GameApp {
         last_snapshot: &mut std::collections::HashMap<usize, ([f32; 3], f32, [f32; 4])>,
         corpses: &mut Vec<([f32; 3], f32, [f32; 4], f32)>,
         anim_clock: f32,
-    ) -> (Vec<engine::renderer::NpcVisual>, Vec<(usize, crate::engine::ai::NpcState)>) {
+    ) -> (Vec<engine::renderer::NpcVisual>, Vec<(usize, crate::game::ai::NpcState)>) {
     // NPC 士兵可视化：每个 NPC 由 renderer 展开为 7 段积木人（头/躯干/四肢/枪），
     // 按朝向旋转，阵营配色（红=敌军、蓝=友军/玩家阵营）；
     // 动画字段：移动中摆臂摆腿（步态）、攻击态枪身后坐脉冲
@@ -768,7 +768,7 @@ impl GameApp {
     // 顺带把扫描基线清干净（**工具常报 1 条已知项 ⇒ 以后没人读它**）。
     let (npc_visuals, npc_states): (
         Vec<engine::renderer::NpcVisual>,
-        Vec<(usize, crate::engine::ai::NpcState)>,
+        Vec<(usize, crate::game::ai::NpcState)>,
     ) = if let Some(client) =
         game.net_client.as_ref()
     {
@@ -802,9 +802,9 @@ impl GameApp {
                 firing: e.firing,
             });
             let ai_st = if e.firing {
-                crate::engine::ai::NpcState::Attack
+                crate::game::ai::NpcState::Attack
             } else {
-                crate::engine::ai::NpcState::Chase
+                crate::game::ai::NpcState::Chase
             };
             states.push((*id as usize, ai_st));
         }
@@ -857,10 +857,10 @@ impl GameApp {
                 moving: n.speed > 0.5
                     && matches!(
                         ai_st,
-                        crate::engine::ai::NpcState::Patrol
-                            | crate::engine::ai::NpcState::Chase
+                        crate::game::ai::NpcState::Patrol
+                            | crate::game::ai::NpcState::Chase
                     ),
-                firing: ai_st == crate::engine::ai::NpcState::Attack,
+                firing: ai_st == crate::game::ai::NpcState::Attack,
             });
             states.push((n.id, ai_st));
         }
@@ -1635,7 +1635,7 @@ crate::engine::ray_tracer::PtParams {
                     .npcs
                     .iter()
                     .enumerate()
-                    .filter(|(_, n)| n.state_machine.state() == crate::engine::ai::NpcState::Attack)
+                    .filter(|(_, n)| n.state_machine.state() == crate::game::ai::NpcState::Attack)
                     .filter(|(i, _)| vis.get(*i).copied().unwrap_or(true))
                     .map(|(_, n)| n)
                     .filter(|n| (n.id as f32 + self.anim_clock * 6.0) % 4.0 < 1.0)

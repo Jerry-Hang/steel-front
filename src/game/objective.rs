@@ -25,7 +25,7 @@
 //! - 幂等：主会话收到 Victory/Defeat 后置位 `won_team`，此后 `evaluate` 恒返回 None，
 //!   保证胜利事件只触发一次。
 
-use crate::engine::ai::Team;
+use crate::game::ai::Team;
 
 /// 占领据点：id 唯一标识（"A"/"B"/…），(x,z) 为水平位置（y 取地面高度，忽略），
 /// `radius` 为占领判定半径，`capture_time` 为占领所需总秒数。

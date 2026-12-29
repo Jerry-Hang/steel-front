@@ -447,8 +447,8 @@ impl Game {
                     .map(|p| {
                         let owner = match p.owner {
                             None => 0u8,
-                            Some(crate::engine::ai::Team::Red) => 1,
-                            Some(crate::engine::ai::Team::Blue) => 2,
+                            Some(crate::game::ai::Team::Red) => 1,
+                            Some(crate::game::ai::Team::Blue) => 2,
                         };
                         (p.id.clone(), owner, p.progress)
                     })

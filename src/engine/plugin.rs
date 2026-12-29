@@ -5963,7 +5963,7 @@ mod tests {
     /// 反向验证：把 `if true { // npc_state_cmd` 改成 `if false {` ⇒ 请求永不写入，第 1 条红。
     #[test]
     fn npc_state_command_sets_request_and_rejects_bad_args() {
-        use crate::engine::ai::{NpcPerception, NpcState, NpcStateMachine};
+        use crate::game::ai::{NpcPerception, NpcState, NpcStateMachine};
         let mut reg = PluginRegistry::new();
         register_debug_plugin(&mut reg);
         let mut scene = Scene::new();

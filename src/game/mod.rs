@@ -6,18 +6,21 @@
 //! 迁出顺序（每批一个模块；尚未迁出的仍留在 `src/engine/`，扫描判据把它们列为「允许」）：
 //! - ✅ `objective`（第 39 批）：据点 / 胜负规则；
 //! - ✅ `city`（第 42 批）：程序化城市布局 / 建筑 / 道具摆放（街道常量与 `ground_zone` 在 `engine::world`）；
-//! - 待迁：`game`（运行时中枢）、`map`、`weapons` + `weapon_data`、`ai` + `ai_command`。
+//! - ✅ `ai` + `ai_command`（第 43 批）：寻路 / 状态机 / 战术 / 连排班指挥（`NpcState` 在 `engine::world`）；
+//! - 待迁：`game`（运行时中枢）、`map`、`weapons` + `weapon_data`。
 //!
 //! ⚠️ 迁出前先解掉 engine 核心对它们的引用（当前已知：`procedural` → `city` 的街道常量 /
 //! 地面分区，`anim` / `plugin` → `ai::NpcState`）—— 那些共享类型要先提到 engine 的中性模块
 //! （例如 `engine::world`），否则迁完就变成 engine → game 的反向依赖。
 
+pub mod ai;
+pub mod ai_command;
 pub mod city;
 pub mod objective;
 
 #[cfg(test)]
 mod layering_tests {
-    /// E4 分层守门：engine 核心（**排除尚未迁出的玩法文件**）不许引用 `crate::game::`。
+    /// E4 分层守门：engine 核心（**排除尚未迁出的玩法文件**）的**生产代码**不许引用 `crate::game::`。
     ///
     /// 为什么要"排除"：`engine/game.rs` 等还在 engine 目录里，它们引用 `crate::game::objective`
     /// 是迁移过渡期的合法现状；等它们也搬走，排除表逐项变空，这条最终变成全 engine 的硬零。
@@ -48,8 +51,6 @@ mod layering_tests {
                     "map.rs"
                         | "weapons.rs"
                         | "weapon_data.rs"
-                        | "ai.rs"
-                        | "ai_command.rs"
                 )
         }
         let root = std::path::Path::new("src/engine");
@@ -65,8 +66,11 @@ mod layering_tests {
             let Ok(text) = std::fs::read_to_string(root.join(rel)) else {
                 continue;
             };
+            // 单测模块可以依赖玩法层（例如 plugin 的 AIPC 测试构造 Game 夹具），只扫生产代码：
+            // 截到第一个 `#[cfg(test)]\nmod ` 之前（字段级的 `#[cfg(test)]` 不受影响）。
+            let prod = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
             scanned += 1;
-            for (i, line) in text.lines().enumerate() {
+            for (i, line) in prod.lines().enumerate() {
                 if line.contains("crate::game::") {
                     hits.push(format!("engine/{rel}:{}", i + 1));
                 }
@@ -89,10 +93,10 @@ mod layering_tests {
     }
 
     /// 第 40 批（E4）：`NpcState` 唯一声明在 `engine::world`，`ai` 只是再导出；engine 核心的
-    /// `anim.rs` / `plugin.rs` 生产部分不许再引用 `crate::engine::ai`（它们是引擎/工具层，不是玩法层）。
+    /// `anim.rs` / `plugin.rs` 生产部分不许再引用 `crate::game::ai`（它们是引擎/工具层，不是玩法层）。
     ///
     /// 反向验证：把 `src/engine/anim.rs` 里 `log_npc_clip_fallback_once` 的参数类型从
-    /// `crate::engine::world::NpcState` 改回 `crate::engine::ai::NpcState` ⇒ 本判据红。
+    /// `crate::engine::world::NpcState` 改回 `crate::game::ai::NpcState` ⇒ 本判据红。
     #[test]
     fn npc_state_lives_in_world_and_engine_core_imports_it_from_there() {
         let world = include_str!("../engine/world.rs");
@@ -100,10 +104,10 @@ mod layering_tests {
             world.contains("pub enum NpcState"),
             "engine/world.rs 里没有 NpcState 声明"
         );
-        let ai = include_str!("../engine/ai.rs");
+        let ai = include_str!("ai.rs");
         assert!(
             ai.contains("pub use crate::engine::world::NpcState;"),
-            "engine/ai.rs 没有从 world 再导出 NpcState（game 侧旧路径靠它保持可用）"
+            "game/ai.rs 没有从 world 再导出 NpcState（旧路径靠它保持可用）"
         );
         for (name, path) in [
             ("anim.rs", "src/engine/anim.rs"),
@@ -114,8 +118,8 @@ mod layering_tests {
             };
             let prod = src.split("#[cfg(test)]\nmod ").next().unwrap_or(&src);
             assert!(
-                !prod.contains("crate::engine::ai"),
-                "{name} 生产部分仍引用 crate::engine::ai —— engine 核心不许依赖玩法 ai"
+                !prod.contains("crate::game::ai"),
+                "{name} 生产部分仍引用 crate::game::ai —— engine 核心不许依赖玩法 ai"
             );
             // 前置自检：生产段必须覆盖到业务代码，别被早先的 cfg(test) 截断成恒真
             assert!(
@@ -207,5 +211,45 @@ mod layering_tests {
             4,
             "广场街区中心应是铺装（ground_zone 与布局同源）"
         );
+    }
+
+    /// 第 43 批（E4）：`ai` + `ai_command` 已迁到 `crate::game`（engine 模块树不再声明）；
+    /// 新路径下的 `Team::opposite` / `NpcState::from_name` / 状态机初始态照常工作。
+    ///
+    /// 反向验证：把 `src/game/ai.rs` 里 `Team::Red => Team::Blue,` 改成 `Team::Red => Team::Red,`
+    /// ⇒ 本判据红。
+    #[test]
+    fn ai_lives_in_game_layer_and_team_state_work_from_new_path() {
+        use crate::game::ai::{NpcState, NpcStateMachine, Team};
+        assert!(
+            std::path::Path::new("src/game/ai.rs").is_file(),
+            "src/game/ai.rs 不存在"
+        );
+        assert!(
+            std::path::Path::new("src/game/ai_command.rs").is_file(),
+            "src/game/ai_command.rs 不存在"
+        );
+        for old in ["src/engine/ai.rs", "src/engine/ai_command.rs"] {
+            assert!(
+                !std::path::Path::new(old).exists(),
+                "{old} 还在 —— ai / ai_command 应只在 src/game 下"
+            );
+        }
+        let em = include_str!("../engine/mod.rs");
+        assert!(!em.contains("pub mod ai;"), "engine 模块树又声明了 ai");
+        assert!(
+            !em.contains("pub mod ai_command;"),
+            "engine 模块树又声明了 ai_command"
+        );
+        let gm = std::fs::read_to_string("src/game/mod.rs").expect("读不到 src/game/mod.rs");
+        assert!(
+            gm.contains("pub mod ai;") && gm.contains("pub mod ai_command;"),
+            "game/mod.rs 缺 ai / ai_command 的模块声明"
+        );
+        assert_eq!(Team::Red.opposite(), Team::Blue);
+        assert_eq!(Team::Blue.opposite(), Team::Red);
+        assert_eq!(NpcState::from_name("patrol"), Some(NpcState::Patrol));
+        assert!(NpcState::from_name("nope").is_none());
+        assert_eq!(NpcStateMachine::new().state(), NpcState::Idle);
     }
 }

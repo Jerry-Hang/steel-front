@@ -29,7 +29,7 @@ use super::*;
         }
         assert_eq!(
             game.game_state,
-            GameState::Victory(crate::engine::ai::Team::Blue),
+            GameState::Victory(crate::game::ai::Team::Blue),
             "守住 rule.waves 波应胜利（旧逻辑第 3 波清完就升关，永远到不了这里）"
         );
     }
@@ -51,13 +51,13 @@ use super::*;
         game.wave_timer = 0.0;
         for _ in 0..400 {
             game.update(1.0 / 60.0, &camera);
-            if game.game_state == GameState::Victory(crate::engine::ai::Team::Blue) {
+            if game.game_state == GameState::Victory(crate::game::ai::Team::Blue) {
                 break;
             }
         }
         assert_eq!(
             game.game_state,
-            GameState::Victory(crate::engine::ai::Team::Blue),
+            GameState::Victory(crate::game::ai::Team::Blue),
             "守住唯一一波应胜利"
         );
         assert!(
@@ -991,13 +991,13 @@ use super::*;
         game.wave_timer = 0.0;
         for _ in 0..300 {
             game.update(1.0 / 60.0, &camera);
-            if game.game_state == GameState::Victory(crate::engine::ai::Team::Blue) {
+            if game.game_state == GameState::Victory(crate::game::ai::Team::Blue) {
                 break;
             }
         }
         assert_eq!(
             game.game_state,
-            GameState::Victory(crate::engine::ai::Team::Blue),
+            GameState::Victory(crate::game::ai::Team::Blue),
             "守住全部波次应胜利"
         );
     }

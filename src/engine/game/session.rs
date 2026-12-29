@@ -924,12 +924,12 @@ impl Game {
             // 未结案 #25 的验收要"数 find_path 返回 None 的比例"，而上面那行状态日志的字段顺序
             // 是被冒烟/survive harness 解析的，**不能往里塞字段** ⇒ 另起一行。
             if ai_diag() {
-                let calls = crate::engine::ai::astar_calls_take();
-                let fails = crate::engine::ai::astar_fails_take();
-                let (f_start, f_goal, f_ex) = crate::engine::ai::astar_fail_reasons_take();
-                let partial = crate::engine::ai::astar_partial_take();
+                let calls = crate::game::ai::astar_calls_take();
+                let fails = crate::game::ai::astar_fails_take();
+                let (f_start, f_goal, f_ex) = crate::game::ai::astar_fail_reasons_take();
+                let partial = crate::game::ai::astar_partial_take();
                 let unstuck = NOTE_NPC_UNSTUCK.swap(0, std::sync::atomic::Ordering::Relaxed);
-                let (expanded, expanded_max, pushed) = crate::engine::ai::astar_work_take();
+                let (expanded, expanded_max, pushed) = crate::game::ai::astar_work_take();
                 let ord = std::sync::atomic::Ordering::Relaxed;
                 let mv_step = NOTE_MOVE_STEP.swap(0, ord);
                 let mv_undone = NOTE_MOVE_UNDONE.swap(0, ord);
@@ -1009,7 +1009,7 @@ impl Game {
                 // 想判断"是掩体不够，还是触发条件太窄"，先把整场的分布量出来（先量再改）。
                 // `Tactic` 是 8 个取值，直接数一遍（NPC 数百，1 Hz，可忽略）。
                 {
-                    use crate::engine::ai::Tactic;
+                    use crate::game::ai::Tactic;
                     let mut t = [0u32; 8];
                     for n in self.npcs.iter() {
                         let i = match n.tactic {
@@ -1157,14 +1157,14 @@ impl Game {
     /// 3. 限时统计同步给 ObjectiveState。
     pub(crate) fn update_objectives(&mut self, dt: f32, player: &glam::Vec3) {
         let Some(obj) = self.obj_state.as_mut() else { return };
-        let player_team = crate::engine::ai::Team::Blue; // 玩家恒为 Blue 阵营
+        let player_team = crate::game::ai::Team::Blue; // 玩家恒为 Blue 阵营
         for pt in obj.points.iter_mut() {
             let inside = pt.is_inside(player.x, player.z);
             let has_enemy = self
                 .npcs
                 .iter()
                 .any(|n| n.team != player_team && pt.is_inside(n.position[0], n.position[2]));
-            let players_inside: Vec<crate::engine::ai::Team> =
+            let players_inside: Vec<crate::game::ai::Team> =
                 if inside { vec![player_team] } else { Vec::new() };
             crate::game::objective::update_point(pt, dt, &players_inside, has_enemy);
         }
@@ -1227,7 +1227,7 @@ impl Game {
         );
     }
     /// 置位关卡胜负归属（幂等：已判定则不覆盖）
-    pub(crate) fn set_won_team(&mut self, team: crate::engine::ai::Team) {
+    pub(crate) fn set_won_team(&mut self, team: crate::game::ai::Team) {
         if let Some(obj) = self.obj_state.as_mut() {
             if obj.won_team.is_none() {
                 obj.won_team = Some(team);
@@ -1245,7 +1245,7 @@ impl Game {
     /// 玩家据此判断"我进圈了没有"，是玩法级的误导，不只是好看问题。
     pub(crate) fn capture_points(
         &self,
-    ) -> Vec<(String, f32, f32, f32, Option<crate::engine::ai::Team>, f32)> {
+    ) -> Vec<(String, f32, f32, f32, Option<crate::game::ai::Team>, f32)> {
         self.obj_state
             .as_ref()
             .map(|o| {

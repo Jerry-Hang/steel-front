@@ -205,7 +205,7 @@ impl Game {
                 if npc.attack_timer > 3.4 {
                     // 优先换到掩体点（周围障碍环带内遮挡点）；无掩体则沿垂直方向侧移 9m
                     let npc_g = world_to_grid(npc.position[0], npc.position[2]);
-                    let goal = crate::engine::ai::find_cover_points(ctx.grid, npc_g, COVER_MAX_DIST)
+                    let goal = crate::game::ai::find_cover_points(ctx.grid, npc_g, COVER_MAX_DIST)
                         .into_iter()
                         .filter(|c| {
                             let (gx, gz) = grid_to_world(c.pos);
@@ -309,7 +309,7 @@ impl Game {
         // 普通模式行为不变（冒烟依赖 Attack 站定日志与纯 Advance/Suppress 语义）。
         if ctx.stress && state == NpcState::Attack {
             let npc_g = world_to_grid(npc.position[0], npc.position[2]);
-            if !crate::engine::ai::find_cover_points(ctx.grid, npc_g, COVER_MAX_DIST).is_empty() {
+            if !crate::game::ai::find_cover_points(ctx.grid, npc_g, COVER_MAX_DIST).is_empty() {
                 tactic = Tactic::CoverSeek;
             }
         }
@@ -573,22 +573,22 @@ pub(crate) fn occl_cache_matches(cache_ids: &[usize], npc_ids: &[usize]) -> bool
                 // LLM 指挥官：红蓝各一独立上下文窗口互搏（无/失效 → 该侧启发式）
                 let to_ov = |cmds: Vec<crate::llm_cmd::CompanyCmd>| {
                     cmds.into_iter()
-                        .map(|c| crate::engine::ai_command::CmdOverride {
+                        .map(|c| crate::game::ai_command::CmdOverride {
                             order: match c.order {
                                 crate::llm_cmd::LlmOrder::Assault => {
-                                    crate::engine::ai_command::CompanyOrder::Assault
+                                    crate::game::ai_command::CompanyOrder::Assault
                                 }
                                 crate::llm_cmd::LlmOrder::Hold => {
-                                    crate::engine::ai_command::CompanyOrder::Hold
+                                    crate::game::ai_command::CompanyOrder::Hold
                                 }
                                 crate::llm_cmd::LlmOrder::FlankL => {
-                                    crate::engine::ai_command::CompanyOrder::Flank(1)
+                                    crate::game::ai_command::CompanyOrder::Flank(1)
                                 }
                                 crate::llm_cmd::LlmOrder::FlankR => {
-                                    crate::engine::ai_command::CompanyOrder::Flank(-1)
+                                    crate::game::ai_command::CompanyOrder::Flank(-1)
                                 }
                                 crate::llm_cmd::LlmOrder::Regroup => {
-                                    crate::engine::ai_command::CompanyOrder::Regroup
+                                    crate::game::ai_command::CompanyOrder::Regroup
                                 }
                             },
                             x: c.x,
@@ -596,9 +596,9 @@ pub(crate) fn occl_cache_matches(cache_ids: &[usize], npc_ids: &[usize]) -> bool
                         })
                         .collect::<Vec<_>>()
                 };
-                let llm_red: Option<Vec<crate::engine::ai_command::CmdOverride>> =
+                let llm_red: Option<Vec<crate::game::ai_command::CmdOverride>> =
                     self.llm.as_ref().and_then(|l| l.red_orders()).map(to_ov);
-                let llm_blue: Option<Vec<crate::engine::ai_command::CmdOverride>> =
+                let llm_blue: Option<Vec<crate::game::ai_command::CmdOverride>> =
                     self.llm.as_ref().and_then(|l| l.blue_orders()).map(to_ov);
                 // 军情两个口径：本营阵亡（round_kills_<自己>）与战果（= 敌方阵亡）。
                 // 🔴 重组判据读的是**战果** —— 喂本营阵亡会让那条分支永远不触发（未结案 27）。
@@ -850,7 +850,7 @@ pub(crate) fn occl_cache_matches(cache_ids: &[usize], npc_ids: &[usize]) -> bool
                 // survive 规则：玩家死亡即失败（Defeat 结算）；否则普通 GameOver
                 if self.is_survive_rule() {
                     if let Some(obj) = self.obj_state.as_mut() {
-                        obj.won_team = Some(crate::engine::ai::Team::Red);
+                        obj.won_team = Some(crate::game::ai::Team::Red);
                     }
                     self.game_state = GameState::Defeat;
                     log::info!(

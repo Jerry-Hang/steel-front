@@ -11,10 +11,8 @@
 //! - `simd`: 爆炸/冲击波等特效浮点计算的 SIMD 选路与加速比测量
 //! - `game`: 运行时中枢（模块接线）
 
-pub mod ai;
 pub mod aipc;
 pub mod anim;
-pub mod ai_command;
 pub mod asset_browser;
 pub mod asset_texture;
 pub mod asset_source;

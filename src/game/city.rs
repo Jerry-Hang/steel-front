@@ -3250,7 +3250,7 @@ mod city_layout_tests {
     /// 的公式采样两侧各 `sides` 个点，统计被挡比例与推开位移。
     #[test]
     fn dump_spawn_ring_blocking() {
-        use crate::engine::ai::{GridMap, GridPos};
+        use crate::game::ai::{GridMap, GridPos};
         use crate::engine::game::world_to_grid;
 
         let map = generate_city();

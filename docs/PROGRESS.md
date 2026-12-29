@@ -8921,3 +8921,24 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   注入把 session.rs 的 `generate_city()` 换成等价 `generate_city_with_set(PropSet::default())` 实跑 RED 已登记。
 - 门禁：build 0 警告；test 1211 lib + 1 rdv；claim 287/289；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,490 B 级。
+
+### 2026-12-29 第 43 批：E4 分化解耦（4）——`ai` + `ai_command` 迁到 `crate::game`
+
+- **前置**：第 40 批把 `NpcState` 提到 `engine::world`、`anim`/`plugin` 改从 world 取，engine 核心生产代码
+  对 `ai` 的引用归零 ⇒ 可整体迁 `ai`（2299 行）+ `ai_command`（1081 行）。
+- **改法**：
+  - `git mv src/engine/ai.rs src/game/ai.rs`、`git mv src/engine/ai_command.rs src/game/ai_command.rs`；
+    `src/game/mod.rs` 加 `pub mod ai; pub mod ai_command;`、排除表去掉 `ai.rs`/`ai_command.rs`；
+    `src/engine/mod.rs` 去掉两条 `pub mod`；
+  - 全局改道 `crate::engine::ai_command` → `crate::game::ai_command`、`crate::engine::ai` → `crate::game::ai`
+    （23 个文件）；`src/engine/game.rs` 的 `use super::ai::{...}` → `use crate::game::ai::{...}`；
+  - `tools/injections.txt`：2 条 ai / 2 条 ai_command 注入路径改 `src/game/`；第 40 批 npc_state 注入的
+    替换目标改 `crate::game::ai::NpcState`（world 再导出仍可用）；
+  - `engine_core_does_not_reference_game_layer` 改为**只扫生产代码**（截到 `#[cfg(test)]\nmod ` 之前）——
+    plugin.rs 的 AIPC 测试要构造 `Game` 夹具，测试依赖不算层方向；字段级 `#[cfg(test)]` 不受影响；
+  - `src/game/mod.rs` 的 `npc_state...` 判据 `include_str!("ai.rs")` 跟随新位置。
+- **判据** `ai_lives_in_game_layer_and_team_state_work_from_new_path`：新旧文件位置、engine/game 模块声明、
+  `Team::opposite` 两向、`NpcState::from_name`（有/无）、`NpcStateMachine::new()` 初始 Idle；
+  注入 `src/game/ai.rs` 里 `Team::Red => Team::Blue,` → `Team::Red => Team::Red,` 实跑 RED 已登记。
+- 门禁：build 0 警告；test 1212 lib + 1 rdv；claim 288/290；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,50x B。
