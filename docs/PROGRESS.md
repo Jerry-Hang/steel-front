@@ -9269,3 +9269,45 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **字模**：`纵`(U+7EB5) 缺字模 ⇒ 「纵向范围」改「上下范围」。
 - 门禁：build 0 警告；test 1230 lib + 1 rdv；claim 306/308；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,504 B。
+
+### 2026-12-29（Windows 同步）：拉取 Linux 第 16–60 批 50 提交 + 修 3 类 Windows 平台回归
+
+Linux 侧 2026-12-16 → 12-29 共 **50 个提交**（81 文件 +9,644/−1,141，基线 `8e379ad` → `d49d520`）已快进合并：
+E2 渲染器审查收尾（UR-10/12/14/15/16/18/19 全清）、E3 工具化主线（编辑器数值直填/多选拖拽/资产面板翻屏过滤/场景树滚动跟随/
+`asset.step` 实时列表/`help` 自省/`plugin.batch`/存盘原子性/工程路径记忆）、E4 分层收尾（`city`/`ai`/`ai_command`/`weapons`/
+`weapon_data`/`map`/`objective`/`game` 迁到 `crate::game::*`，`engine` 核心对 `crate::game::` 硬零）、士兵替身新资产
+（`soldier_rig.glb`，skin=1 / 7 骨骼 / idle·walk·run·aim 四 clip）、插件体系 P7、PT/光栅分屏 `RV3D_PT_SPLIT`、
+AIPC 多行 TEL 包（`tel.frame`/`tel.scene`/`tel.pick`）等。
+
+首轮 Windows 验收：`cargo build --release` 0 警告；`cargo test --release` **1221 passed + 3 failed + 4 ignored**；
+测试编译 **4 警告**。3 个失败 + 4 警告全部是 Linux 上看不到的 Windows 平台回归，已修：
+
+1. **`list_dir` 在 Windows 返回 `\` 路径 ⇒ 资产面板/AIPC 资产命令跨平台协议破裂**：
+   `FsSource::list_dir` 原先直接 `e.path().to_str()`（Windows = `assets\props\barrier2.glb`），而
+   `AssetBrowser::from_paths` 用 `rsplit('/')` 取文件名 ⇒ 整条带反斜杠的路径被当成文件名、排序/过滤/回执全带 `\`；
+   判据 `asset_browser_commands_filter_by_substring_and_preserve_paging` 红（实测 `path=Some("assets/props\\barrier2.glb")`）。
+   修：`list_dir` 输出统一 `s.replace('\\', "/")`（与 `MemSource` 同口径；`std::fs` 在 Windows 也接受 `/`）。
+   新增判据 `fs_source_list_dir_returns_forward_slash_paths`（Windows 上旧实现必红），注入
+   （`replace('\\', "/")` → `to_string()`）实测 **RED** 并记账（claim 307/309）。
+2. **分层扫描判据的 `#[cfg(test)]\nmod ` 分隔符在 CRLF 检出下切不开**：`game/mod.rs` 的
+   `engine_core_does_not_reference_game_layer` / `npc_state_lives_in_world_and_engine_core_imports_it_from_there` /
+   `procedural_reads_city_layout_from_world_not_city` 读到 CRLF 文本时 `split("#[cfg(test)]\nmod ")` 不命中 ⇒
+   把测试段当生产段：`guns/mod.rs` 测试里的 `crate::game::weapon_data`、`plugin.rs` 测试里的 `crate::game::game`/
+   `crate::game::ai` 全被算成 engine 反向依赖，3 条测试红。修：读入后 `replace("\r\n", "\n")`（行数不变、行号仍准）。
+   同形顺手修 `editor.rs::editor_hint_*` 的同一分隔符（Linux 上侥幸没红、Windows 会把测试段当生产段）。
+3. **测试编译 4 警告清零**：`tests_vk.rs` 的 `overlay_layout_tests` / `error_path_lifetime_tests` /
+   `pipeline_init_lifetime_tests` 三个子模块多余 `use super::*;`（×3）；`plugin.rs:6843` 多余 `let mut ctx`。删掉后 0 警告。
+4. **`.gitattributes` 加 `AGENTS.md text eol=lf`**：AGENTS.md 每次会话整文件注入、硬上限 65,536 B；Linux 侧 LF 为
+   64,504 B（余量 1,032 B），但 Windows `core.autocrlf=true` 检出成 CRLF 后变 **65,198 B（余量只剩 338 B < 1KB）**。
+   强制 LF 后 Windows 磁盘同为 64,504 B（余量 1,032 B），并防止后续 Linux 加几行就在 Windows 被截断（2026-09-26 教训）。
+   ⚠ 下次改 AGENTS.md 仍须在 Windows 实测字节数（不能只看 Linux 侧数字）。
+
+验收（Windows 原生，提交后复跑）：`cargo build --release` **0 警告**；`cargo test --release` **1225 passed + 4 ignored**
+（+rdv 1，退出码 0；较 Linux 侧 1230 lib 的余差为平台门控测试，非漏测）；测试编译 **0 警告**；launcher build 0 警告 / test 2 passed；
+六道闸门全过：`judge_audit.py`（OK，1239 测试 / 316 声称；`claim_coverage` **307/309**，2 条历史欠账照旧）、`--self-test`、
+`spv_check`、`cjk_cover_check`、`repo_consistency --self-test`、`inject_check --self-test`、`commit_guard --scan .`（550 文件）。
+运行期冒烟（Windows headless，dgpu）：默认游戏+截图 exit 0、编辑器 `RV3D_EDIT_PROOF` 3 帧同哈希 `c19e6db0280c79c2`、
+`RV3D_PT_LIVE=1 RV3D_PT_SPLIT=0.5 RV3D_PT_SIZE=640` 出图（左 PT / 右光栅分屏正常，截图 `screenshots/steel_front_1798547616.png`）、
+AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.browse/step` 输出 `assets/props/barrier2.glb` 正斜杠、
+`SUB` 后收到多行 `TEL tel.frame` + `TEL tel.scene`、正常退出）。
+⚠ 本机 Vulkan 验证层仍不可用（`C:\VulkanSDK` 缺失）⇒ VUID 类项按「本机不适用 / NEEDS-RUNTIME」实报。
