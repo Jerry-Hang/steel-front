@@ -9085,3 +9085,23 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **字模**：初稿「翻页」的 `页`(U+9875) 缺字模 ⇒ 全部改写「翻屏」（门禁先拦后过）。
 - 门禁：build 0 警告；test 1220 lib + 1 rdv；claim 296/298；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,507 B。
+
+### 2026-12-29 第 51 批：E3 工具化——`asset.step` 驱动编辑器实时资产列表
+
+- **缺口**：`asset.browse` / `asset.step` 每次都按磁盘重扫一份临时 `AssetBrowser`，编辑器面板里的
+  `self.asset_browser`（第 50 批刚接上 PgUp/PgDn）是另一份状态 ⇒ AI 翻屏/选中与用户面板对不上。
+- **改法**：
+  - `PluginCtx` 新增 `asset_browser: Option<&'a mut AssetBrowser>`（构造为 None）；
+  - `App` 四处构造 ctx 时接 `self.asset_browser.as_mut()`：插件帧路径、AIPC 帧路径、AIPC 命令路径
+    （app_update.rs ×3）、编辑器按键命令路径（app_events.rs ×1）；
+  - `asset.step` 改为：有实时列表就直接驱动它（带过滤子串时 `*live = live.filtered(filter)` 换列表，
+    与旧命令语义一致）；无实时列表（无头/单测）仍 `AssetBrowser::scan("assets/props", 8).filtered`
+    按磁盘扫描。回执格式不变（`page=.. selected=.. path=..`）。
+- **判据** `asset_step_drives_the_live_editor_browser_when_attached`：挂实时列表后 `selected`/`page` 真变、
+  跨命令保留选中（实时持久）、带过滤子串换成过滤后列表、无面板时退回磁盘扫描；注入把
+  `b.move_selection(shift);` 改成 `if false { … }` 实跑 **RED**。
+- **AIPC 真机**（dgpu 无头 + `RV3D_EDIT=1`）：`asset.step 0 3` → `selected=3`，随后 `asset.step 0 0`
+  仍 `selected=3`（证明是同一份实时列表而非重扫）；`asset.step 0 0 m00` → 过滤后 `path=None`；日志 0 错。
+- **字模**：`页`(U+9875)、`思`(U+601D) 缺字模 ⇒ 改「屏号」「同一做法」。
+- 门禁：build 0 警告；test 1221 lib + 1 rdv；claim 297/299；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,4xx B。

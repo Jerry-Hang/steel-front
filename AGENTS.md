@@ -57,7 +57,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   `tel.scene entities=.. sel=.. primary=#i|- undo=可撤/可重 world=(..)` + 可选 `tel.pick hit=#i t=..|none`
   （最近一次 `pick.at`；随包重发）。一包 = 当前状态快照；仍整包最新值覆盖（seq 版本化广播给所有客户端）。自省 `help [前缀]` 单行列出 `name = help`（编辑器与 AIPC 同路径，需 `ctx.registry`）。
   长计划 = `docs/ENGINE-PLAN.md` §6（E1 上报 ✅ → E2 渲染器审查收尾 ✅ → **E3 工具化主线**：编辑器/资产管线/AIPC → E4 分层收尾；用户 2026-12-24：工具化优先，玩法功能与美术排后）。
-  🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **77** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **82**，扣去 1 条 `fn add_command` 定义与 4 条测试桩；此前只扫独立行 `^\s+"[a-z_]+\.[a-z_.]+",\s*$` 的正则会漏掉单行写法 `reg.add_command("plugin.list", …)` 而误计为 37）。
+  🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **77** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **82**，扣去 1 条 `fn add_command` 定义与 4 条测试桩；旧正则漏掉单行写法曾误计为 37）。
 - **插件扩展点（P7b/P7c，2026-12-18）**：`PluginRegistry::add_importer(ext, fn)` → `asset.import` 按扩展名分派
   （内置 `glb`；`plugin.list` 自描述含 `importers=[...] editor_rows=[...]`）；`add_editor_row(fn)` → 检视面板
   追加插件行（内置 `debug.sim`）。`PluginCtx.registry` 为空时 `asset.import` 显式报错（**不回退内置**）；
@@ -75,7 +75,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 296 / 共 298**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 297 / 共 299**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -608,7 +608,7 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
 
 - **GLB `byteStride`（第 27 批）**：`accessor_span` 唯一布局校验：stride ∈ [4,252] 4 倍数且 ≥ 元素、accessor ≤ view.byteLength 与 BIN；判据 `glb_hostile_byte_stride_rejected_and_interleaved_layout_exact`。
 - **多选拖动（第 32/38 批）**：Translate 同量平移；Rotate/Scale 绕组枢轴（主项+extras 世界位置平均）旋转/缩放位置；`top_level_drag_targets` 排除主项/子项/只读；`gizmo.mouse_drag` 同语义。
-- **资产列表过滤（第 31 批）**：`AssetBrowser::filtered(needle)`；`asset.*` 第三参数可带子串。
+- **资产列表过滤（第 31 批）**：`AssetBrowser::filtered(needle)`；`asset.*` 第三参数可带子串；`asset.step` 有实时面板时驱动它（否则扫盘）。
 - **`config.rs` `pt_enable` 持久化**：`load_from`/`save_to` 已接线。
 
 - **道具焊接**：改道具 = 改生成器 → 重跑 → 再焊接，**绝不在已焊结果上补颜色**。

@@ -106,6 +106,9 @@ pub struct PluginCtx<'a> {
     /// 导入器 / 编辑器行插件所在的注册表（`asset.import` 按扩展名分派、编辑器行扩展点用）。
     /// `None` = 不在注册表上下文里（单测裸构造 ctx）；此时 `asset.import` 显式报错，不回退内置。
     pub registry: Option<&'a PluginRegistry>,
+    /// 编辑器资产面板的**实时列表**（`App` 持有）。`Some` 时 `asset.step` 直接翻它/选它，
+    /// 让 AIPC 与用户看到的资产面板是同一份状态；`None`（无头/单测）= 退回按磁盘扫描。
+    pub asset_browser: Option<&'a mut crate::engine::asset_browser::AssetBrowser>,
     /// `npc.focus <idx>` 请求按索引对准指定存活 NPC（不退出正常玩法仿真循环）。
     pub npc_focus_idx: Option<usize>,
     /// `npc.state <idx> <状态>` 请求直接设定某只 NPC 的 AI 状态（预览/取证用；固定机位分支
@@ -152,6 +155,7 @@ impl<'a> PluginCtx<'a> {
             soldier_clips: Vec::new(),
             anim_clock: 0.0,
             registry: None,
+            asset_browser: None,
             npc_focus_idx: None,
             npc_state_req: None,
             shot_request: None,
@@ -1441,13 +1445,27 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     // —— 三个方法（prev_page / move_selection / page）都在这条路径上被真实调用。
     reg.add_command(
         "asset.step",
-        "翻屏并移动选中（可先按路径子串过滤）：asset.step <翻屏次数 ±> <选中位移 ±> [过滤子串]",
-        |_ctx, args| {
+        "翻屏并移动选中（编辑态驱动面板实时列表；无面板按磁盘扫描）：asset.step <翻屏次数 ±> <选中位移 ±> [过滤子串]",
+        |ctx, args| {
             let turn: isize = args.first().and_then(|s| s.parse().ok()).unwrap_or(0);
             let shift: isize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
             let filter = args.get(2).map(|s| s.trim()).unwrap_or("");
-            let mut b = crate::engine::asset_browser::AssetBrowser::scan("assets/props", 8)?
-                .filtered(filter);
+            // 第 51 批（E3）：编辑器面板有实时列表时**直接驱动它**（AI 与用户看同一份状态，
+            // 与 `scene.select_step` 同一做法）；无面板（无头 / 单测）仍按磁盘扫描，保持旧行为。
+            let mut scanned;
+            let b = match ctx.asset_browser.as_deref_mut() {
+                Some(live) => {
+                    if !filter.is_empty() {
+                        *live = live.filtered(filter);
+                    }
+                    live
+                }
+                None => {
+                    scanned = crate::engine::asset_browser::AssetBrowser::scan("assets/props", 8)?
+                        .filtered(filter);
+                    &mut scanned
+                }
+            };
             for _ in 0..turn.abs() {
                 if turn > 0 {
                     b.next_page();
@@ -7081,4 +7099,53 @@ mod tests {
             assert!(err.contains("注册表"), "{err}");
         }
     }
+    /// 第 51 批（E3）：`asset.step` 在 `ctx.asset_browser` 有实时列表时直接驱动它
+    /// （AI 与编辑器面板同一份状态）；无实时列表时退回磁盘扫描。
+    ///
+    /// 反向验证：把 `src/engine/plugin.rs` 里 `asset.step` 的 `b.move_selection(shift);`
+    /// 改成 `if false { b.move_selection(shift); }` ⇒ 实时列表的选中/屏号断言红。
+    #[test]
+    fn asset_step_drives_the_live_editor_browser_when_attached() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let paths: Vec<String> = (0..9).map(|i| format!("assets/props/m{i:02}.glb")).collect();
+        let mut live = crate::engine::asset_browser::AssetBrowser::from_paths(paths, 4);
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            let out = reg
+                .run_command("asset.step", &["0", "5"], &mut ctx)
+                .expect("asset.step 应成功");
+            assert!(out.contains("selected=5"), "选中回执不对：{out}");
+            assert!(out.contains("page=1"), "屏号回执不对：{out}");
+        }
+        assert_eq!(live.selected_index(), 5, "实时列表的选中必须真动了");
+        assert_eq!(live.page(), 1, "屏必须跟着选中项走");
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            let out = reg
+                .run_command("asset.step", &["0", "-2"], &mut ctx)
+                .expect("asset.step 应成功");
+            assert!(out.contains("selected=3") && out.contains("page=0"), "回执不对：{out}");
+        }
+        assert_eq!(live.selected_index(), 3);
+        assert_eq!(live.page(), 0);
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            reg.run_command("asset.step", &["0", "0", "m08"], &mut ctx)
+                .expect("asset.step 带过滤应成功");
+        }
+        assert_eq!(live.len(), 1, "带过滤子串时必须换成过滤后的实时列表");
+        // 无实时列表：仍按磁盘扫描（旧行为不丢）。
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        let out = reg
+            .run_command("asset.step", &["0", "1"], &mut ctx)
+            .expect("无面板时按磁盘扫描应成功");
+        assert!(out.contains("selected=1"), "无面板退回扫描的回执不对：{out}");
+    }
+
 }

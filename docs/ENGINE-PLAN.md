@@ -186,6 +186,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
   - ✅ 50（2026-12-29）：编辑器资产面板 `PageUp`/`PageDown` 翻屏（`editor::step_asset_page`，
     末屏循环）；表头改紧凑写法并带 `PgUp/Dn` 提示（放不下不画，宽度用
     `ASSET_PANEL_INNER_W` 与绘制同源）。
+  - ✅ 51（2026-12-29）：`asset.step` 接编辑器实时资产列表（`PluginCtx.asset_browser`；
+    四条 ctx 接线；无面板仍按磁盘扫描），AI 与用户面板同一份状态；AIPC 真机验证。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

@@ -99,6 +99,7 @@ impl GameApp {
             ctx.sim = self.sim;
             ctx.active_map = active_map;
             ctx.registry = Some(&self.plugins);
+            ctx.asset_browser = self.asset_browser.as_mut();
             self.plugins.run_frame(&mut ctx);
             self.selections = ctx.selected_ids();
             self.selection = ctx.selection.or_else(|| self.selections.first().copied());
@@ -176,6 +177,7 @@ impl GameApp {
             ctx.soldier_clips = soldier_clips;
             ctx.anim_clock = anim_clock;
             ctx.registry = Some(plugins);
+            ctx.asset_browser = self.asset_browser.as_mut();
             ctx.live_stats_offset = if !self.game.custom_project_active {
                 Some(self.city_stats_offset)
             } else {
@@ -293,6 +295,7 @@ impl GameApp {
                 ctx.soldier_clips = soldier_clips;
                 ctx.anim_clock = anim_clock;
                 ctx.registry = Some(&self.plugins);
+                ctx.asset_browser = self.asset_browser.as_mut();
                 for one in cmd.split(';') {
                     let mut it = one.split_whitespace();
                     let name = it.next().unwrap_or("");

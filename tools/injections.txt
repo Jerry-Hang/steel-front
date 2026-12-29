@@ -359,3 +359,5 @@ plugin_batch_runs_commands_in_order_and_stops_on_error | src/engine/plugin.rs | 
 # ── 2026-12-29 第 50 批（E3：资产面板 PageUp/PageDown 翻页 + 表头提示）──
 editor_asset_page_keys_flip_the_browser_pages | src/engine/editor.rs |         browser.prev_page(); |         browser.next_page();
 browser_panel_header_keeps_page_hint_inside_the_panel | src/engine/asset_browser.rs | let with_hint = format!("{head} PgUp/Dn"); | let with_hint = format!("{head}");
+# ── 2026-12-29 第 51 批（E3：asset.step 驱动编辑器实时资产列表）──
+asset_step_drives_the_live_editor_browser_when_attached | src/engine/plugin.rs |             b.move_selection(shift); |             if false { b.move_selection(shift); }
