@@ -9,7 +9,7 @@
 //! V3.0 核心变化：部位倍率按距离分段（如 AK-12M 头部 0-30m ×3.0 / 30-400m ×1.5）；
 //! 新增初速（290~950 m/s）、子弹下坠（统一 9.8 m/s²）、散射密度（MOA）。
 
-use crate::engine::weapons::{Firearm, ProjectileWeapon};
+use crate::game::weapons::{Firearm, ProjectileWeapon};
 
 /// 阵营
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +121,7 @@ impl WeaponSpec {
 /// 按距离查胸部基准伤害（档位伤害 × 距离衰减系数，未乘部位倍率）
 #[allow(dead_code)]
 pub fn tiered_chest_damage(spec: &WeaponSpec, dist: f32) -> f32 {
-    crate::engine::weapons::tiered_damage(spec.base_damage(), spec.tiers, dist)
+    crate::game::weapons::tiered_damage(spec.base_damage(), spec.tiers, dist)
 }
 
 /// 全部 35 把枪械（编号 1..=35：联合体 1-17，同盟 18-35；命令窗口按编号切换）
@@ -197,7 +197,7 @@ pub fn build_firearm(spec: &WeaponSpec) -> Firearm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::weapons::tiered_damage;
+    use crate::game::weapons::tiered_damage;
 
     /// 35 把枪齐全，编号 1..=35 可查，命名/口径/弹匣/射速齐全
     #[test]

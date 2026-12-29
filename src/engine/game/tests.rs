@@ -511,7 +511,7 @@ mod session;
         assert_eq!(g.npcs.len(), 1);
         assert_eq!(g.npcs[0].id, 9, "剩下的必须是 #9");
         // 从原点向 −Z 打一发，线段 0..−10：应命中 z=−12 之外？改为线段 0..−20 直接构造
-        let mut p = crate::engine::weapons::Projectile::new(
+        let mut p = crate::game::weapons::Projectile::new(
             [0.0, 1.0, 0.0],
             [0.0, 0.0, -1.0],
             600.0,

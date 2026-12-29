@@ -7,7 +7,8 @@
 //! - ✅ `objective`（第 39 批）：据点 / 胜负规则；
 //! - ✅ `city`（第 42 批）：程序化城市布局 / 建筑 / 道具摆放（街道常量与 `ground_zone` 在 `engine::world`）；
 //! - ✅ `ai` + `ai_command`（第 43 批）：寻路 / 状态机 / 战术 / 连排班指挥（`NpcState` 在 `engine::world`）；
-//! - 待迁：`game`（运行时中枢）、`map`、`weapons` + `weapon_data`。
+//! - ✅ `weapons` + `weapon_data`（第 44 批）：武器状态机 / 投射物 / 手榴弹 / 枪械规格表；
+//! - 待迁：`game`（运行时中枢）、`map`。
 //!
 //! ⚠️ 迁出前先解掉 engine 核心对它们的引用（当前已知：`procedural` → `city` 的街道常量 /
 //! 地面分区，`anim` / `plugin` → `ai::NpcState`）—— 那些共享类型要先提到 engine 的中性模块
@@ -17,6 +18,8 @@ pub mod ai;
 pub mod ai_command;
 pub mod city;
 pub mod objective;
+pub mod weapon_data;
+pub mod weapons;
 
 #[cfg(test)]
 mod layering_tests {
@@ -49,8 +52,6 @@ mod layering_tests {
                 || matches!(
                     rel,
                     "map.rs"
-                        | "weapons.rs"
-                        | "weapon_data.rs"
                 )
         }
         let root = std::path::Path::new("src/engine");
@@ -251,5 +252,46 @@ mod layering_tests {
         assert_eq!(NpcState::from_name("patrol"), Some(NpcState::Patrol));
         assert!(NpcState::from_name("nope").is_none());
         assert_eq!(NpcStateMachine::new().state(), NpcState::Idle);
+    }
+
+    /// 第 44 批（E4）：`weapons` + `weapon_data` 已迁到 `crate::game`（engine 模块树不再声明）；
+    /// 新路径下的手榴弹引信常量与枪械规格表查询照常工作。
+    ///
+    /// 反向验证：把 `src/game/weapons.rs` 里 `pub const GRENADE_FUSE_MIN: f32 = 1.5;` 改成
+    /// `= 1.4;` ⇒ 本判据红。
+    #[test]
+    fn weapons_and_weapon_data_live_in_game_and_fields_work_from_new_path() {
+        use crate::game::weapon_data::spec_by_number;
+        use crate::game::weapons::{GRENADE_FUSE_MAX, GRENADE_FUSE_MIN};
+        assert!(
+            std::path::Path::new("src/game/weapons.rs").is_file(),
+            "src/game/weapons.rs 不存在"
+        );
+        assert!(
+            std::path::Path::new("src/game/weapon_data.rs").is_file(),
+            "src/game/weapon_data.rs 不存在"
+        );
+        for old in ["src/engine/weapons.rs", "src/engine/weapon_data.rs"] {
+            assert!(
+                !std::path::Path::new(old).exists(),
+                "{old} 还在 —— weapons / weapon_data 应只在 src/game 下"
+            );
+        }
+        let em = include_str!("../engine/mod.rs");
+        assert!(!em.contains("pub mod weapons;"), "engine 模块树又声明了 weapons");
+        assert!(
+            !em.contains("pub mod weapon_data;"),
+            "engine 模块树又声明了 weapon_data"
+        );
+        let gm = std::fs::read_to_string("src/game/mod.rs").expect("读不到 src/game/mod.rs");
+        assert!(
+            gm.contains("pub mod weapons;") && gm.contains("pub mod weapon_data;"),
+            "game/mod.rs 缺 weapons / weapon_data 的模块声明"
+        );
+        assert_eq!(GRENADE_FUSE_MIN, 1.5);
+        assert_eq!(GRENADE_FUSE_MAX, 2.5);
+        assert!(GRENADE_FUSE_MIN < GRENADE_FUSE_MAX);
+        assert!(spec_by_number(1).is_some(), "1 号武器规格应存在");
+        assert!(spec_by_number(0).is_none(), "0 号应回绕到越界 → None");
     }
 }

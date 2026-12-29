@@ -508,7 +508,7 @@ impl GameApp {
                 // 产品照式取景：远距离 + 长焦（弱透视，近远端大小接近，同真枪照片）
                 self.camera.distance = 2.0;
                 if let Some(n) = self.inspect_weapon {
-                    if let Some(spec) = crate::engine::weapon_data::spec_by_number(n) {
+                    if let Some(spec) = crate::game::weapon_data::spec_by_number(n) {
                         if let Some(gm) = crate::engine::guns::gun_mesh_by_key(spec.key) {
                             let mut mn = [f32::MAX; 3];
                             let mut mx = [f32::MIN; 3];

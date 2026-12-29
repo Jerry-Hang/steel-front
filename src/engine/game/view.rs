@@ -106,7 +106,7 @@ impl Game {
         // 当前武器规格：口径 + 阵营配色（联合体=红 / 同盟=蓝）
         let active_spec = ALL_WEAPONS.get(self.weapons.active_index());
         let (wcolor, caliber_txt) = match active_spec {
-            Some(s) if s.faction == crate::engine::weapon_data::Faction::Union => (
+            Some(s) if s.faction == crate::game::weapon_data::Faction::Union => (
                 Color::new(0.95, 0.45, 0.35, 1.0),
                 s.caliber,
             ),

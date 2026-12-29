@@ -410,7 +410,7 @@ mod gun_geometry_tests {
         // ⚠ 仍抓不到"细杆挑大块"这类观感问题（AK-104 那种），那只能看图。
         let gaps = [0.010f32, 0.020];
         let mut report: Vec<(f32, String)> = Vec::new();
-        for spec in crate::engine::weapon_data::ALL_WEAPONS.iter() {
+        for spec in crate::game::weapon_data::ALL_WEAPONS.iter() {
             let Some(gm) = super::gun_mesh_by_key(spec.key) else { continue };
             let mut need = f32::MAX;
             for g in gaps {
@@ -456,7 +456,7 @@ mod gun_geometry_tests {
     #[test]
     fn procedural_guns_have_sane_extents() {
         let mut checked = 0;
-        for spec in crate::engine::weapon_data::ALL_WEAPONS.iter() {
+        for spec in crate::game::weapon_data::ALL_WEAPONS.iter() {
             let Some(gm) = super::gun_mesh_by_key(spec.key) else { continue };
             assert!(!gm.verts.is_empty(), "{}: 程序化网格为空", spec.key);
             let mut lo = [f32::MAX; 3];

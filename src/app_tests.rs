@@ -868,7 +868,7 @@ fn gun_key_maps_to_the_shipped_glb_name() {
 #[test]
 fn every_weapon_has_a_model_source() {
     let mut procedural_only = Vec::new();
-    for spec in crate::engine::weapon_data::ALL_WEAPONS.iter() {
+    for spec in crate::game::weapon_data::ALL_WEAPONS.iter() {
         let glb = format!("assets/guns/{}.glb", spec.key);
         let has_glb = std::path::Path::new(&glb).exists();
         let has_proc = crate::engine::guns::has_procedural_mesh(spec.key);

@@ -32,8 +32,8 @@ pub(crate) use ai_util::*;
 pub(crate) use map_util::*;
 pub(crate) use diag::*;
 use super::window::{WINDOW_HEIGHT, WINDOW_WIDTH};
-use super::weapon_data::{build_firearm, ALL_WEAPONS};
-use super::weapons::{Grenade, Projectile, WeaponRack, GRENADE_FUSE_MAX, GRENADE_FUSE_MIN, GRENADE_SPEED};
+use crate::game::weapon_data::{build_firearm, ALL_WEAPONS};
+use crate::game::weapons::{Grenade, Projectile, WeaponRack, GRENADE_FUSE_MAX, GRENADE_FUSE_MIN, GRENADE_SPEED};
 use crate::ui::HudState;
 
 

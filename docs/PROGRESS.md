@@ -8942,3 +8942,20 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   注入 `src/game/ai.rs` 里 `Team::Red => Team::Blue,` → `Team::Red => Team::Red,` 实跑 RED 已登记。
 - 门禁：build 0 警告；test 1212 lib + 1 rdv；claim 288/290；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,50x B。
+
+### 2026-12-29 第 44 批：E4 分化解耦（5）——`weapons` + `weapon_data` 迁到 `crate::game`
+
+- **审查引用面**：`weapons`（1723 行，纯 std）、`weapon_data`（474 行，仅依赖 `weapons` 与 `engine::guns`）；
+  engine 核心无生产引用（`guns/mod.rs` 的两处 `weapon_data` 在 `#[cfg(test)]` 内），`app_*` 属 app 层可依赖 game。
+- **改法**：
+  - `git mv src/engine/weapons.rs src/game/weapons.rs`、`weapon_data.rs → src/game/weapon_data.rs`；
+  - `src/game/mod.rs` 加 `pub mod weapons; pub mod weapon_data;`、排除表只余 `map.rs` 与 `game.rs`/`game/**`；
+    `src/engine/mod.rs` 去掉两条 `pub mod`；
+  - 9 个文件改道 `crate::engine::weapons(_data)` → `crate::game::weapons(_data)`；
+    `src/engine/game.rs` 的 `use super::weapons/weapon_data::{...}` → `use crate::game::...`；
+  - `weapons.rs` / `weapon_data.rs` 无 `tools/injections.txt` 条目，无需改路径。
+- **判据** `weapons_and_weapon_data_live_in_game_and_fields_work_from_new_path`：新旧文件位置、engine/game
+  模块声明、`GRENADE_FUSE_MIN==1.5`/`MAX==2.5`/`MIN<MAX`、`spec_by_number(1).is_some()`、`spec_by_number(0).is_none()`；
+  注入 `src/game/weapons.rs` 的 `GRENADE_FUSE_MIN = 1.5` → `= 1.4` 实跑 RED 已登记。
+- 门禁：build 0 警告；test 1213 lib + 1 rdv；claim 289/291；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,50x B。

@@ -357,7 +357,7 @@ impl GameApp {
         // 而 `load_gun_glb` 有 `ak12.glb` 兜底、几乎不会失败
         // ⇒ 那段代码实际上**从来没被执行过**（死分支）。
         let gkey = match self.inspect_weapon {
-            Some(n) => crate::engine::weapon_data::spec_by_number(n)
+            Some(n) => crate::game::weapon_data::spec_by_number(n)
                 .map(|s| s.key.to_string())
                 .unwrap_or_else(|| self.game.active_weapon_key().to_string()),
             None => self.game.active_weapon_key().to_string(),
@@ -429,7 +429,7 @@ impl GameApp {
         }
         // 检视模式：枪模放世界原点上方（居中），Orbit 相机绕其旋转查看
         if let Some(n) = self.inspect_weapon {
-            let key = crate::engine::weapon_data::spec_by_number(n)
+            let key = crate::game::weapon_data::spec_by_number(n)
                 .map(|s| s.key)
                 .unwrap_or("ak12m");
             if let Some(gm) = crate::engine::guns::gun_mesh_by_key(key) {

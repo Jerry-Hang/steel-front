@@ -120,11 +120,11 @@ impl Game {
                 // 带确定性音量抖动（0.95..=1.0）避免机械重复
                 let shot_scale = 0.95 + 0.05 * ((self.shots % 5) as f32 / 4.0);
                 let shot_params = match active_spec.map(|s| s.sound) {
-                    Some(crate::engine::weapon_data::SoundKind::Smg) => crate::audio::THOMPSON_SHOT,
-                    Some(crate::engine::weapon_data::SoundKind::Sniper) => crate::audio::SNIPER_SHOT,
-                    Some(crate::engine::weapon_data::SoundKind::Lmg) => crate::audio::LMG_SHOT,
-                    Some(crate::engine::weapon_data::SoundKind::Shotgun) => crate::audio::SHOTGUN_SHOT,
-                    Some(crate::engine::weapon_data::SoundKind::Pistol) => crate::audio::PISTOL_SHOT,
+                    Some(crate::game::weapon_data::SoundKind::Smg) => crate::audio::THOMPSON_SHOT,
+                    Some(crate::game::weapon_data::SoundKind::Sniper) => crate::audio::SNIPER_SHOT,
+                    Some(crate::game::weapon_data::SoundKind::Lmg) => crate::audio::LMG_SHOT,
+                    Some(crate::game::weapon_data::SoundKind::Shotgun) => crate::audio::SHOTGUN_SHOT,
+                    Some(crate::game::weapon_data::SoundKind::Pistol) => crate::audio::PISTOL_SHOT,
                     _ => crate::audio::M1_SHOT,
                 };
                 self.audio.synth_mut().play_shot_with(
