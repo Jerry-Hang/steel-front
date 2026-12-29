@@ -2423,6 +2423,8 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             let tpl_raw = args.get(1).copied().unwrap_or("empty");
             let template = crate::engine::scene_io::ProjectTemplate::parse(tpl_raw)?;
             crate::engine::scene_io::apply_project_template(ctx.scene, proj_name, template)?;
+            // 新工程：忘掉旧工程的存盘路径（否则 Ctrl+S 会把新工程写进旧文件）。
+            ctx.scene.set_project_file(None);
             ctx.set_single_selection(None);
             ctx.project_loaded = true;
             Ok(format!(
@@ -2435,9 +2437,25 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "project.save",
-        "保存工程文件（含版本与场景）：project.save <路径>",
+        "保存工程文件（含版本与场景）：project.save [路径]（省略 = 上次的路径，Ctrl+S）",
         |ctx, args| {
-            let path = args.first().ok_or_else(|| "缺路径".to_string())?;
+            let path = match args.first() {
+                Some(p) => (*p).to_string(),
+                None => {
+                    if true { // project_save_reuse_path
+                        match ctx.scene.project_file() {
+                            Some(p) => p.to_string_lossy().into_owned(),
+                            None => {
+                                return Err(
+                                    "缺路径（还没有保存过工程）：project.save <路径>".to_string(),
+                                )
+                            }
+                        }
+                    } else {
+                        return Err("缺路径".to_string());
+                    }
+                }
+            };
             let text = crate::engine::scene_io::project_to_toml(ctx.scene)
                 .map_err(|e| format!("导出工程失败：{e}"))?;
             crate::engine::scene_io::write_file_atomic(
@@ -2450,6 +2468,8 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             {
                 ctx.scene.set_project_base_dir(Some(parent.to_path_buf()));
             }
+            ctx.scene
+                .set_project_file(Some(std::path::PathBuf::from(&path[..])));
             Ok(format!(
                 "project_saved entities={} path={path}",
                 ctx.scene.len()
@@ -2458,10 +2478,22 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "project.load",
-        "加载工程文件并替换当前场景：project.load <路径>",
+        "加载工程文件并替换当前场景：project.load [路径]（省略 = 上次的路径，Ctrl+O）",
         |ctx, args| {
-            let path = args.first().ok_or_else(|| "缺路径".to_string())?;
+            let path = match args.first() {
+                Some(p) => (*p).to_string(),
+                None => match ctx.scene.project_file() {
+                    Some(p) => p.to_string_lossy().into_owned(),
+                    None => {
+                        return Err(
+                            "缺路径（还没有工程路径）：project.load <路径>".to_string(),
+                        )
+                    }
+                },
+            };
+            let path = path.as_str();
             let rep = crate::engine::scene_io::load_project_validated(ctx.scene, path)?;
+            ctx.scene.set_project_file(Some(std::path::PathBuf::from(path)));
             ctx.set_single_selection(None);
             ctx.project_loaded = true;
             if rep.rejected_assets > 0 {
@@ -6753,6 +6785,124 @@ mod tests {
             (tc.y - ta.y).abs() < 1e-5 && (tc.x + 2.0).abs() < 1e-5,
             "{tc:?}"
         );
+    }
+
+
+    /// 🔴 第 33 批（E3 工具化：存盘路径记忆 + Ctrl+S / Ctrl+O）：
+    /// 1) 没保存过时 `project.save` / `project.load` 无参报错（点明缺路径）；
+    /// 2) 带路径保存后记住该路径；改场景再 `project.save` 无参 ⇒ 写回同一路径（内容更新）；
+    /// 3) `project.load` 无参 ⇒ 按记下的路径重新载入（实体数回到存盘时数量）；
+    /// 4) `project.new` 清掉记忆（新工程不会 Ctrl+S 覆盖旧工程）；
+    /// 5) 路由：编辑态 Ctrl+S → SaveProject、Ctrl+O → ReloadProject；无 Ctrl / 播放态 / 抬起 → None；
+    /// 6) app_events 接线扫描（KeyS/KeyO 映射 + 两个动作 + 无参命令调用）。
+    ///
+    /// 反向验证：把 `plugin.rs` 里 `if true { // project_save_reuse_path` 改成 `if false {`
+    /// ⇒ `project.save` 无参又变回「缺路径」，本判据红。
+    #[test]
+    fn project_save_load_without_path_reuse_last_and_ctrl_s_routes() {
+        use crate::engine::mode::Mode;
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(16);
+        let proj = std::env::temp_dir().join(format!("rv3d_b33_proj_{}.toml", std::process::id()));
+        let proj_s = proj.to_string_lossy().into_owned();
+        let _ = std::fs::remove_file(&proj);
+
+        // 1) 没保存过：无参必须报错
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            let err = reg
+                .run_command("project.save", &[], &mut ctx)
+                .expect_err("没路径必须报错");
+            assert!(err.contains("缺路径"), "{err}");
+            let err = reg
+                .run_command("project.load", &[], &mut ctx)
+                .expect_err("没路径必须报错");
+            assert!(err.contains("缺路径"), "{err}");
+        }
+        // 带路径保存：记住路径，实体 1 个
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+            let out = reg.run_command("project.save", &[&proj_s], &mut ctx).unwrap();
+            assert!(out.contains("entities=1"), "{out}");
+            assert_eq!(
+                ctx.scene
+                    .project_file()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                Some(proj_s.clone())
+            );
+        }
+        assert!(proj.exists(), "工程文件应落盘");
+        // 2) 再改场景 → 无参存盘写回同一文件
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+            let out = reg.run_command("project.save", &[], &mut ctx).unwrap();
+            assert!(out.contains("entities=2") && out.contains(&proj_s), "{out}");
+        }
+        // 3) 再改场景 → 无参读回 ⇒ 回到 2 个
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+            assert_eq!(ctx.scene.len(), 3);
+            let out = reg.run_command("project.load", &[], &mut ctx).unwrap();
+            assert!(out.contains("entities=2") && out.contains(&proj_s), "{out}");
+            assert_eq!(ctx.scene.len(), 2);
+            assert_eq!(
+                ctx.scene
+                    .project_file()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                Some(proj_s.clone())
+            );
+        }
+        // 4) project.new 清掉记忆
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            reg.run_command("project.new", &[], &mut ctx).unwrap();
+            assert!(ctx.scene.project_file().is_none(), "新工程必须忘掉旧路径");
+            let err = reg
+                .run_command("project.save", &[], &mut ctx)
+                .expect_err("新工程无参存盘必须报错");
+            assert!(err.contains("缺路径"), "{err}");
+        }
+        // 5) 路由
+        use crate::engine::editor::{key_action_with_mods, KeyAction, KeyKind};
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::S, true, true),
+            Some(KeyAction::SaveProject)
+        );
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::O, true, true),
+            Some(KeyAction::ReloadProject)
+        );
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::S, false, true),
+            None
+        );
+        assert_eq!(
+            key_action_with_mods(Mode::Play, KeyKind::S, true, true),
+            None
+        );
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::O, true, false),
+            None
+        );
+        // 6) 接线扫描
+        let ev = include_str!("../app_events.rs");
+        assert!(ev.contains("KeyCode::KeyS => KeyKind::S"), "KeyS 未映射");
+        assert!(ev.contains("KeyCode::KeyO => KeyKind::O"), "KeyO 未映射");
+        assert!(ev.contains("KeyAction::SaveProject") && ev.contains("KeyAction::ReloadProject"));
+        assert!(
+            ev.contains("\"project.save\", &[]"),
+            "Ctrl+S 未走无参 project.save"
+        );
+        assert!(
+            ev.contains("\"project.load\", &[]"),
+            "Ctrl+O 未走无参 project.load"
+        );
+        let _ = std::fs::remove_file(&proj);
     }
 
 }

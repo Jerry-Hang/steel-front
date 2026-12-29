@@ -752,6 +752,8 @@ impl GameApp {
                         KeyCode::KeyD => KeyKind::D,
                         KeyCode::KeyC => KeyKind::C,
                         KeyCode::KeyV => KeyKind::V,
+                        KeyCode::KeyS => KeyKind::S,
+                        KeyCode::KeyO => KeyKind::O,
                         _ => KeyKind::Other,
                     };
                     match crate::engine::editor::key_action_with_mods(
@@ -771,6 +773,14 @@ impl GameApp {
                         }
                         Some(KeyAction::Redo) => {
                             self.run_editor_command("scene.redo", &[]);
+                            return;
+                        }
+                        Some(KeyAction::SaveProject) => {
+                            self.run_editor_command("project.save", &[]);
+                            return;
+                        }
+                        Some(KeyAction::ReloadProject) => {
+                            self.run_editor_command("project.load", &[]);
                             return;
                         }
                         Some(KeyAction::Delete) => {

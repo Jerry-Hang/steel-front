@@ -8703,3 +8703,23 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - 旧 `begin_drag` 4 处测试调用补 `&[]`；字模闸门：「父」「孙」「拾」缺字模 ⇒ 改写「上层」「子项」「点选」。
 - **无头冒烟**：AIPC `help gizmo.` 正常；`gizmo.mouse_drag` 无选中仍报「没有选中实体」；日志 0 错。
 - 门禁：build 0 警告；test 1200 lib + 1 rdv；claim 276/278；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS ~64.3KB。
+
+### 2026-12-29 第 33 批：E3 工具化——工程路径记忆 + Ctrl+S / Ctrl+O
+
+- **盘点缺口**：`project.save <路径>` / `project.load <路径>` 每次都要带路径，编辑器里没有"存盘"快捷键；
+  也没有"我在编辑哪个工程文件"的运行期记忆。
+- **改法**：
+  - `scene.rs`：`Scene` 增运行期字段 `project_file: Option<PathBuf>`（不进 TOML、**不随 `clear()` 清** —— undo
+    不能忘掉"我在存哪个文件"）+ `project_file()` / `set_project_file()`。
+  - `plugin.rs`：`project.save [路径]` 省略路径时复用 `project_file`（没有则 Err「缺路径（还没有保存过工程）」），
+    成功后记住路径并设 base_dir；`project.load [路径]` 同理（无路径 Err「缺路径（还没有工程路径）」），成功后记住；
+    `project.new` 清掉 `project_file`（新工程 Ctrl+S 不会写进旧工程文件）。
+  - `editor.rs`：`KeyAction::SaveProject / ReloadProject`，`KeyKind::S / O`；`key_action_with_mods` 的 Ctrl 分支
+    加 S→SaveProject、O→ReloadProject（非 Ctrl / 播放态 / 抬起 → None，S 在玩法态仍是后退不受影响——路由只在编辑态）。
+  - `app_events.rs`：`KeyCode::KeyS/KeyO` 映射；动作走 `run_editor_command("project.save"/"project.load", &[])`。
+- **判据**：`project_save_load_without_path_reuse_last_and_ctrl_s_routes`（注入 `plugin.rs`
+  `if true { // project_save_reuse_path` → `if false {`，实跑 RED 已登记）：无路径报错、带路径保存记住、
+  改场景后无参保存写回同路径、无参读回回到 2 实体、`project.new` 清空后无参再报错、路由 5 种、app_events 接线扫描。
+- **真机无头 AIPC**：无参 `project.save` → ERR 缺路径；`project.save /tmp/sf_b33/p.toml` → OK；
+  `scene.spawn` 后 `project.save` 无参 → OK 写回同路径（entities=258）；`project.load` 无参 → OK 读回；日志 0 错。
+- 门禁：build 0 警告；test 1201 lib + 1 rdv；claim 277/279；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS 精简后 ~64.5KB。

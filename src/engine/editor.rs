@@ -709,6 +709,10 @@ pub enum KeyAction {
     SelectPrev,
     /// Down：场景树选中下一行（可见行内回绕）。
     SelectNext,
+    /// Ctrl+S：按上次路径存盘（`project.save` 无参复用 `Scene::project_file`）。
+    SaveProject,
+    /// Ctrl+O：按上次路径重新载入工程（`project.load` 无参复用 `Scene::project_file`）。
+    ReloadProject,
 }
 
 /// 按键种类（不直接依赖 winit：引擎层不认识 `KeyCode`）。
@@ -725,6 +729,8 @@ pub enum KeyKind {
     V,
     Up,
     Down,
+    S,
+    O,
     Other,
 }
 
@@ -744,6 +750,8 @@ pub fn key_action_with_mods(
             KeyKind::D => Some(KeyAction::Duplicate),
             KeyKind::C => Some(KeyAction::Copy),
             KeyKind::V => Some(KeyAction::Paste),
+            KeyKind::S => Some(KeyAction::SaveProject),
+            KeyKind::O => Some(KeyAction::ReloadProject),
             _ => None,
         };
     }
@@ -756,7 +764,7 @@ pub fn key_action_with_mods(
         KeyKind::Home => Some(KeyAction::Focus),
         KeyKind::Up => Some(KeyAction::SelectPrev),
         KeyKind::Down => Some(KeyAction::SelectNext),
-        KeyKind::D | KeyKind::C | KeyKind::V | KeyKind::Other => None,
+        KeyKind::D | KeyKind::C | KeyKind::V | KeyKind::S | KeyKind::O | KeyKind::Other => None,
     }
 }
 

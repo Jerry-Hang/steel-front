@@ -207,6 +207,9 @@ pub struct Scene {
     project_name: Option<String>,
     /// 当前工程所在目录（仅运行期 `RV3D_PROJECT` 资产解析用，不落盘）。
     project_base_dir: Option<std::path::PathBuf>,
+    /// 上次存盘 / 读入的工程文件路径（第 33 批；仅运行期，供 `project.save` / `project.load`
+    /// 无参复用与 Ctrl+S 用；不进 TOML，也不随 `clear()` 清掉 —— undo 不能清掉"我在存哪个文件"）。
+    project_file: Option<std::path::PathBuf>,
 }
 
 impl Default for Scene {
@@ -226,6 +229,7 @@ impl Scene {
             snap_angle: 0.0,
             project_name: None,
             project_base_dir: None,
+            project_file: None,
         }
     }
 
@@ -305,6 +309,16 @@ impl Scene {
     /// 设置运行期工程资产基准目录。
     pub fn set_project_base_dir(&mut self, dir: Option<std::path::PathBuf>) {
         self.project_base_dir = dir;
+    }
+
+    /// 上次存盘 / 读入的工程文件（`project.save` / `project.load` 无参复用）。
+    pub fn project_file(&self) -> Option<&std::path::Path> {
+        self.project_file.as_deref()
+    }
+
+    /// 记住工程文件路径（`project.new` 会清成 None，避免新工程 Ctrl+S 覆盖旧工程）。
+    pub fn set_project_file(&mut self, path: Option<std::path::PathBuf>) {
+        self.project_file = path;
     }
 
     /// 清空所有实体（读回场景文件前用）。
