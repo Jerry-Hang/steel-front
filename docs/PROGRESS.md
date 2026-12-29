@@ -9252,3 +9252,20 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1229 lib + 1 rdv；claim 305/307；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,504 B。
+
+### 2026-12-29 第 60 批：E3 布局——五档预设分辨率面板边界回归
+
+- **动机**：第 56 批把树可见行数改为随检视块动态收缩，但判据只覆盖 720p 与 2560x1600 两点；
+  这次用 `ui::RESOLUTIONS` 全部 5 档 × 三态（无选中 / 只读选中 / 可编辑选中）锁死边界。
+- **判据** `editor_panel_layout_stays_inside_presets_at_all_resolutions`（本轮不改生产代码）：
+  - 夹具 20 个实体、带 1 条插件行（模拟内置 `debug.sim`）+2 统计 = 19 行，用 `set_readonly` 切换状态；
+  - 每档每态断言：树顶 + (可见行数+1)×ROW_H×scale ≤ 检视块顶；
+    `panel_quads_with_stats_and_rows` 非空且所有 quad 的上下范围不越出屏幕；
+    可编辑态下检视文字底（base_y + (total-1)×16s + 16s）≤ 按钮区最高 rect.y；
+    资产面板（9 行）右边 ≤ 右侧面板左边；
+  - 注入 `let btn_reserve = if can_edit_mat {` → `let btn_reserve = if false {` ⇒ 可编辑态检视文字压按钮区，
+    实跑 **RED** 已登记。
+- **结果**：五档 × 三态首跑全过（无生产改动；本轮只加回归判据）。
+- **字模**：`纵`(U+7EB5) 缺字模 ⇒ 「纵向范围」改「上下范围」。
+- 门禁：build 0 警告；test 1230 lib + 1 rdv；claim 306/308；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,504 B。

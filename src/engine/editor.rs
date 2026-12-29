@@ -3011,4 +3011,69 @@ mod tests {
         );
     }
 
+    /// 第 60 批（E3 布局）：五档预设分辨率 × 三态（无选中 / 只读选中 / 可编辑选中）下，
+    /// 树行+提示、检视文字、底部按钮、资产面板与右侧面板互不覆盖且不越出屏幕（含内置插件行）。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `inspector_block_base_y` 的 `let btn_reserve = if can_edit_mat {`
+    /// 改成 `let btn_reserve = if false {` ⇒ 检视文字压到按钮区，断言红。
+    #[test]
+    fn editor_panel_layout_stays_inside_presets_at_all_resolutions() {
+        let mut s = Scene::new();
+        for _ in 0..(MAX_ROWS + 4) {
+            s.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        }
+        let ids: Vec<_> = s.iter_alive().map(|(id, _)| id).collect();
+        let extra = ["sim paused x1.00".to_string()];
+        for (w, h) in crate::ui::RESOLUTIONS {
+            let (sw, sh) = (w as f32, h as f32);
+            let scale = (sh / 800.0).clamp(1.0, 3.0);
+            for (label, sel_idx, readonly) in [
+                ("none", None, false),
+                ("readonly", Some(0usize), true),
+                ("editable", Some(1usize), false),
+            ] {
+                s.set_readonly(ids[0], readonly).unwrap();
+                let sel = sel_idx.map(|i| ids[i]);
+                let lines = inspector_lines_with_edit_and_extra(&s, sel, None, &extra);
+                let can_edit_mat = sel.is_some_and(|id| s.is_alive(id) && !s.is_readonly(id));
+                let total = lines.len() + 2;
+                let base_y = inspector_block_base_y(sh, scale, total, sel.is_some(), can_edit_mat);
+                let max_rows = tree_visible_rows(sh, scale, total, sel.is_some(), can_edit_mat);
+                let top = tree_rows_top(scale);
+                let tree_bottom = top + (max_rows as f32 + 1.0) * ROW_H * scale;
+                assert!(
+                    tree_bottom <= base_y + 0.5,
+                    "{w}x{h} {label}: 树底 {tree_bottom} 盖到检视块 {base_y}"
+                );
+                let slice: Vec<EntityId> = sel.into_iter().collect();
+                let q = panel_quads_with_stats_and_rows(
+                    &s, &slice, TreeFilter::All, 0, sw, sh, scale, None, None, &extra,
+                );
+                assert!(!q.is_empty(), "{w}x{h} {label}: 面板没有 quad");
+                assert!(
+                    q.iter().all(|x| x.rect.y >= -0.5 && x.rect.y + x.rect.h <= sh + 0.5),
+                    "{w}x{h} {label}: 有 quad 越出屏幕上下范围"
+                );
+                if can_edit_mat {
+                    let step = 16.0 * scale;
+                    let text_bottom = base_y + (total - 1) as f32 * step + step;
+                    let btn_top = inspector_buttons_layout(sw, sh, scale)
+                        .iter()
+                        .map(|(_, r, _)| r.y)
+                        .fold(f32::INFINITY, f32::min);
+                    assert!(
+                        text_bottom <= btn_top + 0.5,
+                        "{w}x{h} {label}: 检视文字底 {text_bottom} 盖按钮顶 {btn_top}"
+                    );
+                }
+                let asset = asset_panel_rect(sw, sh, 9, scale);
+                let right_x = (sw - PANEL_W * scale).max(0.0);
+                assert!(
+                    asset.x + asset.w <= right_x + 0.5,
+                    "{w}x{h} {label}: 资产面板压到右侧面板"
+                );
+            }
+        }
+    }
+
 }
