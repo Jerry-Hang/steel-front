@@ -13,3 +13,9 @@
 
 .githooks/* text eol=lf
 *.sh text eol=lf
+
+# AGENTS.md 每次会话被整文件注入，硬上限 65,536 B（见其文首约定）。
+# 本机 core.autocrlf 会把 LF 检出成 CRLF：2026-12-29 Windows 同步实测
+# 64,504 B（LF）→ 65,198 B（CRLF，只余 338 B < 1KB 安全余量）⇒ 强制 LF，
+# 让 Windows/Linux 两侧磁盘字节数一致（均 64,504 B，余量 1,032 B）。
+AGENTS.md text eol=lf
