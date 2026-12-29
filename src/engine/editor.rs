@@ -16,6 +16,8 @@ use crate::ui::{Color, Quad, Rect};
 const PANEL_W: f32 = 320.0;
 /// 面板内边距。
 const PAD: f32 = 10.0;
+/// 面板**内容区**宽度（逻辑像素）：绘制与资产表头/提示的宽度判定共用这一份。
+pub const ASSET_PANEL_INNER_W: f32 = PANEL_W - PAD * 2.0;
 /// 行高。
 const ROW_H: f32 = 18.0;
 /// 每行最多显示多少个实体（超出显示剩余条数）。
@@ -533,6 +535,21 @@ pub fn tree_row_at(
     Some(row)
 }
 
+/// 资产面板翻屏（编辑态 `PageUp` / `PageDown` 路由到这里；`delta < 0` 上一屏，否则下一屏）。
+///
+/// 返回翻完后的屏号。循环/空表语义在 `AssetBrowser` 里（末屏下一屏回第一屏、空表停在 0 屏）。
+pub fn step_asset_page(
+    browser: &mut crate::engine::asset_browser::AssetBrowser,
+    delta: isize,
+) -> usize {
+    if delta < 0 {
+        browser.prev_page();
+    } else {
+        browser.next_page();
+    }
+    browser.page()
+}
+
 /// 资产面板的矩形（纯函数：绘制与命中判定**共用这一份布局**）。
 ///
 /// 分开写的后果很具体：改了绘制里的一个偏移，命中判定还按旧偏移算 ⇒
@@ -751,6 +768,10 @@ pub enum KeyAction {
     SaveProject,
     /// Ctrl+O：按上次路径重新载入工程（`project.load` 无参复用 `Scene::project_file`）。
     ReloadProject,
+    /// PageUp：资产列表面板翻到上一屏（循环）。
+    AssetPrevPage,
+    /// PageDown：资产列表面板翻到下一屏（末屏循环回第一屏）。
+    AssetNextPage,
 }
 
 /// 按键种类（不直接依赖 winit：引擎层不认识 `KeyCode`）。
@@ -767,6 +788,8 @@ pub enum KeyKind {
     V,
     Up,
     Down,
+    PageUp,
+    PageDown,
     S,
     O,
     Other,
@@ -802,6 +825,8 @@ pub fn key_action_with_mods(
         KeyKind::Home => Some(KeyAction::Focus),
         KeyKind::Up => Some(KeyAction::SelectPrev),
         KeyKind::Down => Some(KeyAction::SelectNext),
+        KeyKind::PageUp => Some(KeyAction::AssetPrevPage),
+        KeyKind::PageDown => Some(KeyAction::AssetNextPage),
         KeyKind::D | KeyKind::C | KeyKind::V | KeyKind::S | KeyKind::O | KeyKind::Other => None,
     }
 }
@@ -2609,4 +2634,45 @@ mod tests {
             "面板没有调用 editor_hint_text()（提示函数成了死代码）"
         );
     }
+    /// 第 50 批（E3）：资产面板 `PageUp` / `PageDown` 翻屏 —— 键位映射、循环语义与生产接线。
+    ///
+    /// 反向验证：把 `src/engine/editor.rs` 里 `step_asset_page` 的 `browser.prev_page();`
+    /// 改成 `browser.next_page();` ⇒ 上一屏断言红。
+    #[test]
+    fn editor_asset_page_keys_flip_the_browser_pages() {
+        use crate::engine::asset_browser::AssetBrowser;
+        use crate::engine::mode::Mode;
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::PageUp, false, true),
+            Some(KeyAction::AssetPrevPage)
+        );
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::PageDown, false, true),
+            Some(KeyAction::AssetNextPage)
+        );
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::PageDown, true, true),
+            None,
+            "Ctrl+PageDown 不抢"
+        );
+        assert_eq!(
+            key_action_with_mods(Mode::Play, KeyKind::PageDown, false, true),
+            None,
+            "播放态不抢翻屏键"
+        );
+        let paths: Vec<String> = (0..5)
+            .map(|i| format!("assets/props/m{i:02}.glb"))
+            .collect();
+        let mut b = AssetBrowser::from_paths(paths, 2);
+        assert_eq!(b.page(), 0);
+        assert_eq!(step_asset_page(&mut b, 1), 1);
+        assert_eq!(step_asset_page(&mut b, 1), 2);
+        assert_eq!(step_asset_page(&mut b, 1), 0, "末屏下一屏回第一屏");
+        assert_eq!(step_asset_page(&mut b, -1), 2, "第一屏上一屏是末屏");
+        let ev = include_str!("../app_events.rs");
+        assert!(ev.contains("KeyCode::PageUp => KeyKind::PageUp"));
+        assert!(ev.contains("KeyCode::PageDown => KeyKind::PageDown"));
+        assert!(ev.contains("step_asset_page("), "按键分支必须真调翻屏");
+    }
+
 }

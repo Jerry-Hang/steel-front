@@ -9065,3 +9065,23 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   之后 `scene.count` = entities=3（第 1 步已执行），日志 0 错。
 - 门禁：build 0 警告；test 1218 lib + 1 rdv；claim 294/296；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；指令统计 77 生产 / grep 82（AGENTS 已同步）；AGENTS 64,48x B。
+
+### 2026-12-29 第 50 批：E3 工具化——资产面板 PageUp/PageDown 翻屏与表头提示
+
+- **缺口**：编辑器资产列表只有鼠标点选（点中即 `scene.instantiate`），没有任何翻屏入口 ⇒
+  超过每屏 8 条后的资产在编辑器里根本不可达；AIPC 侧反而有 `asset.step`，两条入口能力分叉。
+- **改法**：
+  - `editor.rs`：`KeyAction::AssetPrevPage/AssetNextPage`、`KeyKind::PageUp/PageDown`（仅编辑态、无 Ctrl）；
+    `step_asset_page(&mut AssetBrowser, delta) -> usize` 复用 `AssetBrowser::{prev_page,next_page}`（末屏循环、空表停 0 屏）；
+    `pub const ASSET_PANEL_INNER_W = PANEL_W - PAD*2`（绘制/提示共用内容区宽度）；
+  - `app_events.rs`：`KeyCode::PageUp/PageDown → KeyKind` 接线；动作分支取 `self.asset_browser` 调 `step_asset_page` 并打日志
+    （未扫描时忽略并记日志）；
+  - `asset_browser.rs`：表头改紧凑写法 `资产 a/b 屏 共N`，仅当 `text_width(head + " PgUp/Dn", 2.0) <= ASSET_PANEL_INNER_W`
+    时追加提示（大计数宁可丢提示也不越界）；空表/无匹配表头不变。
+- **判据**：`editor_asset_page_keys_flip_the_browser_pages`（键位映射、Ctrl/播放态不抢、翻屏循环两步 +1/+1/+1/-1、
+  生产接线扫描 `app_events.rs`）；`browser_panel_header_keeps_page_hint_inside_the_panel`（n=1/5/12/123 带提示且不越界、
+  n=20000 丢提示且不越界）。注入分别 `browser.prev_page();→next_page();` 与
+  `let with_hint = format!("{head} PgUp/Dn");→format!("{head}")`，均实跑 **RED**。
+- **字模**：初稿「翻页」的 `页`(U+9875) 缺字模 ⇒ 全部改写「翻屏」（门禁先拦后过）。
+- 门禁：build 0 警告；test 1220 lib + 1 rdv；claim 296/298；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,507 B。

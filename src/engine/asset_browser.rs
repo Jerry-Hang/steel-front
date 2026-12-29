@@ -169,12 +169,22 @@ impl AssetBrowser {
                 None => vec!["资产：空目录".to_string()],
             };
         }
-        let mut out = vec![format!(
-            "资产 {}/{} 屏（共 {}）",
+        // 第 50 批（E3）：表头带翻屏提示（`PageUp`/`PageDown` 绑定见 editor 键位表）。
+        // 提示只在放得下时才追加；内容区宽度来自 `editor::ASSET_PANEL_INNER_W`（与绘制同源），
+        // 计数很大时宁可丢提示，也不许把字画到面板外。
+        let mut head = format!(
+            "资产 {}/{} 屏 共{}",
             self.page + 1,
             self.page_count(),
             self.entries.len()
-        )];
+        );
+        let with_hint = format!("{head} PgUp/Dn");
+        if crate::ui::text_width(&with_hint, 2.0)
+            <= crate::engine::editor::ASSET_PANEL_INNER_W
+        {
+            head = with_hint;
+        }
+        let mut out = vec![head];
         for (i, e) in self.page_entries().iter().enumerate() {
             let idx = self.page * self.per_page + i;
             let mark = if idx == self.selected { ">" } else { " " };
@@ -290,4 +300,31 @@ mod tests {
         assert!(lines[1].starts_with(' '), "未选中的行不带标记：{}", lines[1]);
         assert!(lines[2].starts_with('>'), "选中的行带 > ：{}", lines[2]);
     }
+    /// 第 50 批（E3）：表头在常用计数下带翻屏提示（PgUp/Dn），
+    /// 计数很大时提示让位、表头仍不越出面板内容区。
+    ///
+    /// 反向验证：把 `asset_browser.rs` 表头提示判定里的 `let with_hint = format!("{head} PgUp/Dn");`
+    /// 改成 `let with_hint = format!("{head}");` ⇒ 常用计数下缺提示，断言红。
+    #[test]
+    fn browser_panel_header_keeps_page_hint_inside_the_panel() {
+        for n in [1usize, 5, 12, 123] {
+            let b = AssetBrowser::from_paths(paths(n), 2);
+            let head = &b.panel_lines()[0];
+            assert!(head.contains("PgUp/Dn"), "n={n} 表头缺翻屏提示：{head}");
+            let w = crate::ui::text_width(head, 2.0);
+            assert!(
+                w <= crate::engine::editor::ASSET_PANEL_INNER_W,
+                "n={n} 表头宽 {w} 越出面板内容区"
+            );
+        }
+        let huge = AssetBrowser::from_paths(paths(20000), 2);
+        let head = &huge.panel_lines()[0];
+        assert!(!head.contains("PgUp/Dn"), "放不下还带提示：{head}");
+        assert!(
+            crate::ui::text_width(head, 2.0)
+                <= crate::engine::editor::ASSET_PANEL_INNER_W,
+            "大计数表头也越界：{head}"
+        );
+    }
+
 }

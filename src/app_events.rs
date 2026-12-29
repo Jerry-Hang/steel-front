@@ -749,6 +749,8 @@ impl GameApp {
                         KeyCode::Home => KeyKind::Home,
                         KeyCode::ArrowUp => KeyKind::Up,
                         KeyCode::ArrowDown => KeyKind::Down,
+                        KeyCode::PageUp => KeyKind::PageUp,
+                        KeyCode::PageDown => KeyKind::PageDown,
                         KeyCode::KeyD => KeyKind::D,
                         KeyCode::KeyC => KeyKind::C,
                         KeyCode::KeyV => KeyKind::V,
@@ -821,6 +823,31 @@ impl GameApp {
                                         crate::engine::editor::scroll_to_row(self.tree_scroll, pos, rows.len());
                                 }
                                 log::info!("编辑器: 场景树选中 #{}（上下键）", self.game.scene().index_of(id));
+                            }
+                            return;
+                        }
+                        Some(KeyAction::AssetPrevPage) | Some(KeyAction::AssetNextPage) => {
+                            let delta = if matches!(
+                                crate::engine::editor::key_action_with_mods(
+                                    self.mode,
+                                    kind,
+                                    self.ctrl_held,
+                                    pressed,
+                                ),
+                                Some(KeyAction::AssetPrevPage)
+                            ) {
+                                -1isize
+                            } else {
+                                1isize
+                            };
+                            match self.asset_browser.as_mut() {
+                                Some(b) => {
+                                    let before = b.page();
+                                    let now =
+                                        crate::engine::editor::step_asset_page(b, delta);
+                                    log::info!("编辑器: 资产屏 {before} -> {now}");
+                                }
+                                None => log::info!("编辑器: 资产列表尚未扫描，翻屏忽略"),
                             }
                             return;
                         }
