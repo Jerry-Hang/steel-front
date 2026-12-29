@@ -181,7 +181,9 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
   - ✅ 47（2026-12-29）：场景树标题行常驻按键提示（`editor_hint_text` / `title_hint_x`，放不下不画）。
   - ✅ 48（2026-12-29）：`scene.select_step <+1|-1>`（按 `ctx.tree_filter` 可见行步进选中，与编辑器 ↑/↓
     共用 `tree_rows`/`step_tree_selection`；AIPC 真机验证）。
-  - 续：AIPC 批量回执 / 编辑器面板更多提示与布局细节。
+  - ✅ 49（2026-12-29）：`plugin.batch <cmd> [args] ; <cmd> ...` 批量执行与逐步回执（外层不记撤销、
+    内层每条各自记账；拒绝嵌套；无注册表报错）。
+  - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`
     （扫 `src/engine` 核心、排除未迁玩法文件）。

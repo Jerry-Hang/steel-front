@@ -35,6 +35,7 @@ commands = [
   "npc.focus",
   "npc.state",
   "pick.at",
+  "plugin.batch",
   "plugin.list",
   "prefab.instantiate",
   "prefab.save",

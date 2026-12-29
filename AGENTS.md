@@ -57,7 +57,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   `tel.scene entities=.. sel=.. primary=#i|- undo=可撤/可重 world=(..)` + 可选 `tel.pick hit=#i t=..|none`
   （最近一次 `pick.at`；随包重发）。一包 = 当前状态快照；仍整包最新值覆盖（seq 版本化广播给所有客户端）。自省 `help [前缀]` 单行列出 `name = help`（编辑器与 AIPC 同路径，需 `ctx.registry`）。
   长计划 = `docs/ENGINE-PLAN.md` §6（E1 上报 ✅ → E2 渲染器审查收尾 ✅ → **E3 工具化主线**：编辑器/资产管线/AIPC → E4 分层收尾；用户 2026-12-24：工具化优先，玩法功能与美术排后）。
-  🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **76** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **81**，扣去 1 条 `fn add_command` 定义与 4 条测试桩；此前只扫独立行 `^\s+"[a-z_]+\.[a-z_.]+",\s*$` 的正则会漏掉单行写法 `reg.add_command("plugin.list", …)` 而误计为 37）。
+  🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **77** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **82**，扣去 1 条 `fn add_command` 定义与 4 条测试桩；此前只扫独立行 `^\s+"[a-z_]+\.[a-z_.]+",\s*$` 的正则会漏掉单行写法 `reg.add_command("plugin.list", …)` 而误计为 37）。
 - **插件扩展点（P7b/P7c，2026-12-18）**：`PluginRegistry::add_importer(ext, fn)` → `asset.import` 按扩展名分派
   （内置 `glb`；`plugin.list` 自描述含 `importers=[...] editor_rows=[...]`）；`add_editor_row(fn)` → 检视面板
   追加插件行（内置 `debug.sim`）。`PluginCtx.registry` 为空时 `asset.import` 显式报错（**不回退内置**）；
@@ -66,7 +66,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   `plugins/<name>/plugin.toml`（`name`/`enabled`/`asset_types`/`commands`，零依赖严格解析，跨行数组）由
   `install_builtin_plugins` 读取：`enabled=false` ⇒ 不装；**已装**插件的 `commands`/`asset_types` 声明必须真注册过
   （拼错/过期 ⇒ Err）；清单/声明有错 ⇒ 启动 **fail-closed 一个插件都不装**（半成品注册表丢弃重建）。
-  仓库清单 `plugins/debug/plugin.toml` 列全 76 条命令（判据 `debug_manifest_matches_registered_surface` 盯同步）。
+  仓库清单 `plugins/debug/plugin.toml` 列全 77 条命令（判据 `debug_manifest_matches_registered_surface` 盯同步）。
   `RV3D_PLUGINS_DIR` 可指到别处做启停实验。不做热重载/沙箱；trait 不挂没接线的 update/editor_ui
   （每帧系统与编辑器行走注册表 `add_system`/`add_editor_row`，引擎真的在调）。清单读取用 `std::fs` 并已进
   `ALLOWED_STD_FS_READS`（不在 `assets/**`；Android 无此目录 ⇒ 空清单 = 默认启用）。
@@ -75,7 +75,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 293 / 共 295**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 294 / 共 296**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），

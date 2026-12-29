@@ -9040,3 +9040,28 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   AGENTS 原文写的 75/78 是旧值（本次同步改 76/81，并补“4 条测试桩”）。
 - 门禁：build 0 警告；test 1217 lib + 1 rdv；claim 293/295；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,49x B。
+
+### 2026-12-29 第 49 批：E3 工具化——`plugin.batch` 批量回执
+
+- **缺口**：AIPC 一条 `CMD` 只跑一条命令，AI 批量改场景要多次往返；E3 计划里的「批量回执」未做。
+- **改法**（`src/engine/plugin.rs`）：
+  - 新增命令 `plugin.batch <cmd> [args] ; <cmd> [args] ...`：按**独立 `;` token** 切段（命令行本身按空白分词，
+    参数里不会出现独立分号），逐段调 `ctx.registry.run_command`（需 `ctx.registry`，为空明确报错）；
+  - 回执：成功合并为 `batch: N 步 OK：<out1> ; <out2> ...`；第 k 步失败回
+    `ERR batch: 第 k 步 <cmd> 失败：<e>（前 k-1 步已执行）`（已执行部分不回滚，回执说清）；
+  - **外层不记撤销**：`track` 排除 `plugin.batch`，内层每条命令照旧各自记账 ⇒ 撤销/重做语义与逐条发送一致；
+  - 拒绝嵌套 `plugin.batch`（防递归）。
+  - `plugins/debug/plugin.toml` 同步 `"plugin.batch"`（清单 77 条命令）。
+- **判据** `plugin_batch_runs_commands_in_order_and_stops_on_error`：两步成功 + 回执前缀 `batch: 2 步 OK：` +
+  `scene.len()==1`；`undo.past_len()==1`（外层不重复记账）；第 2 步失败回执含步号/命令名/「前 1 步已执行」
+  且第 1 步已生效；嵌套拒绝且不改场景；纯 `;`/空参报用法；`ctx.registry=None` 报「注册表」。
+  注入把 track 的 `&& name != "plugin.batch"` 去掉（改 `&& true`）实跑 RED 已登记。
+- **字模**：初稿「记账」的 `账`(U+8D26) 缺字模 ⇒ 改写「记录」；注入锚点原为 `&& name != "plugin.batch"`
+  在测试注释里出现两次（不唯一）⇒ 缩到 `name != "scene.copy" && name != "plugin.batch"` 后 RED 确认。
+- **AIPC 真机（dgpu 无头 + `RV3D_EDIT=1`）**：
+  `plugin.batch scene.spawn ; scene.count` → `OK batch: 2 步 OK：spawned entities=3 … ; entities=3`；
+  `plugin.batch scene.count ; scene.set_transform 999 1 1 1` → `ERR batch: 第 2 步 scene.set_transform 失败：…（前 1 步已执行）`；
+  `plugin.batch plugin.batch scene.count` → ERR 不允许嵌套；`plugin.batch ;` → ERR 用法；`help plugin.batch` → OK；
+  之后 `scene.count` = entities=3（第 1 步已执行），日志 0 错。
+- 门禁：build 0 警告；test 1218 lib + 1 rdv；claim 294/296；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；指令统计 77 生产 / grep 82（AGENTS 已同步）；AGENTS 64,48x B。

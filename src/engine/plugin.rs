@@ -403,7 +403,7 @@ impl PluginRegistry {
         // 表现为"有些操作能撤销、有些不能"，而没人知道是哪些）。
         //
         // 撤销/重做自身要排除，否则它们会被自己记录 ⇒ 撤销一步之后栈顶是自己。
-        let track = name != "scene.undo" && name != "scene.redo" && name != "scene.copy";
+        let track = name != "scene.undo" && name != "scene.redo" && name != "scene.copy" && name != "plugin.batch";
         let before = if track {
             crate::engine::scene_io::to_toml(ctx.scene).ok()
         } else {
@@ -3158,6 +3158,53 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     // 自描述命令：编辑器面板与 AI 接口都靠它发现"这个引擎能做什么"。
     // 它必须真的把 help 与插件名打出来 —— 否则 help 字段就只是装饰。
+    // 第 49 批（E3 工具化：AIPC 批量回执）：一条命令里按独立 `;` token 顺序执行多条命令。
+    // 外层不记撤销（`track` 排除），内层每条命令各自走 `run_command` 的撤销记录 ⇒ 语义与逐条发送一致。
+    reg.add_command(
+        "plugin.batch",
+        "批量执行命令（`;` 分词分隔，逐步记撤销）：plugin.batch <cmd> [args] ; <cmd> [args] ...",
+        |ctx, args| {
+            let reg = ctx
+                .registry
+                .ok_or_else(|| "plugin.batch 需要注册表（ctx.registry 为空）".to_string())?;
+            let mut steps: Vec<Vec<&str>> = Vec::new();
+            let mut cur: Vec<&str> = Vec::new();
+            for tok in args {
+                if *tok == ";" {
+                    if !cur.is_empty() {
+                        steps.push(std::mem::take(&mut cur));
+                    }
+                } else {
+                    cur.push(*tok);
+                }
+            }
+            if !cur.is_empty() {
+                steps.push(cur);
+            }
+            if steps.is_empty() {
+                return Err("用法：plugin.batch <cmd> [args] ; <cmd> [args] ...".to_string());
+            }
+            let mut outs: Vec<String> = Vec::with_capacity(steps.len());
+            for (i, step) in steps.iter().enumerate() {
+                let inner = step[0];
+                if inner == "plugin.batch" {
+                    return Err(format!("batch: 第 {} 步不允许嵌套 plugin.batch", i + 1));
+                }
+                let argv = &step[1..];
+                match reg.run_command(inner, argv, ctx) {
+                    Ok(out) => outs.push(out),
+                    Err(e) => {
+                        return Err(format!(
+                            "batch: 第 {} 步 {inner} 失败：{e}（前 {} 步已执行）",
+                            i + 1,
+                            i
+                        ));
+                    }
+                }
+            }
+            Ok(format!("batch: {} 步 OK：{}", steps.len(), outs.join(" ; ")))
+        },
+    );
     reg.add_command("plugin.list", "列出已注册插件与命令", |_ctx, _args| {
         Ok(String::from("SELF"))
     });
@@ -6976,5 +7023,62 @@ mod tests {
             assert_eq!(ctx.selection, Some(ro), "All 过滤下应走到只读实体 ro");
         }
         assert_eq!(undo.past_len(), 0, "步进选中不是场景改动，不许压撤销栈");
+    }
+
+    /// 第 49 批（E3 工具化：AIPC 批量回执）：`plugin.batch` 按独立 `;` token 顺序执行多条命令，
+    /// 回执合并；第 k 步失败时 Err 带步号/命令名与「前 k-1 步已执行」；嵌套 plugin.batch 拒绝；
+    /// 外层不压撤销（内层每条各自记录，撤销语义与逐条发送一致）；无注册表明确报错。
+    ///
+    /// 反向验证：把 `run_command` 里 `&& name != "plugin.batch"` 改成 `&& true`
+    /// ⇒ 外层也记一笔（`past_len` 变 2 而非 1），本判据红。
+    #[test]
+    fn plugin_batch_runs_commands_in_order_and_stops_on_error() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(16);
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.registry = Some(&reg);
+            let out = reg
+                .run_command("plugin.batch", &["scene.spawn", ";", "scene.count"], &mut ctx)
+                .expect("两步都应成功");
+            assert!(out.starts_with("batch: 2 步 OK："), "{out}");
+            assert_eq!(ctx.scene.len(), 1, "scene.spawn 应生效");
+            assert_eq!(ctx.undo.past_len(), 1, "批量本身不许再记一层撤销");
+            let err = reg
+                .run_command(
+                    "plugin.batch",
+                    &["scene.spawn", ";", "scene.set_transform", "999", "1", "1", "1"],
+                    &mut ctx,
+                )
+                .expect_err("第 2 步应失败");
+            assert!(
+                err.contains("第 2 步") && err.contains("scene.set_transform"),
+                "{err}"
+            );
+            assert!(err.contains("前 1 步已执行"), "{err}");
+            assert_eq!(ctx.scene.len(), 2, "第 1 步的 spawn 应已执行");
+            let err = reg
+                .run_command("plugin.batch", &["plugin.batch", "scene.count"], &mut ctx)
+                .expect_err("嵌套应被拒绝");
+            assert!(err.contains("嵌套"), "{err}");
+            assert_eq!(ctx.scene.len(), 2, "嵌套拒绝不改场景");
+            assert!(
+                reg.run_command("plugin.batch", &[";"], &mut ctx).is_err(),
+                "纯分号应报用法"
+            );
+            assert!(
+                reg.run_command("plugin.batch", &[], &mut ctx).is_err(),
+                "空参数应报用法"
+            );
+        }
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            let err = reg
+                .run_command("plugin.batch", &["scene.count"], &mut ctx)
+                .expect_err("无注册表必须报错");
+            assert!(err.contains("注册表"), "{err}");
+        }
     }
 }
