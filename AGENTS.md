@@ -71,7 +71,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   （每帧系统与编辑器行走注册表 `add_system`/`add_editor_row`，引擎真的在调）。清单读取用 `std::fs` 并已进
   `ALLOWED_STD_FS_READS`（不在 `assets/**`；Android 无此目录 ⇒ 空清单 = 默认启用）。
 - **分层**：`core ← engine ← {editor, game} ← app / aipc`；判据
-  `engine_layer_does_not_grow_game_dependencies`（renderer→玩法 = 0）、`engine_core_does_not_reference_game_layer`（第 39 批 `objective` 已迁 `crate::game`，第 40 批 `NpcState` 提到 `engine::world`）。
+  `engine_layer_does_not_grow_game_dependencies`（renderer→玩法 = 0）、`engine_core_does_not_reference_game_layer`（第 39/40 批：`objective` 迁 `crate::game`，`NpcState` → `engine::world`）。
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
