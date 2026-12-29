@@ -71,11 +71,11 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   （每帧系统与编辑器行走注册表 `add_system`/`add_editor_row`，引擎真的在调）。清单读取用 `std::fs` 并已进
   `ALLOWED_STD_FS_READS`（不在 `assets/**`；Android 无此目录 ⇒ 空清单 = 默认启用）。
 - **分层**：`core ← engine ← {editor, game} ← app / aipc`；判据
-  `engine_layer_does_not_grow_game_dependencies`（renderer→玩法 = 0）、`engine_core_does_not_reference_game_layer`（39–44：`objective`/`city`/`ai`/`weapons` 系→`game`；`NpcState`/街道布局→`world`）。
+  `engine_layer_does_not_grow_game_dependencies`（renderer→玩法 = 0）、`engine_core_does_not_reference_game_layer`（`objective`/`city`/`ai`/`weapons`/`map`→`game`；`NpcState`/街道→`world`）。
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 289 / 共 291**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 290 / 共 292**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -91,7 +91,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 | `audio.rs` / `ui.rs` | 3463 / 3631 | 合成音效与音乐（`audio_out.rs` = 输出层）/ HUD·菜单·设置·键位表 |
 | `game/city.rs` / `game/ai.rs` / `net.rs` | 3753 / 2275 / 5869 | 程序化城市（40+ 几何契约测试）/ A*·状态机·掩体 / UDP 联机·S2 握手·会话恢复（魔数 'S'） |
 | `engine/cjk_glyphs.rs` | 1639 | 生成的中文点阵字模，**勿手改**。🔴 守门测试 `source_cjk_codepoints_all_have_glyphs` 重扫 `src/`（**注释里的字也算**）：红了 = 加了没字模的字，**源字体未入库 ⇒ 只能改写文案**（别拿系统字体顶替）。定位 `python tools/find_codepoint.py <HEX> <file>` |
-| `game/weapons.rs` / `cpu.rs` / `map.rs` / `procedural.rs` / `physics.rs` | 1723 / 2015 / 1570 / 1664 / 1598 | 武器 / CPU 亲和（🔴 只读）/ TOML 关卡 / 程序化贴图 + 烘焙 / 物理 |
+| `game/weapons.rs` / `cpu.rs` / `game/map.rs` / `procedural.rs` / `physics.rs` | 1723 / 2015 / 1570 / 1664 / 1598 | 武器 / CPU 亲和（🔴 只读）/ TOML 关卡 / 程序化贴图 + 烘焙 / 物理 |
 
 其余：`config.rs`（`$HOME/.steel_front.cfg`，原子写 + 容错加载，测试不写盘）、
 `game/objective.rs`（据点/胜负）、`game/ai_command.rs`、`engine/ray_tracer.rs`（PT）、

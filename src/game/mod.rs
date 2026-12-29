@@ -8,7 +8,8 @@
 //! - ✅ `city`（第 42 批）：程序化城市布局 / 建筑 / 道具摆放（街道常量与 `ground_zone` 在 `engine::world`）；
 //! - ✅ `ai` + `ai_command`（第 43 批）：寻路 / 状态机 / 战术 / 连排班指挥（`NpcState` 在 `engine::world`）；
 //! - ✅ `weapons` + `weapon_data`（第 44 批）：武器状态机 / 投射物 / 手榴弹 / 枪械规格表；
-//! - 待迁：`game`（运行时中枢）、`map`。
+//! - ✅ `map`（第 45 批）：手写 TOML 关卡解析 / `MapManager` 加载（`assets/maps/*.toml`）；
+//! - 待迁：`game`（运行时中枢，`engine/game.rs` + `engine/game/**`）。
 //!
 //! ⚠️ 迁出前先解掉 engine 核心对它们的引用（当前已知：`procedural` → `city` 的街道常量 /
 //! 地面分区，`anim` / `plugin` → `ai::NpcState`）—— 那些共享类型要先提到 engine 的中性模块
@@ -17,6 +18,7 @@
 pub mod ai;
 pub mod ai_command;
 pub mod city;
+pub mod map;
 pub mod objective;
 pub mod weapon_data;
 pub mod weapons;
@@ -46,13 +48,9 @@ mod layering_tests {
                 }
             }
         }
+        // 尚未迁出的只剩 `game` 运行时本身（engine/game.rs + engine/game/**）。
         fn legacy_gameplay(rel: &str) -> bool {
-            rel == "game.rs"
-                || rel.starts_with("game/")
-                || matches!(
-                    rel,
-                    "map.rs"
-                )
+            rel == "game.rs" || rel.starts_with("game/")
         }
         let root = std::path::Path::new("src/engine");
         let mut files = Vec::new();
@@ -293,5 +291,36 @@ mod layering_tests {
         assert!(GRENADE_FUSE_MIN < GRENADE_FUSE_MAX);
         assert!(spec_by_number(1).is_some(), "1 号武器规格应存在");
         assert!(spec_by_number(0).is_none(), "0 号应回绕到越界 → None");
+    }
+
+    /// 第 45 批（E4）：`map` 已迁到 `crate::game::map`（engine 模块树不再声明）；
+    /// 新路径下 TOML 关卡加载与关卡列表解析照常工作。
+    ///
+    /// 反向验证：把 `src/game/map.rs` 里 `MapManager::sun` 的 `self.current.sun` 改成 `None`
+    /// ⇒ 时段断言红。
+    #[test]
+    fn map_lives_in_game_layer_and_parses_toml_from_new_path() {
+        use crate::game::map::{load_map_list, MapManager};
+        assert!(
+            std::path::Path::new("src/game/map.rs").is_file(),
+            "src/game/map.rs 不存在"
+        );
+        assert!(
+            !std::path::Path::new("src/engine/map.rs").exists(),
+            "src/engine/map.rs 还在 —— map 应只在 src/game 下"
+        );
+        let em = include_str!("../engine/mod.rs");
+        assert!(!em.contains("pub mod map;"), "engine 模块树又声明了 map");
+        let gm = std::fs::read_to_string("src/game/mod.rs").expect("读不到 src/game/mod.rs");
+        assert!(gm.contains("pub mod map;"), "game/mod.rs 没有声明 map");
+        let mgr = MapManager::load("assets/maps/defense_line.toml")
+            .expect("defense_line.toml 应能加载");
+        assert_eq!(mgr.sun(), Some((14.0, 200.0)), "defense_line 的时段键没读到");
+        let list = load_map_list("assets/maps/index.toml").expect("index.toml 应能读取");
+        assert!(list.len() >= 1, "关卡列表不应为空");
+        assert!(
+            list.iter().any(|p| p.ends_with("street_fight.toml")),
+            "关卡列表里没有 street_fight.toml：{list:?}"
+        );
     }
 }

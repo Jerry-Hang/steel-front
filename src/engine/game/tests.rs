@@ -305,14 +305,14 @@ mod session;
             "assets/maps/street_fight.toml".to_string(),
             "assets/maps/open_field.toml".to_string(),
         ];
-        let first = crate::engine::map::MapManager::load(&g.level_list[0]).expect("第 1 关必须可加载");
+        let first = crate::game::map::MapManager::load(&g.level_list[0]).expect("第 1 关必须可加载");
         g.map_mgr = Some(first);
         g.level_idx = 0;
         g.level = 1;
         assert!(g.advance_level(), "还有下一关时必须成功");
         assert_eq!(g.level_idx, 1);
         assert_eq!(g.level, 2, "进下一关后 `level` 必须变成 2（旧实现被重置回 1）");
-        let want = crate::engine::map::MapManager::load(&g.level_list[1])
+        let want = crate::game::map::MapManager::load(&g.level_list[1])
             .expect("第 2 关必须可加载")
             .data()
             .name

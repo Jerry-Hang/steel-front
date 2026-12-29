@@ -8959,3 +8959,19 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   注入 `src/game/weapons.rs` 的 `GRENADE_FUSE_MIN = 1.5` → `= 1.4` 实跑 RED 已登记。
 - 门禁：build 0 警告；test 1213 lib + 1 rdv；claim 289/291；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,50x B。
+
+### 2026-12-29 第 45 批：E4 分化解耦（6）——`map` 迁到 `crate::game::map`
+
+- **审查引用面**：`map`（1570 行，手写 TOML 关卡解析 / `MapManager`）只在 4 个玩法文件里被引用
+  （`engine/game.rs`、`game/session.rs`、`game/tests/ai.rs`、`game/tests.rs`）；engine 核心生产代码无引用。
+- **改法**：
+  - `git mv src/engine/map.rs src/game/map.rs`；`src/game/mod.rs` 加 `pub mod map;`，
+    `legacy_gameplay` 排除表只剩 `game.rs` / `game/**`（`matches!` 列表删除）；`src/engine/mod.rs` 去掉 `pub mod map;`；
+  - 4 个文件 `crate::engine::map` → `crate::game::map`；
+  - `tools/injections.txt` 的 `rain_flag_parses_from_toml` 注入路径改 `src/game/map.rs`。
+- **判据** `map_lives_in_game_layer_and_parses_toml_from_new_path`：新旧文件位置、engine/game 模块声明；
+  行为：`MapManager::load("assets/maps/defense_line.toml")` 的 `sun()==Some((14.0,200.0))`、
+  `load_map_list("assets/maps/index.toml")` 非空且含 `street_fight.toml`。
+  注入 `src/game/map.rs` 里 `self.current.sun` → `None` 实跑 RED 已登记。
+- 门禁：build 0 警告；test 1214 lib + 1 rdv；claim 290/292；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,499 B。

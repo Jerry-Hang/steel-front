@@ -33,7 +33,6 @@ pub mod gizmo;
 pub mod gpu_caps;
 pub mod guns;
 pub mod lighting;
-pub mod map;
 pub mod meshgen;
 pub mod mode;
 pub mod physics;

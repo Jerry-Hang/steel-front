@@ -302,7 +302,7 @@ impl Game {
         let (path, list) = if let Some(p) = single {
             (p, Vec::new())
         } else if let Some(idx) = index {
-            match crate::engine::map::load_map_list(&idx) {
+            match crate::game::map::load_map_list(&idx) {
                 Ok(list) if !list.is_empty() => (list[0].clone(), list),
                 Ok(_) => {
                     log::warn!("map: 关卡列表 {} 为空，回退程序化地图", idx);
@@ -316,7 +316,7 @@ impl Game {
         } else {
             return;
         };
-        match crate::engine::map::MapManager::load(&path) {
+        match crate::game::map::MapManager::load(&path) {
             Ok(mgr) => {
                 // 🔴 **不再内联构建据点状态**（2026-10-15，外部复核指出第 9 条）：
                 // 这里原来自己写了一整份"从 mgr 建 rule + points"的逻辑，而
@@ -528,7 +528,7 @@ impl Game {
             let mut obstacles = Vec::new();
             for def in mgr.obstacles() {
                 let (kind, x, z, half_w, half_d) =
-                    crate::engine::map::obstacle_to_map_obstacle(def);
+                    crate::game::map::obstacle_to_map_obstacle(def);
                 let max_hp = obstacle_max_hp(kind);
                 // TOML 障碍贴地：y = half_h = 1.2（def.y 仅作提示位，实际贴地渲染）
                 obstacles.push(MapObstacle {
@@ -1339,7 +1339,7 @@ impl Game {
         }
         self.level_idx += 1;
         let path = self.level_list[self.level_idx].clone();
-        match crate::engine::map::MapManager::load(&path) {
+        match crate::game::map::MapManager::load(&path) {
             Ok(mgr) => {
                 let map_sun = mgr.sun();
                 let map_rain = mgr.rain();

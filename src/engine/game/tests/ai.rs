@@ -134,13 +134,13 @@ use super::*;
             "defense_line",
         ] {
             let path = format!("assets/maps/{name}.toml");
-            let Some(mgr) = crate::engine::map::MapManager::load(&path).ok() else {
+            let Some(mgr) = crate::game::map::MapManager::load(&path).ok() else {
                 panic!("关卡 {name} 加载失败");
             };
             let mut grid = GridMap::new(GRID_SIZE, GRID_SIZE);
             for def in mgr.obstacles() {
                 let (kind, x, z, half_w, half_d) =
-                    crate::engine::map::obstacle_to_map_obstacle(def);
+                    crate::game::map::obstacle_to_map_obstacle(def);
                 let ob = MapObstacle {
                     x,
                     z,

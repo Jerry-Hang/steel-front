@@ -806,7 +806,7 @@ pub struct Game {
     /// 任务目标（本关/本轮歼灭数；达成 → 胜利横幅/日志）
     objective: MissionObjective,
     /// 关卡系统地图管理器（RV3D_MAP/RV3D_MAPS 环境变量启用；None = 程序化地图，默认行为）
-    map_mgr: Option<crate::engine::map::MapManager>,
+    map_mgr: Option<crate::game::map::MapManager>,
     /// 当前地图的时段预设（TOML `sun_elev`/`sun_azim`）；`RV3D_SUN_*` 可覆盖。
     map_sun: Option<(f32, f32)>,
     /// 阴雨氛围（`RV3D_RAIN=1` 或关卡 TOML `rain = true`）

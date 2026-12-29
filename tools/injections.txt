@@ -50,7 +50,7 @@ rotate_delta_y_matches_the_swept_angle | src/engine/gizmo.rs |     let mut d = a
 ndc_from_pixel_flips_y_and_maps_corners | src/engine/editor.rs |     (2.0 * x / w - 1.0, 1.0 - 2.0 * y / h) |     (2.0 * x / w - 1.0, 2.0 * y / h - 1.0)
 gizmo_axis_pick_uses_screen_distance_and_rejects_far_clicks | src/engine/gizmo.rs |         if d <= GIZMO_PICK_EPS && best.map(|(_, bd)| d < bd).unwrap_or(true) { |         if true && best.map(|(_, bd)| d < bd).unwrap_or(true) {
 matrices_multiply_world_before_inverse_bind | src/engine/skin.rs |             .map(|(w, ib)| *w * *ib) |             .map(|(w, ib)| *ib * *w)
-rain_flag_parses_from_toml | src/engine/map.rs |     entries.iter().any(|(k, v)| k == key && matches!(v, Value::Bool)) |     false
+rain_flag_parses_from_toml | src/game/map.rs |     entries.iter().any(|(k, v)| k == key && matches!(v, Value::Bool)) |     false
 collide_four_iterations_resolve_a_corner_two_do_not | src/engine/physics.rs | const COLLIDE_ITERATIONS: usize = 4; | const COLLIDE_ITERATIONS: usize = 2;
 battery_bar_only_when_visible | src/ui.rs |           if self.battery_visible { |           if true {
 text_world_draws_outline_behind_the_fill | src/ui.rs |                 for (dx, dy) in [(-off, 0.0), (off, 0.0), (0.0, -off), (0.0, off)] { |                 for (dx, dy) in [(0.0f32, 0.0f32); 0] {
@@ -346,3 +346,5 @@ city_lives_in_game_layer_and_session_loads_it_by_new_path | src/engine/game/sess
 ai_lives_in_game_layer_and_team_state_work_from_new_path | src/game/ai.rs |             Team::Red => Team::Blue, |             Team::Red => Team::Red,
 # ── 2026-12-29 第 44 批（E4：weapons + weapon_data 迁到 crate::game）──
 weapons_and_weapon_data_live_in_game_and_fields_work_from_new_path | src/game/weapons.rs | pub const GRENADE_FUSE_MIN: f32 = 1.5; | pub const GRENADE_FUSE_MIN: f32 = 1.4;
+# ── 2026-12-29 第 45 批（E4：map 迁到 crate::game）──
+map_lives_in_game_layer_and_parses_toml_from_new_path | src/game/map.rs |         self.current.sun |         None
