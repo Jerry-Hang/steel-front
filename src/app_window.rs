@@ -680,16 +680,43 @@ impl GameApp {
             self.game.hud.screen_h,
         );
         let view = self.view_info();
-        let (sel, drag) =
-            crate::engine::editor::begin_drag(&self.game.scene, &view, ndc, 0.9, self.gizmo_mode);
-        self.selection = crate::engine::editor::toggle_or_set_selection(
-            &mut self.selections,
-            sel,
-            self.ctrl_held,
+        // 第 32 批：多选拖动。点在**已选中项**的把手/本体上时保留多选（不塌成单选），其余
+        // 顶层选中项作为同量平移的 extras；点在未选中项上才塌成单选（旧行为）。
+        let candidates = self.selections.clone();
+        let (sel, mut drag) = crate::engine::editor::begin_drag(
+            &self.game.scene,
+            &view,
+            ndc,
+            0.9,
+            self.gizmo_mode,
+            &candidates,
         );
         if self.ctrl_held {
+            self.selection = crate::engine::editor::toggle_or_set_selection(
+                &mut self.selections,
+                sel,
+                true,
+            );
             self.editor_drag = None;
             return;
+        }
+        match sel {
+            Some(id) if self.selections.contains(&id) => {
+                // 已选中项：保持多选，主选中切到被点的这一项
+                self.selection = Some(id);
+            }
+            Some(id) => {
+                // 未选中项：塌成单选，且只拖它自己
+                self.selections = vec![id];
+                self.selection = Some(id);
+                if let Some(d) = drag.as_mut() {
+                    d.extras.clear();
+                }
+            }
+            None => {
+                self.selections.clear();
+                self.selection = None;
+            }
         }
         if let Some(ed) = drag.as_ref() {
             log::info!(
@@ -705,8 +732,8 @@ impl GameApp {
         let Some(ed) = self.editor_drag.as_ref() else {
             return;
         };
-        // `EditorDrag` 是 Copy：直接复制一份，避免与 `&mut self.game.scene` 冲突
-        let ed = *ed;
+        // 第 32 批起 `EditorDrag` 带 `extras: Vec`（非 Copy）；`self.editor_drag` 与 `self.game.scene`
+        // 是不同字段，`&EditorDrag` 与 `&mut self.game.scene` 同时借用合法。
         let ndc = crate::engine::editor::ndc_from_pixel(
             px.0,
             px.1,

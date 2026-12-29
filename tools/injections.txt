@@ -314,3 +314,6 @@ help_command_lists_prefix_filtered_commands_and_editor_path_has_registry | src/e
 
 # ── 2026-12-29 第 31 批（E3 工具化：资产浏览器过滤）──
 asset_browser_commands_filter_by_substring_and_preserve_paging | src/engine/asset_browser.rs |         let entries: Vec<AssetEntry> = if true { // asset_filter_match |         let entries: Vec<AssetEntry> = if false { // asset_filter_match
+
+# ── 2026-12-29 第 32 批（E3 工具化：编辑器/AIPC 多选拖动）──
+multi_selection_translate_drag_moves_top_level_extras_by_same_delta | src/engine/editor.rs |             if true { // multi_drag_extras |             if false { // multi_drag_extras

@@ -773,6 +773,8 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             };
             let (x0, y0, x1, y1) = (f(0)?, f(1)?, f(2)?, f(3)?);
             let sel = ctx.selection.ok_or_else(|| "没有选中实体".to_string())?;
+            let targets = ctx.selected_ids();
+            ensure_editable_targets(ctx.scene, &targets)?;
             let local = ctx
                 .scene
                 .local(sel)
@@ -800,9 +802,39 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                             },
                         )
                         .map_err(|_| "写回失败".to_string())?;
+                    // 第 32 批：多选同量平移（与编辑器拖动共用 top_level_drag_targets；
+                    // 其余顶层选中项按主项**吸附后**的世界位移平移，不各自吸附 ⇒ 相对位置保持）。
+                    let delta = snapped_world - cur;
+                    let extras: Vec<_> =
+                        crate::engine::editor::top_level_drag_targets(ctx.scene, sel, &targets);
+                    for &other in &extras {
+                        let ol = ctx
+                            .scene
+                            .local(other)
+                            .map_err(|_| "选中实体句柄失效".to_string())?;
+                        let ow = ctx
+                            .scene
+                            .world_matrix(other)
+                            .map(|m| m.w_axis.truncate())
+                            .unwrap_or(ol.translation);
+                        let opw = match ctx.scene.parent(other) {
+                            Ok(Some(p)) => ctx.scene.world_matrix(p).unwrap_or(glam::Mat4::IDENTITY),
+                            _ => glam::Mat4::IDENTITY,
+                        };
+                        let nl = opw.inverse().transform_point3(ow + delta);
+                        ctx.scene
+                            .set_local(
+                                other,
+                                crate::engine::scene::Transform {
+                                    translation: nl,
+                                    ..ol
+                                },
+                            )
+                            .map_err(|_| "写回失败".to_string())?;
+                    }
                     Ok(format!(
-                        "dragged axis={} from=({:.2},{:.2},{:.2}) to=({:.2},{:.2},{:.2})",
-                        axis.name(), cur.x, cur.y, cur.z, snapped_world.x, snapped_world.y, snapped_world.z
+                        "dragged axis={} from=({:.2},{:.2},{:.2}) to=({:.2},{:.2},{:.2}) moved={}",
+                        axis.name(), cur.x, cur.y, cur.z, snapped_world.x, snapped_world.y, snapped_world.z, 1 + extras.len()
                     ))
                 }
                 None => Ok("dragged none（光标没落在把手上）".to_string()),
@@ -6658,6 +6690,69 @@ mod tests {
         f2.move_selection(1);
         assert_eq!(f2.selected_index(), 1);
         assert_eq!(f2.page(), 0, "选中跟随到所在屏");
+    }
+
+
+    /// 第 32 批：`gizmo.mouse_drag`（AIPC 路径）多选时其余顶层选中项同量平移，相对位置保持。
+    #[test]
+    fn gizmo_mouse_drag_moves_all_selected_top_level_entities() {
+        use crate::engine::scene::Transform;
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(8);
+        let view = crate::engine::gizmo::ViewInfo {
+            eye: glam::Vec3::new(0.0, 0.0, 5.0),
+            forward: glam::Vec3::new(0.0, 0.0, -1.0),
+            right: glam::Vec3::X,
+            up: glam::Vec3::Y,
+            half_fov_y: std::f32::consts::FRAC_PI_4,
+            aspect: 1.0,
+        };
+        let (a, b, c) = {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            let a = ctx
+                .scene
+                .spawn(None, Transform::from_translation(glam::Vec3::new(0.0, 0.0, -3.0)));
+            let b = ctx
+                .scene
+                .spawn(None, Transform::from_translation(glam::Vec3::new(2.0, 0.0, -3.0)));
+            let c = ctx
+                .scene
+                .spawn(None, Transform::from_translation(glam::Vec3::new(-2.0, 0.0, -3.0)));
+            (a, b, c)
+        };
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        ctx.view = Some(view);
+        ctx.set_multi_selection(vec![a, b, c]);
+        let from =
+            crate::engine::gizmo::project_to_ndc(&view, glam::Vec3::new(0.0, 0.5, -3.0)).unwrap();
+        let to = (from.0, from.1 + 0.2);
+        let out = reg
+            .run_command(
+                "gizmo.mouse_drag",
+                &[
+                    &format!("{:.6}", from.0),
+                    &format!("{:.6}", from.1),
+                    &format!("{:.6}", to.0),
+                    &format!("{:.6}", to.1),
+                ],
+                &mut ctx,
+            )
+            .unwrap();
+        assert!(out.contains("moved=3"), "应带动 3 个选中项：{out}");
+        let ta = ctx.scene.local(a).unwrap().translation;
+        let tb = ctx.scene.local(b).unwrap().translation;
+        let tc = ctx.scene.local(c).unwrap().translation;
+        assert!(ta.y > 0.05, "{ta:?}");
+        assert!(
+            (tb.y - ta.y).abs() < 1e-5 && (tb.x - 2.0).abs() < 1e-5,
+            "{tb:?}"
+        );
+        assert!(
+            (tc.y - ta.y).abs() < 1e-5 && (tc.x + 2.0).abs() < 1e-5,
+            "{tc:?}"
+        );
     }
 
 }

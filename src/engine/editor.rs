@@ -596,12 +596,67 @@ pub fn ndc_from_pixel(x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
 ///
 /// 存的是**起拖时刻**的 `TranslateDrag`（起点参数 + 起点平移）与目标实体；
 /// 每次鼠标移动都用它从头算新位置，而不是累加增量 —— 累加会把每帧的数值偏差累积起来。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct EditorDrag {
     pub entity: crate::engine::scene::EntityId,
     /// 这一拖在做的事。**两种模式共用同一个字段名**，因为它们在编辑器里是同一个手势，
     /// 只是 `gizmo_mode` 不同。
     pub kind: DragKind,
+    /// 多选拖动（第 32 批）：除主项外还要**同量平移**的其它顶层选中项。
+    /// 只有 Translate 模式填充（旋转/缩放多选的枢轴语义未定，仍只作用于主项）。
+    pub extras: Vec<DragExtra>,
+}
+
+/// 多选拖动里"跟着主选中一起平移"的其它项（第 32 批）。
+#[derive(Debug, Clone)]
+pub struct DragExtra {
+    /// 该项的实体句柄。
+    pub entity: crate::engine::scene::EntityId,
+    /// 拖动开始时的局部变换（每次 update 都从它 + 位移重算，不累积）。
+    pub start_local: crate::engine::scene::Transform,
+    /// 拖动开始时该项的**世界位置**。
+    pub start_world: glam::Vec3,
+    /// 该项上层世界矩阵的逆（拖动期间上层不变）。
+    pub parent_inv: glam::Mat4,
+}
+
+/// 多选拖动要一起平移的"顶层其它项"（第 32 批）：
+/// 排除主选中本身、主选中/其它候选的子项、只读项、失效项与重复项 ——
+/// 子项会随上层一起动，再单独平移就会被**算两次**。
+pub fn top_level_drag_targets(
+    scene: &Scene,
+    primary: EntityId,
+    candidates: &[EntityId],
+) -> Vec<EntityId> {
+    let set: Vec<EntityId> = candidates
+        .iter()
+        .copied()
+        .filter(|&id| id != primary && scene.is_alive(id) && !scene.is_readonly(id))
+        .collect();
+    let mut out = Vec::new();
+    for &id in &set {
+        if out.contains(&id) {
+            continue;
+        }
+        let mut skip = false;
+        let mut cur = scene.parent(id).ok().flatten();
+        let mut guard = 0u32;
+        while let Some(p) = cur {
+            if p == primary || set.contains(&p) {
+                skip = true;
+                break;
+            }
+            guard += 1;
+            if guard > 256 {
+                break;
+            }
+            cur = scene.parent(p).ok().flatten();
+        }
+        if !skip {
+            out.push(id);
+        }
+    }
+    out
 }
 
 /// 一次拖动的具体形态。
@@ -1312,6 +1367,7 @@ pub fn begin_drag(
     ndc: (f32, f32),
     pick_radius: f32,
     mode: crate::engine::gizmo::Mode,
+    extras: &[EntityId],
 ) -> (
     Option<EntityId>,
     Option<EditorDrag>,
@@ -1321,6 +1377,27 @@ pub fn begin_drag(
     };
     let Ok(local) = scene.local(id) else {
         return (Some(id), None);
+    };
+    // 多选拖动（第 32 批）：Translate 模式把其它顶层选中项记下来，update 时同量平移。
+    let extra_items: Vec<DragExtra> = if mode == crate::engine::gizmo::Mode::Translate {
+        top_level_drag_targets(scene, id, extras)
+            .into_iter()
+            .filter_map(|e| {
+                let l = scene.local(e).ok()?;
+                let pw = match scene.parent(e) {
+                    Ok(Some(p)) => scene.world_matrix(p).unwrap_or(glam::Mat4::IDENTITY),
+                    _ => glam::Mat4::IDENTITY,
+                };
+                Some(DragExtra {
+                    entity: e,
+                    start_local: l,
+                    start_world: pw.transform_point3(l.translation),
+                    parent_inv: pw.inverse(),
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
     };
     let world_pos = scene
         .world_matrix(id)
@@ -1336,6 +1413,7 @@ pub fn begin_drag(
                     start_ndc: ndc,
                     start_rotation: local.rotation,
                 },
+                extras: Vec::new(),
             }),
         );
     }
@@ -1367,6 +1445,7 @@ pub fn begin_drag(
                     drag,
                     start_scale: local.scale,
                 },
+                extras: Vec::new(),
             }),
         );
     }
@@ -1386,6 +1465,7 @@ pub fn begin_drag(
             Some(EditorDrag {
                 entity: id,
                 kind: DragKind::Translate(drag),
+                extras: extra_items,
             }),
         ),
         None => (Some(id), None),
@@ -1423,7 +1503,8 @@ pub fn update_drag(
             };
             let local_raw = parent_world.inverse().transform_point3(moved_world);
             let local_pos = crate::engine::gizmo::snap_vec3(local_raw, scene.snap_grid());
-            scene
+            let snapped_world = parent_world.transform_point3(local_pos);
+            let mut ok = scene
                 .set_local(
                     ed.entity,
                     crate::engine::scene::Transform {
@@ -1431,7 +1512,20 @@ pub fn update_drag(
                         ..local
                     },
                 )
-                .is_ok()
+                .is_ok();
+            if true { // multi_drag_extras
+                // 第 32 批：多选同量平移（用主项的**吸附后**世界位移；其余项不各自吸附，保持相对位置）。
+                let delta = snapped_world - drag.start_translation();
+                for ex in &ed.extras {
+                    let local_new = ex.parent_inv.transform_point3(ex.start_world + delta);
+                    let mut tr = ex.start_local;
+                    tr.translation = local_new;
+                    if scene.set_local(ex.entity, tr).is_err() {
+                        ok = false;
+                    }
+                }
+            }
+            ok
         }
         DragKind::Scale { drag, start_scale } => {
             let (o, dd) = crate::engine::gizmo::screen_ray(
@@ -1847,7 +1941,7 @@ mod tests {
         // 我第一版就取在 1m 处，`begin_drag` 直接返回 None。
         let grip = Vec3::new(0.5, 0.0, 0.0);
         let (gx, gy) = crate::engine::gizmo::project_to_ndc(&view, grip).expect("投影");
-        let (sel, drag) = begin_drag(&s, &view, (gx, gy), 0.9, crate::engine::gizmo::Mode::Scale);
+        let (sel, drag) = begin_drag(&s, &view, (gx, gy), 0.9, crate::engine::gizmo::Mode::Scale, &[]);
         assert_eq!(sel, Some(id));
         let drag = drag.expect("抓中把手就该起拖");
         // 沿 +X 再拖 1m（0.5 → 1.5）：倍率应变 2.0
@@ -1894,7 +1988,7 @@ mod tests {
         // 从中心右侧拖到中心上方
         let from = (cx + 0.2, cy);
         let to = (cx, cy + 0.2);
-        let (sel, drag) = begin_drag(&s, &view, from, 0.9, crate::engine::gizmo::Mode::Rotate);
+        let (sel, drag) = begin_drag(&s, &view, from, 0.9, crate::engine::gizmo::Mode::Rotate, &[]);
         assert_eq!(sel, Some(id));
         let drag = drag.expect("旋转模式点中物体就该起拖");
         assert!(update_drag(&mut s, &view, &drag, to), "必须写回");
@@ -1943,7 +2037,7 @@ mod tests {
             Vec3::new(0.0, 0.0, -3.0) + Vec3::Y * 0.5,
         )
         .unwrap();
-        let (sel, drag) = begin_drag(&s, &view, from, 0.9, crate::engine::gizmo::Mode::Translate);
+        let (sel, drag) = begin_drag(&s, &view, from, 0.9, crate::engine::gizmo::Mode::Translate, &[]);
         assert_eq!(sel, Some(id), "应选中该实体");
         let drag = drag.expect("落在把手上必须能起拖");
         // 往上拖
@@ -1977,7 +2071,7 @@ mod tests {
         };
         let mut s = Scene::new();
         s.spawn(None, Transform::from_translation(Vec3::new(0.0, 0.0, -3.0)));
-        let (sel, drag) = begin_drag(&s, &view, (0.9, 0.9), 0.9, crate::engine::gizmo::Mode::Translate);
+        let (sel, drag) = begin_drag(&s, &view, (0.9, 0.9), 0.9, crate::engine::gizmo::Mode::Translate, &[]);
         assert_eq!(sel, None, "点空白不该选中任何东西");
         assert!(drag.is_none(), "点空白不该起拖");
     }
@@ -2168,6 +2262,99 @@ mod tests {
         assert!(
             ev.contains("KeyAction::SelectPrev") && ev.contains("KeyAction::SelectNext"),
             "上下键动作未接线"
+        );
+    }
+
+
+    /// 🔴 第 32 批（E3 工具化：编辑器多选拖动）：Translate 拖动时其余顶层选中项同量平移
+    /// （用主项**吸附后**世界位移、其余项不各自吸附 ⇒ 相对位置保持）；子项不重复平移；
+    /// Rotate 模式不带 extras；`top_level_drag_targets` 排除主项 / 子项 / 只读 / 嵌套。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `if true { // multi_drag_extras` 改成 `if false {`
+    /// ⇒ extras 一个都不动，本判据红。
+    #[test]
+    fn multi_selection_translate_drag_moves_top_level_extras_by_same_delta() {
+        let view = crate::engine::gizmo::ViewInfo {
+            eye: Vec3::new(0.0, 0.0, 5.0),
+            forward: Vec3::new(0.0, 0.0, -1.0),
+            right: Vec3::X,
+            up: Vec3::Y,
+            half_fov_y: std::f32::consts::FRAC_PI_4,
+            aspect: 1.0,
+        };
+        let mut s = Scene::new();
+        let a = s.spawn(None, Transform::from_translation(Vec3::new(0.0, 0.0, -3.0)));
+        let b = s.spawn(None, Transform::from_translation(Vec3::new(2.0, 0.0, -3.0)));
+        // 子项放远一点，避免挡住主项的把手点选（pick 半径 0.9）
+        let c = s.spawn(Some(a), Transform::from_translation(Vec3::new(1.5, 0.0, 0.0)));
+        let d = s.spawn(Some(b), Transform::from_translation(Vec3::new(1.5, 0.0, 0.0)));
+        let ro = s.spawn(None, Transform::from_translation(Vec3::new(4.0, 0.0, -3.0)));
+        s.set_readonly(ro, true).unwrap();
+
+        let targets = top_level_drag_targets(&s, a, &[a, b, c, d, ro]);
+        assert_eq!(targets, vec![b], "只应保留顶层其它项 b：{targets:?}");
+        assert!(
+            top_level_drag_targets(&s, a, &[b, b]).len() == 1,
+            "重复候选要去重"
+        );
+
+        let from =
+            crate::engine::gizmo::project_to_ndc(&view, Vec3::new(0.0, 0.5, -3.0)).unwrap();
+        let (sel, drag) = begin_drag(
+            &s,
+            &view,
+            from,
+            0.9,
+            crate::engine::gizmo::Mode::Translate,
+            &[a, b, c, d, ro],
+        );
+        assert_eq!(sel, Some(a));
+        let drag = drag.expect("落在把手上必须起拖");
+        assert_eq!(drag.extras.len(), 1, "extras 应只有 b");
+        assert_eq!(drag.extras[0].entity, b);
+        let to = (from.0, from.1 + 0.2);
+        assert!(update_drag(&mut s, &view, &drag, to));
+        let ta = s.local(a).unwrap().translation;
+        let tb = s.local(b).unwrap().translation;
+        assert!(ta.y > 0.05, "主项要动：{ta:?}");
+        assert!(
+            (tb.y - ta.y).abs() < 1e-5,
+            "b 必须与 a 同量上移：a={ta:?} b={tb:?}"
+        );
+        assert!((tb.x - 2.0).abs() < 1e-5, "b 的 X 不许动：{tb:?}");
+        // 子项 local 不变（随上层走，绝不重复平移）
+        assert_eq!(s.local(c).unwrap().translation, Vec3::new(1.5, 0.0, 0.0));
+        assert_eq!(s.local(d).unwrap().translation, Vec3::new(1.5, 0.0, 0.0));
+        // 幂等：同一目标再 update 一次不累积
+        assert!(update_drag(&mut s, &view, &drag, to));
+        assert!(
+            (s.local(b).unwrap().translation.y - ta.y).abs() < 1e-5,
+            "重复 update 不得累积"
+        );
+        // Rotate 模式不带 extras（只转主项）
+        let pos_a = s.world_matrix(a).unwrap().w_axis.truncate();
+        let from2 = crate::engine::gizmo::project_to_ndc(
+            &view,
+            pos_a + Vec3::new(0.0, 0.5, 0.0),
+        )
+        .unwrap();
+        let before_b = s.local(b).unwrap().translation;
+        let (sel2, drag2) = begin_drag(
+            &s,
+            &view,
+            from2,
+            0.9,
+            crate::engine::gizmo::Mode::Rotate,
+            &[a, b],
+        );
+        assert_eq!(sel2, Some(a));
+        let drag2 = drag2.expect("点物体即开始旋转");
+        assert!(drag2.extras.is_empty(), "Rotate 不带 extras");
+        assert!(update_drag(&mut s, &view, &drag2, (from2.0, from2.1 + 0.2)));
+        assert_eq!(
+            s.local(b).unwrap().translation,
+            before_b,
+            "旋转不得带走 b 的位置"
         );
     }
 

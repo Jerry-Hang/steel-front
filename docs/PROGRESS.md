@@ -8681,3 +8681,25 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   `asset.step 0 1 barrier` → selected=1 path=Some(assets/props/barrier2.glb)；日志 0 错。
 - 字模闸门：「浏览器」「页码」「页」缺字模 ⇒ 改写「资产列表」「屏号」「分屏/所在屏」。
 - 门禁：build 0 警告；test 1198 lib + 1 rdv；claim 275/277；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS 精简后 ~64.3KB。
+
+### 2026-12-29 第 32 批：E3 工具化——编辑器 / AIPC 多选拖动（Translate 同量平移）
+
+- **盘点缺口**：编辑器左键点把手会把多选**塌成单选**（`toggle_or_set_selection` 非 ctrl 直接 clear）；
+  `begin_drag/update_drag` 与 `gizmo.mouse_drag` 都只动主选中 ⇒ 多选后拖 gizmo 只挪一个。
+- **改法**：
+  - `editor.rs`：`EditorDrag` 增 `extras: Vec<DragExtra>`（`DragExtra { entity, start_local, start_world, parent_inv }`）；
+    新 `pub fn top_level_drag_targets(scene, primary, candidates)`（排除主项/主项与他候选的子项/只读/失效/重复，
+    向上找祖先最多 256 层）；`begin_drag` 增 `extras: &[EntityId]` 参数（仅 Translate 模式填充）；
+    `update_drag` Translate 分支用主项**吸附后**世界位移 `delta = snapped_world - start_translation()`，
+    其余项按 `start_local/start_world + delta` 重算（不各自吸附、幂等不累积）。
+  - `app_window.rs::editor_begin_drag`：点**已选中项**保留多选（主选中切到它）；点未选中项才塌成单选并
+    `drag.extras.clear()`；Ctrl 仍走 toggle。`editor_update_drag` 去掉旧 `Copy` 假设（改借 `&EditorDrag`）。
+  - `plugin.rs::gizmo.mouse_drag`：`ensure_editable_targets(selected_ids)` 后主项照旧，其余顶层选中项按同 delta
+    平移；输出追加 ` moved=N`。
+- **判据**：`multi_selection_translate_drag_moves_top_level_extras_by_same_delta`（注入 `editor.rs`
+  `if true { // multi_drag_extras` → `if false {`，实跑 RED 已登记）：`top_level_drag_targets` 只留 b（c/d 子项、
+  ro 只读、重复去重）；拖动后 a/b 同量上移、b.x 不变、子项 local 不变、重复 update 不累积；Rotate 不带 extras
+  且不动 b。另加 `gizmo_mouse_drag_moves_all_selected_top_level_entities`（AIPC 路径 moved=3 + 相对位置）。
+- 旧 `begin_drag` 4 处测试调用补 `&[]`；字模闸门：「父」「孙」「拾」缺字模 ⇒ 改写「上层」「子项」「点选」。
+- **无头冒烟**：AIPC `help gizmo.` 正常；`gizmo.mouse_drag` 无选中仍报「没有选中实体」；日志 0 错。
+- 门禁：build 0 警告；test 1200 lib + 1 rdv；claim 276/278；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS ~64.3KB。
