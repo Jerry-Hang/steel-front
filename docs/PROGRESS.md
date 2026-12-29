@@ -8579,3 +8579,29 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   `despawn` → `OK despawned [#257,#258]（连同子实体共 2 个）`；`scene.count` 回 257；日志 0 错。
 - 字模闸门：新注释「祖先」缺字模（U+7956）⇒ 改写为「上级」，cjk_cover_check OK。
 - 门禁：build 0 警告；test 1193 lib + 1 rdv；claim 270/272；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过。
+
+### 2026-12-29 第 27 批：E3 资产管线——GLB `byteStride` 敌意值 fail-closed（未结案 #4 结案）
+
+- **背景**：未结案 #4 只写了「已支持交错布局」但没有敌意值判据。实读代码：`assets.rs::read_acc`
+  把 `byteStride: 0` 静默当密集、stride=1/2/3/... 照读（重叠读），只验 BIN 总长不验 `bufferView.byteLength`
+  （跨界读邻块）；`skin.rs::read_acc_f32` 是**第二份**复制品，count 饱和 / 加法回绕 / stride 0 全中招。
+- **改法**：
+  - `assets.rs` 新增模块级 `AccessorSpan` + `accessor_span(json, bin, idx, comps)`：唯一布局解析与验界。
+    `byteStride ∈ [4,252]` 且 `%4==0`、且 ≥ `comps*step`（元素大小）；`bufferView.byteLength` 必填并作为
+    上界（`accessor.byteOffset + (count-1)*stride + elem ≤ view_len`）；同时在 BIN 内（view 可能虚报）；
+    `count` / `componentType` 先验域（`f64 as usize` 饱和）、分配前 `count ≤ bin.len()/step+1` 上界；
+    `bufferView` 索引越界 → 点名；`componentType` 未知 → 点名。`read_acc` 缩成「取 span + 解码」。
+  - `skin.rs::read_acc_f32` 改调同一 `accessor_span`（不再复制校验；解码与 normalized 归一同前）。
+    `assets::read_acc` 与 skin 共用后，`anim.rs` 时间/输出 accessor 也自动受同一套验界保护。
+  - 仓库实况核对：全仓 GLB 383 个 accessor 全部满足 view 内边界；`ak12.glb` 的 stride 8（VEC2 f32）/12（VEC3 f32）
+    全部合法（正对照）。
+- **判据**：`glb_hostile_byte_stride_rejected_and_interleaved_layout_exact`（注入 `assets.rs`
+  `if !(4..=252).contains(&st) || st % 4 != 0 { // byte_stride_spec_range` → `if false {`，实跑 RED 已登记）：
+  1) stride=16 正对照（第二顶点跳过 12..16 的 99.0 填充读字节 16）；2) 非法 stride 0/1/2/3/6/13/255/256/508/-4/1e20
+  全拒且点名 byteStride；3) 4/8 < 元素 12 拒且点名「小于」；4) 超 view byteLength（28>24）拒；5) 超 BIN 拒；
+  6) 缺 byteLength 拒；7) `skin::read_acc_f32` 对 stride=2 与越 view 同样拒、合法布局仍能读。
+- **真机无头 AIPC**（`WAYLAND_DISPLAY=wayland-1`）：`asset.import assets/props/barrel_metal.glb` →
+  `OK … verts=654 indices=2205`；`asset.import assets/guns/ak12.glb` → `OK … verts=63283 indices=70479`
+  （含 stride 8/12 交错视图）；日志 0 错。
+- 字模闸门：注释「离谱」缺字模 ⇒ 改写「离奇」。
+- 门禁：build 0 警告；test 1194 lib + 1 rdv；claim 271/273；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过。

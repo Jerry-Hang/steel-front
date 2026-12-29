@@ -75,7 +75,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 270 / 共 272**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 271 / 共 273**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -604,11 +604,14 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
    **双进程握手已验通**（`net_pair.sh`）；**S2 握手 + 会话恢复 + 快照增量压缩（SnapshotQ/D、SnapAck、Resume、InputAck）已实现并接线**（2026-12-15 复核更正旧条目）。
    输入预测 + 回滚重放已接线（`predict_plan`；`record_input`/`pending_log` + `replay_pending` 当误差参照，
    不改本地物理；`InputAck` 裁剪，2026-11-19 续177）。**未做**：NAT 打洞真机、真实两机实战场。
-4. **GLB `byteStride`**：已支持交错布局。⚠️ 读错时每个数**都是合法浮点数** ⇒ 凡"支持"都要补一条会红的测试。
-5. **渲染器在飞帧竞争 / 生命周期收尾（2026-12-15 复核）**：已修 HUD/地形 per-frame 缓冲、Drop 漏项、`queue_submit` 早退、`set_props` 失败态、PT 道具 stride/写序等（详见 `docs/PROGRESS.md` 2026-12-15 节）；**剩**：`UR-12/18` 错误路径泄漏、`UR-19` PT 道具 key 缺内容、`UR-16` CHUNK 槽位不变量——均 Medium/潜在且 NEEDS-RUNTIME（本机 Vulkan 验证层不可用）。
+4. **渲染器在飞帧竞争 / 生命周期收尾（2026-12-15 复核）**：已修 HUD/地形 per-frame 缓冲、Drop 漏项、`queue_submit` 早退、`set_props` 失败态、PT 道具 stride/写序等（详见 `docs/PROGRESS.md` 2026-12-15 节）；**剩**：`UR-12/18` 错误路径泄漏、`UR-19` PT 道具 key 缺内容、`UR-16` CHUNK 槽位不变量——均 Medium/潜在且 NEEDS-RUNTIME（本机 Vulkan 验证层不可用）。
 
 ### 已结案（一行一条，别再照旧条目找；细节见 `docs/PROGRESS.md`）
 
+- **GLB `byteStride`（第 27 批）**：`assets.rs::accessor_span` 是唯一布局校验（`read_acc` 与
+  `skin::read_acc_f32` 共用）：`byteStride ∈ [4,252]` 且 4 的倍数、≥ 元素大小；accessor 范围 ≤
+  `bufferViews[].byteLength` 且 ≤ BIN；`count` 验域 + 分配前上界；缺 `byteLength` 报错。判据
+  `glb_hostile_byte_stride_rejected_and_interleaved_layout_exact`（注入 `byte_stride_spec_range` 实跑 RED）。
 - **`config.rs` `pt_enable` 持久化**：`load_from` / `save_to` 均已接线并有单测。
 
 - **道具焊接**：改道具 = 改生成器 → 重跑 → 再焊接，**绝不在已焊结果上补颜色**。

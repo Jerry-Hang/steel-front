@@ -482,60 +482,19 @@ pub(crate) fn read_acc_f32(
     idx: usize,
     comps: usize,
 ) -> Result<Vec<f32>, String> {
-    let acc = json
-        .get("accessors")
-        .and_then(|a| a.as_arr())
-        .and_then(|a| a.get(idx))
-        .ok_or("accessor 缺失")?;
-    let count = acc.get("count").and_then(|c| c.as_f64()).ok_or("accessor 缺 count")? as usize;
-    let ctype = acc
-        .get("componentType")
-        .and_then(|c| c.as_f64())
-        .ok_or("accessor 缺 componentType")? as u32;
-    let normalized = acc.get("normalized").and_then(|b| b.as_bool()).unwrap_or(false);
-    let bv = acc
-        .get("bufferView")
-        .and_then(|b| b.as_f64())
-        .ok_or("accessor 缺 bufferView")? as usize;
-    let bview = json
-        .get("bufferViews")
-        .and_then(|b| b.as_arr())
-        .and_then(|b| b.get(bv))
-        .ok_or("bufferView 缺失")?;
-    let bv_off = bview
-        .get("byteOffset")
-        .and_then(|b| b.as_f64())
-        .unwrap_or(0.0) as usize;
-    let acc_off = acc
-        .get("byteOffset")
-        .and_then(|b| b.as_f64())
-        .unwrap_or(0.0) as usize;
-    let base = bv_off + acc_off;
-    let elem_bytes = match ctype {
-        5120 | 5121 => 1,
-        5122 | 5123 => 2,
-        5125 | 5126 => 4,
-        other => return Err(format!("未知 componentType {other}")),
-    };
-    let stride = bview
-        .get("byteStride")
-        .and_then(|b| b.as_f64())
-        .map(|v| v as usize)
-        .filter(|v| *v > 0)
-        .unwrap_or(elem_bytes * comps);
-    let mut out = Vec::with_capacity(count * comps);
-    for i in 0..count {
+    // 解析/验界与 `assets.rs::read_acc` 共用 `accessor_span`（第 27 批）：以前这里是一份
+    // 复制品，`byteStride` 0/非法值、count 饱和、越界全部是静默错读路径。
+    let sp = super::assets::accessor_span(json, bin, idx, comps)?;
+    let mut out = Vec::with_capacity(sp.count * comps);
+    for i in 0..sp.count {
         for c in 0..comps {
-            let off = base + i * stride + c * elem_bytes;
-            if off + elem_bytes > bin.len() {
-                return Err(format!("accessor 读越界：off={off} len={}", bin.len()));
-            }
-            let v = match ctype {
+            let off = sp.base + i * sp.elem_stride + c * sp.step;
+            let v = match sp.ctype {
                 5126 => f32::from_le_bytes([bin[off], bin[off + 1], bin[off + 2], bin[off + 3]]),
                 5125 => u32::from_le_bytes([bin[off], bin[off + 1], bin[off + 2], bin[off + 3]]) as f32,
                 5123 => {
                     let raw = u16::from_le_bytes([bin[off], bin[off + 1]]) as f32;
-                    if normalized {
+                    if sp.normalized {
                         raw / 65535.0
                     } else {
                         raw
@@ -543,7 +502,7 @@ pub(crate) fn read_acc_f32(
                 }
                 5122 => {
                     let raw = i16::from_le_bytes([bin[off], bin[off + 1]]) as f32;
-                    if normalized {
+                    if sp.normalized {
                         (raw / 32767.0).max(-1.0)
                     } else {
                         raw
@@ -551,7 +510,7 @@ pub(crate) fn read_acc_f32(
                 }
                 5121 => {
                     let raw = bin[off] as f32;
-                    if normalized {
+                    if sp.normalized {
                         raw / 255.0
                     } else {
                         raw
@@ -559,13 +518,13 @@ pub(crate) fn read_acc_f32(
                 }
                 5120 => {
                     let raw = bin[off] as i8 as f32;
-                    if normalized {
+                    if sp.normalized {
                         (raw / 127.0).max(-1.0)
                     } else {
                         raw
                     }
                 }
-                _ => 0.0,
+                other => return Err(format!("未知 componentType {other}")),
             };
             out.push(v);
         }

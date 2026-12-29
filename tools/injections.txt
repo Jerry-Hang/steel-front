@@ -299,3 +299,6 @@ inspector_scale_fields_edit_transform_scale_through_set_transform | src/engine/e
 
 # ── 2026-12-25 第 26 批（E3 工具化：多选批量 despawn/visible/emissive）──
 multi_selection_despawn_visible_emissive_operate_on_all_selected | src/engine/plugin.rs |                 if ctx.scene.is_alive(id) { // multi_despawn_alive |                 if false { // multi_despawn_alive
+
+# ── 2026-12-29 第 27 批（E3 资产管线：GLB byteStride 敌意值 fail-closed）──
+glb_hostile_byte_stride_rejected_and_interleaved_layout_exact | src/engine/assets.rs |             if !(4..=252).contains(&st) || st % 4 != 0 { // byte_stride_spec_range |             if false { // byte_stride_spec_range

@@ -122,6 +122,169 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ImportedMesh, String> {
     Ok(out)
 }
 
+/// accessor 布局（已验界）：`assets::read_acc` 与 `skin::read_acc_f32` 共用这一份。
+pub(crate) struct AccessorSpan {
+    /// 起始字节偏移（`bufferViews[].byteOffset` + `accessors[].byteOffset`）
+    pub base: usize,
+    /// 相邻元素的字节间距（有 `byteStride` 用 stride，否则 `comps * step`）
+    pub elem_stride: usize,
+    /// 单个分量的字节宽
+    pub step: usize,
+    pub count: usize,
+    pub ctype: u32,
+    pub normalized: bool,
+}
+
+/// 🔴 解析并验证一个 accessor 的字节布局（第 27 批；未结案 #4：GLB `byteStride` 敌意值 fail-closed）。
+///
+/// 以前 `byteStride: 0` 被静默当成「密集」、其余任意值照读（1/2/3... 顶多重叠读）——
+/// 读出来的**仍是合法浮点数** ⇒ 不崩不报、几何静静乱掉。现在按 glTF 2.0 硬约束：
+/// `byteStride ∈ [4,252]` 且 4 的倍数、且不小于该 accessor 元素大小；accessor 的字节范围
+/// 必须落在所属 `bufferView.byteLength` 内（只看 BIN 总长会跨界读邻块，同样全是合法浮点数）
+/// 且落在 BIN 内。
+///
+/// 另：`count` 必须**先验域**（`f64 as usize` 是饱和转换：负数→0、1e300→usize::MAX），
+/// 并在分配之前用 `count ≤ bin.len()/step + 1` 挡住离奇分配请求（防 OOM abort / capacity overflow）。
+/// `count` / `componentType` 是 glTF accessor 必填字段：缺了就明说缺，不许兜底成 0 或 FLOAT。
+pub(crate) fn accessor_span(
+    json: &crate::llm_cmd::Json,
+    bin: &[u8],
+    idx: usize,
+    comps: usize,
+) -> Result<AccessorSpan, String> {
+    let acc = json
+        .get("accessors")
+        .and_then(|a| a.as_arr())
+        .and_then(|a| a.get(idx))
+        .ok_or("accessor 缺失")?;
+    let count_raw = acc
+        .get("count")
+        .and_then(|c| c.as_f64())
+        .ok_or("accessor 缺 count")?;
+    if !count_raw.is_finite() || count_raw < 0.0 || count_raw > usize::MAX as f64 / 2.0 {
+        return Err(format!("accessor count 非法（{count_raw}）"));
+    }
+    let count = count_raw as usize;
+    let ct_raw = acc
+        .get("componentType")
+        .and_then(|c| c.as_f64())
+        .ok_or("accessor 缺 componentType")?;
+    if !ct_raw.is_finite() || ct_raw < 0.0 || ct_raw > u32::MAX as f64 {
+        return Err(format!("accessor componentType 非法（{ct_raw}）"));
+    }
+    let ctype = ct_raw as u32;
+    let normalized = acc.get("normalized").and_then(|b| b.as_bool()).unwrap_or(false);
+    // 不受信的 JSON 数字转 `usize` 必须**先验域**（2026-10-19 外部复核指出）：
+    // `f64 as usize` 饱和转换 ⇒ 负数→0、`1e300`→`usize::MAX`，随后 `+`/`*` 在 release 下回绕。
+    fn raw_offset(v: Option<f64>, field: &str) -> Result<usize, String> {
+        match v {
+            None => Ok(0),
+            Some(x) => {
+                if !x.is_finite() || x < 0.0 || x > usize::MAX as f64 / 2.0 {
+                    return Err(format!("GLB {field} 非法（{x}）"));
+                }
+                Ok(x as usize)
+            }
+        }
+    }
+    let bv = raw_offset(acc.get("bufferView").and_then(|b| b.as_f64()), "bufferView")?;
+    let bview = json
+        .get("bufferViews")
+        .and_then(|b| b.as_arr())
+        .and_then(|b| b.get(bv))
+        .ok_or_else(|| format!("GLB accessor 引用的 bufferViews[{bv}] 不存在"))?;
+    let view_off = raw_offset(
+        bview.get("byteOffset").and_then(|b| b.as_f64()),
+        "bufferViews[].byteOffset",
+    )?;
+    // byteLength 是 glTF 必填字段：缺了就只能拿整个 BIN 当上界 ⇒ 跨界读邻块没人拦。
+    let view_len = match bview.get("byteLength").and_then(|b| b.as_f64()) {
+        Some(v) => raw_offset(Some(v), "bufferViews[].byteLength")?,
+        None => return Err("GLB bufferViews[] 缺 byteLength".to_string()),
+    };
+    let acc_off = raw_offset(
+        acc.get("byteOffset").and_then(|b| b.as_f64()),
+        "accessors[].byteOffset",
+    )?;
+    let base = view_off
+        .checked_add(acc_off)
+        .ok_or("GLB accessor byteOffset 相加溢出")?;
+    let stride = match bview.get("byteStride").and_then(|b| b.as_f64()) {
+        None => None,
+        Some(v) => {
+            let st = raw_offset(Some(v), "bufferViews[].byteStride")?;
+            if !(4..=252).contains(&st) || st % 4 != 0 { // byte_stride_spec_range
+                return Err(format!(
+                    "GLB bufferViews[].byteStride 非法（{st}）：必须为 4..=252 且是 4 的倍数"
+                ));
+            }
+            Some(st)
+        }
+    };
+    // 分量字节宽。未知 componentType 必须报错：整型按 4 字节 FLOAT 读出来仍是合法浮点数。
+    let step = match ctype {
+        5120 | 5121 => 1, // BYTE / UNSIGNED_BYTE
+        5122 | 5123 => 2, // SHORT / UNSIGNED_SHORT
+        5125 | 5126 => 4, // UNSIGNED_INT / FLOAT
+        other => return Err(format!("GLB accessor 不支持的 componentType {other}")),
+    };
+    let elem_bytes = comps
+        .checked_mul(step)
+        .ok_or("GLB accessor 元素大小溢出")?;
+    if let Some(st) = stride {
+        if st < elem_bytes {
+            return Err(format!(
+                "GLB bufferViews[].byteStride ({st}) 小于该 accessor 元素大小 {elem_bytes}（{comps} 分量 × {step} 字节）"
+            ));
+        }
+    }
+    let elem_stride = stride.unwrap_or(elem_bytes);
+    // 🔴 先验界，再分配：`count` 直接来自不可信 JSON，`Vec::with_capacity(count*comps)` 写在
+    // 越界检查之前会在畸形输入上先按几十亿元素要内存（Windows / overcommit=2 下直接 abort）。
+    let count_cap = bin.len() / step.max(1) + 1;
+    if count > count_cap {
+        return Err(format!(
+            "GLB accessor: count {count} 超出二进制块能容纳的上界 {count_cap}（bin {} 字节 / 每元素至少 {} 字节）",
+            bin.len(),
+            step.max(1)
+        ));
+    }
+    // accessor 整体必须落在 bufferView 内（view 长度来自文件声明），且落在 BIN 内（view 可能虚报）。
+    let span_bytes = if count == 0 {
+        0
+    } else {
+        (count - 1)
+            .checked_mul(elem_stride)
+            .and_then(|v| v.checked_add(elem_bytes))
+            .ok_or("GLB accessor 跨度溢出")?
+    };
+    let view_end = acc_off
+        .checked_add(span_bytes)
+        .ok_or("GLB accessor 跨度溢出")?;
+    if view_end > view_len {
+        return Err(format!(
+            "GLB accessor 越界：范围 {acc_off}..{view_end} 超出 bufferViews[].byteLength {view_len}"
+        ));
+    }
+    let bin_end = base
+        .checked_add(span_bytes)
+        .ok_or("GLB accessor 跨度溢出")?;
+    if bin_end > bin.len() {
+        return Err(format!(
+            "GLB accessor 越界：绝对范围 {base}..{bin_end} 超出 BIN {} 字节",
+            bin.len()
+        ));
+    }
+    Ok(AccessorSpan {
+        base,
+        elem_stride,
+        step,
+        count,
+        ctype,
+        normalized,
+    })
+}
+
 /// 追加单个 primitive（accessor 密集布局；顶点色=材质 baseColor；顶点/索引偏移拼接）
 fn append_prim(
     json: &crate::llm_cmd::Json,
@@ -133,145 +296,33 @@ fn append_prim(
 ) -> Result<(), String> {
     let _ = prim.get("material");
     // accessor 读取（componentType 感知 + **byteStride 感知**）
+    // 解析与验界统一在 `accessor_span`（第 27 批与 `skin::read_acc_f32` 共用同一份 ——
+    // 以前两份实现，stride/越界校验只改一边就漏一条静默错读路径）。
     // 整型分量必须按 glTF 的 `normalized` 标志换算：Blender 5.x 导出的 COLOR_0 就是
     // VEC4 + UNSIGNED_SHORT + normalized，直接取原值会得到 0..65535 当 albedo 用。
     fn read_acc(json: &crate::llm_cmd::Json, bin: &[u8], idx: usize, comps: usize) -> Result<Vec<f32>, String> {
-        let acc = json.get("accessors").and_then(|a| a.as_arr()).and_then(|a| a.get(idx)).ok_or("accessor 缺失")?;
-        // 🔴 2026-09-26：`count` 与 `componentType` 是 glTF accessor 的**必填**字段，
-        // 而它们以前各带一个兜底（`unwrap_or(0.0)` / `unwrap_or(5126.0)`）：
-        // - 缺 `count` ⇒ 读回 0 个元素 ⇒ 最后报"缺少 POSITION"（把"accessor 坏了"说成
-        //   "模型没导出位置"，**把人指向错方向**）；
-        // - 缺 `componentType` ⇒ **默认按 FLOAT 读**（VEC4+u16 的颜色会被当成浮点数 ⇒ 静默错色）。
-        // 与今天修的 `type`、未知 `componentType` 是同一条规矩：**读不了就明说读不了**。
-        // 判据 = `glb_accessor_missing_count_is_an_error_that_names_the_field` +
-        // `glb_accessor_missing_component_type_is_an_error_that_names_the_field`。
-        let count = acc.get("count").and_then(|c| c.as_f64()).ok_or("accessor 缺 count")? as usize;
-        let ctype = acc
-            .get("componentType")
-            .and_then(|c| c.as_f64())
-            .ok_or("accessor 缺 componentType")? as u32;
-        let norm = acc.get("normalized").and_then(|b| b.as_bool()).unwrap_or(false);
-        // 🔴 不受信的 JSON 数字转 `usize` 必须**先验域**（2026-10-19 外部复核指出）：
-        // `f64 as usize` 是**饱和**转换 —— 负数 → 0、`1e300` → `usize::MAX`，
-        // 而随后的 `off + …` 在 debug 下溢出 panic、在 release 下**回绕**
-        // ⇒ 绕过 `b + step > bin.len()` 的越界检查，静默读出错误几何。
-        fn raw_offset(v: Option<f64>, field: &str) -> Result<usize, String> {
-            match v {
-                None => Ok(0),
-                Some(x) => {
-                    if !x.is_finite() || x < 0.0 || x > usize::MAX as f64 / 2.0 {
-                        return Err(format!("GLB {field} 非法（{x}）"));
-                    }
-                    Ok(x as usize)
-                }
-            }
-        }
-        let bv = raw_offset(acc.get("bufferView").and_then(|b| b.as_f64()), "bufferView")?;
-        let bview = json.get("bufferViews").and_then(|b| b.as_arr()).and_then(|b| b.get(bv));
-        let off = raw_offset(
-            bview.and_then(|b| b.get("byteOffset")).and_then(|b| b.as_f64()),
-            "bufferViews[].byteOffset",
-        )?;
-        // accessor 自己还能再偏一段：多个 accessor 挤在同一个 bufferView 里时，这是唯一的区分手段。
-        // 以前不读它——ak12.glb 正是因此把 mesh0 的 NORMAL 读成了 POSITION、把 mesh1 读成了
-        // mesh0 前 988 个顶点的副本。几何全错，却一句错误信息都没有。
-        let off = off
-            .checked_add(raw_offset(
-                acc.get("byteOffset").and_then(|b| b.as_f64()),
-                "accessors[].byteOffset",
-            )?)
-            .ok_or("GLB accessor byteOffset 相加溢出")?;
-        // 🔴 **`bufferViews[].byteStride`（2026-09-14 补，未结案 #21）** —— 与上面那段注释
-        // 是**同一个 bug 的上一层**：`byteOffset` 修好之后，**交错缓冲**仍然会读错。
-        //
-        // 上面那个循环 `let b = off + i * step;` 走的是**密集**假设：每两个分量紧挨着。
-        // 而 glTF 允许一个 bufferView 里把 POSITION/NORMAL/UV **交错**排布
-        // （`byteStride` 就是"一个顶点占多少字节"），此时分量间距不是 `step` 而是
-        // `stride`，且每个顶点还要按 `comps` 歇一段。**两种排布读出来的都是"合法浮点数"**
-        // ⇒ 不崩、不报错、几何静静变成一团乱麻（`tools/glb_survey.py` 早就会报
-        // "byteStride(交错缓冲,会读错几何)"，但那是离线工具，运行时没人拦）。
-        //
-        // 修法是**正确支持**而不是拒绝：`byteStride` 只在 bufferView 上出现，
-        // 语义是"相邻两个**元素**（顶点）之间的字节数"；元素内部的分量仍按 `step` 连续。
-        let stride = match bview.and_then(|b| b.get("byteStride")).and_then(|b| b.as_f64()) {
-            None => None,
-            Some(v) => {
-                let st = raw_offset(Some(v), "bufferViews[].byteStride")?;
-                if st > 0 { Some(st) } else { None }
-            }
+        let sp = accessor_span(json, bin, idx, comps)?;
+        let div = match (sp.ctype, sp.normalized) {
+            (5120, true) => 127.0,
+            (5121, true) => 255.0,
+            (5122, true) => 32767.0,
+            (5123, true) => 65535.0,
+            _ => 1.0,
         };
-        // (bytes per component, divisor applied only when the spec says the value is normalized)
-        let (step, div): (usize, f32) = match ctype {
-            5120 => (1, if norm { 127.0 } else { 1.0 }),   // BYTE
-            5121 => (1, if norm { 255.0 } else { 1.0 }),   // UNSIGNED_BYTE
-            5122 => (2, if norm { 32767.0 } else { 1.0 }), // SHORT
-            5123 => (2, if norm { 65535.0 } else { 1.0 }), // UNSIGNED_SHORT
-            5125 => (4, 1.0),                              // UNSIGNED_INT (indices)
-            5126 => (4, 1.0),                              // FLOAT
-            // 🔴 2026-09-26：这里以前是 `_ => (4, 1.0)` —— **任何**未知 componentType
-            // 都按 4 字节浮点读。与上面 byteOffset / byteStride 两处是同一个形状：
-            // 4 字节整数当 f32 读出来**仍是合法浮点数**，于是坏资产不崩不报，
-            // 几何静静变成一团乱麻。**读不了就明说读不了**（判据见
-            // `glb_unknown_component_type_is_an_error_that_names_itself`）。
-            other => {
-                return Err(format!("GLB accessor 不支持的 componentType {other}"));
-            }
-        };
-        // 交错时：元素间距 = `stride`，元素内分量间距 = `step`。
-        // 密集时 `stride` 为 None ⇒ 退化成原来那句 `off + i * step`（逐位不变，
-        // 所以**现有全部资产的行为不受影响**，这一点有测试锁着）。
-        let elem_stride = stride.unwrap_or(step * comps);
-
-        // 🔴 **先验界，再分配**（2026-10-15，外部复核指出第 6 条，已对着代码确认）。
-        //
-        // 原来是 `let mut out = Vec::with_capacity(count * comps);` 写在
-        // `if b + step > bin.len()` **之前** —— 而 `count` 直接来自**不可信的 JSON**
-        // （`acc.get("count")... as usize`）。一个畸形 GLB 里写
-        // `"count": 2000000000` ⇒ `count * comps` 是几十亿
-        // ⇒ `Vec::with_capacity` 先按这个数去要内存：**OOM abort 或 capacity overflow
-        // panic**，而且**越界检查根本轮不到执行**。
-        // 这不是"读到坏数据"，是**读之前就先把进程打死**。
-        //
-        // 界怎么取：每个元素至少要占 `step` 个字节（分量不可能比它自己的宽度还短），
-        // 所以 `count` 绝不可能超过 `bin.len() / step`。这个上界与具体排布无关，
-        // 不依赖 `stride`/`off` 的正确性 —— 它只用来**挡住离奇的分配请求**，
-        // 精确的逐元素越界仍由下面那个循环判定（那里才是权威）。
-        let elem_min_bytes = step.max(1);
-        let count_cap = bin.len() / elem_min_bytes + 1;
-        if count > count_cap {
-            return Err(format!(
-                "GLB accessor: count {} 超出二进制块能容纳的上界 {}（bin {} 字节 / 每元素至少 {} 字节）",
-                count,
-                count_cap,
-                bin.len(),
-                elem_min_bytes
-            ));
-        }
-        // 到这里 `count <= bin.len() + 1` ⇒ `count * comps` 不可能溢出，也不可能提出
-        // 离奇的分配请求（`comps` 是常量 2/3/4 这一档）。
-        let mut out = Vec::with_capacity(count * comps);
-        for i in 0..count * comps {
-            // 🔴 全程 checked 算术（2026-10-19 外部复核指出）：`off`/`elem_stride` 来自
-            // 不受信 JSON，普通 `+`/`*` 在 debug 下会溢出 panic、在 release 下回绕后
-            // **绕过下面的界检查**静默读错数据。
-            let b = (i / comps)
-                .checked_mul(elem_stride)
-                .and_then(|v| v.checked_add(off))
-                .and_then(|v| v.checked_add((i % comps) * step))
-                .ok_or("GLB accessor 偏移溢出")?;
-            if b.checked_add(step).map_or(true, |end| end > bin.len()) {
+        let mut out = Vec::with_capacity(sp.count * comps);
+        for i in 0..sp.count * comps {
+            let b = sp.base + (i / comps) * sp.elem_stride + (i % comps) * sp.step;
+            if b.checked_add(sp.step).map_or(true, |end| end > bin.len()) {
                 return Err("GLB accessor 越界".into());
             }
-            let v = match ctype {
+            let v = match sp.ctype {
                 5125 => u32::from_le_bytes([bin[b], bin[b + 1], bin[b + 2], bin[b + 3]]) as f32,
                 5123 => u16::from_le_bytes([bin[b], bin[b + 1]]) as f32,
                 5122 => i16::from_le_bytes([bin[b], bin[b + 1]]) as f32,
                 5121 => bin[b] as f32,
                 5120 => bin[b] as i8 as f32,
-                // 上面已把其余类型全部拒绝，这里只可能是 FLOAT（写 `_` 会让"漏了一种类型"
-                // 重新变成静默路径）。
                 5126 => f32::from_le_bytes([bin[b], bin[b + 1], bin[b + 2], bin[b + 3]]),
-                other => unreachable!("componentType {other} 已在上面被拒"),
+                other => unreachable!("componentType {other} 已在 accessor_span 被拒"),
             };
             out.push(v / div);
         }
@@ -1029,5 +1080,116 @@ mod tests {
             "3000 条里只解出 {ok_count} 条 ⇒ 测试没走到解析层"
         );
     }
+
+    /// 🔴 第 27 批（E3 资产管线；未结案 #4）：GLB `byteStride` 敌意值必须 fail-closed，
+    /// 交错布局照旧精确；`assets::read_acc` 与 `skin::read_acc_f32` 共用同一份布局校验。
+    ///
+    /// 1) 正对照：stride=16 的两个 VEC3 顶点，第二顶点从字节 16 起（12..16 是填充 99.0）；
+    /// 2) 非法 byteStride（0/1/2/3/6/13/255/256/508/-4/1e20）→ Err 且点名 byteStride；
+    /// 3) 4 的倍数但小于元素大小（4/8 < 12）→ Err 点名 byteStride/小于；
+    /// 4) accessor 范围超出 bufferView.byteLength → Err 点名越界（跨界读邻块同样是合法浮点数）；
+    /// 5) bufferView 虚报长度 > BIN → Err 越界；
+    /// 6) bufferView 缺 byteLength → Err 点名 byteLength；
+    /// 7) skin::read_acc_f32 对非法 stride / 越界同样拒绝，合法布局仍能读。
+    ///
+    /// 反向验证：把 `assets.rs` 里 `if !(4..=252).contains(&st) || st % 4 != 0 { // byte_stride_spec_range`
+    /// 改成 `if false { // byte_stride_spec_range` ⇒ 0/1/2/3/6/13 被当 stride 照读，本判据红。
+    #[test]
+    fn glb_hostile_byte_stride_rejected_and_interleaved_layout_exact() {
+        let make = |view_len: usize, stride: &str, bin_size: usize| -> Vec<u8> {
+            let json = format!(
+                "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\
+                 \"nodes\":[{{\"mesh\":0}}],\"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0}}}}]}}],\
+                 \"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}}],\
+                 \"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":{view_len}{stride}}}]}}"
+            );
+            build_glb(&json, &vec![0u8; bin_size])
+        };
+        // 1) 正对照：stride 16 交错，跳过 12..16 的填充
+        let mut bin = vec![0u8; 64];
+        for (i, v) in [1.0f32, 2.0, 3.0].iter().enumerate() {
+            bin[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        bin[12..16].copy_from_slice(&99.0f32.to_le_bytes());
+        for (i, v) in [4.0f32, 5.0, 6.0].iter().enumerate() {
+            bin[16 + i * 4..20 + i * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\
+            \"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\
+            \"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\
+            \"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":64,\"byteStride\":16}]}";
+        let m = parse_glb(&build_glb(json, &bin)).expect("stride=16 正对照应解析成功");
+        assert_eq!(m.verts.len(), 2);
+        assert_eq!(&m.verts[0][..3], &[1.0f32, 2.0, 3.0][..]);
+        assert_eq!(
+            &m.verts[1][..3],
+            &[4.0f32, 5.0, 6.0][..],
+            "第二顶点应跳过填充从字节 16 读"
+        );
+        // 2) 非法 stride 值
+        for bad in [
+            "0", "1", "2", "3", "6", "13", "255", "256", "508", "-4", "99999999999999999999",
+        ] {
+            let err = parse_glb(&make(64, &format!(",\"byteStride\":{bad}"), 64))
+                .err()
+                .unwrap_or_else(|| panic!("byteStride={bad} 必须被拒（不是静默按密集/错位读）"));
+            assert!(err.contains("byteStride"), "要指明 byteStride（{bad}），实得: {err}");
+        }
+        // 3) 4 的倍数但小于元素大小 12
+        for bad in ["4", "8"] {
+            let err = parse_glb(&make(64, &format!(",\"byteStride\":{bad}"), 64))
+                .err()
+                .unwrap_or_else(|| panic!("byteStride={bad} < 12 必须被拒"));
+            assert!(err.contains("byteStride") && err.contains("小于"), "{err}");
+        }
+        // 4) 超出 bufferView.byteLength（2 顶点 stride 16 需 28 字节 > 24）
+        let err = parse_glb(&make(24, ",\"byteStride\":16", 64))
+            .err()
+            .expect("超出 bufferView.byteLength 必须被拒");
+        assert!(err.contains("byteLength") && err.contains("越界"), "{err}");
+        // 5) bufferView 虚报长度 > BIN
+        let err = parse_glb(&make(64, ",\"byteStride\":16", 20))
+            .err()
+            .expect("超出 BIN 必须被拒");
+        assert!(err.contains("越界"), "{err}");
+        // 6) 缺 byteLength
+        let json6 = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\
+            \"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\
+            \"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\
+            \"bufferViews\":[{\"buffer\":0,\"byteOffset\":0}]}";
+        let err = parse_glb(&build_glb(json6, &vec![0u8; 64]))
+            .err()
+            .expect("缺 byteLength 必须被拒");
+        assert!(err.contains("byteLength"), "{err}");
+        // 7) skin 读取器共用同一份校验
+        let jbad = crate::llm_cmd::parse_json_fn(
+            "{\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\
+             \"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":64,\"byteStride\":2}]}",
+        )
+        .unwrap();
+        let err = crate::engine::skin::read_acc_f32(&jbad, &vec![0u8; 64], 0, 3)
+            .expect_err("skin 读取器也必须拒绝 stride=2");
+        assert!(err.contains("byteStride"), "{err}");
+        let jover = crate::llm_cmd::parse_json_fn(
+            "{\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"}],\
+             \"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}]}",
+        )
+        .unwrap();
+        let err = crate::engine::skin::read_acc_f32(&jover, &vec![0u8; 64], 0, 3)
+            .expect_err("skin 读取器也必须拒绝越出 bufferView 的 accessor");
+        assert!(err.contains("越界"), "{err}");
+        let jok = crate::llm_cmd::parse_json_fn(
+            "{\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\
+             \"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}]}",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::engine::skin::read_acc_f32(&jok, &vec![0u8; 36], 0, 3)
+                .unwrap()
+                .len(),
+            9
+        );
+    }
+
 }
 
