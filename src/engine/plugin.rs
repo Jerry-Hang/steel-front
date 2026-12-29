@@ -6840,7 +6840,7 @@ mod tests {
             aspect: 1.0,
         };
         let (a, b, c) = {
-            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            let ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
             let a = ctx
                 .scene
                 .spawn(None, Transform::from_translation(glam::Vec3::new(0.0, 0.0, -3.0)));

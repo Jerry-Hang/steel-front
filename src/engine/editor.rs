@@ -2745,7 +2745,9 @@ mod tests {
             }
         }
         // 接线：生产代码必须真的把提示画进面板（而不只是函数存在）
-        let prod = include_str!("editor.rs")
+        // 行尾归一：Windows 检出是 CRLF，不归一 `#[cfg(test)]\nmod ` 切不开（2026-12-29 同步 Linux 回归）
+        let src = include_str!("editor.rs").replace("\r\n", "\n");
+        let prod = src
             .split("#[cfg(test)]\nmod ")
             .next()
             .unwrap_or("");

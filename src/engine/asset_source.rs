@@ -67,7 +67,11 @@ impl AssetSource for FsSource {
             let p = e.path();
             if p.is_file() {
                 if let Some(s) = p.to_str() {
-                    out.push(s.to_string());
+                    // 🔴 跨平台协议统一用 `/`（2026-12-29 Windows 同步回归）：旧实现直接 `s.to_string()`
+                    // ⇒ Windows 给出 `assets\props\x.glb`：`AssetBrowser::from_paths` 按 `/` 取文件名时
+                    // 整条路径成了 name，AIPC `asset.browse/step` 回执与编辑器显示都带反斜杠。
+                    // `std::fs` 在 Windows 接受 `/`，所以统一成 `/` 也能直接回读。
+                    out.push(s.replace('\\', "/"));
                 }
             }
         }
@@ -361,6 +365,33 @@ mod tests {
             got.iter().all(|p| !p.contains("sub/")),
             "list_dir 不应递归进子目录"
         );
+    }
+
+    /// 🔴 **`FsSource::list_dir` 在 Windows 上也必须返回 `/` 分隔路径**（2026-12-29 同步 Linux 回归）：
+    /// 旧实现直接 `e.path().to_str()` ⇒ Windows 给出 `assets\props\a.glb`；而 `AssetBrowser`
+    /// 的 `rsplit('/')` 取文件名、AIPC `asset.browse/step` 回执、`scene.instantiate` 的路径协议
+    /// 都是 `/` ⇒ 资产名变成整条带反斜杠的路径、`asset_browser_commands_filter_...` 在 Windows 红。
+    /// 契约：`list_dir` 返回 `assets/...`（与 `MemSource` 同口径）；`std::fs` 在 Windows 也接受 `/`。
+    ///
+    /// 反向验证：把 `FsSource::list_dir` 里 `s.replace('\\', "/")` 改回 `s.to_string()`
+    /// ⇒ 本判据红（Windows 上路径含反斜杠，Linux 上本就无 `\`、不受影响）。
+    #[test]
+    fn fs_source_list_dir_returns_forward_slash_paths() {
+        let got = FsSource.list_dir("assets/props").expect("列举 assets/props 失败");
+        assert!(!got.is_empty(), "assets/props 列举为空");
+        for p in &got {
+            assert!(
+                !p.contains('\\'),
+                "list_dir 返回了反斜杠路径（跨平台协议应为 `/`）：{p}"
+            );
+            assert!(p.starts_with("assets/props/"), "路径前缀不对：{p}");
+            // 与 `AssetBrowser::from_paths` 同一取文件名规则：必须只剩文件名
+            let name = p.rsplit('/').next().unwrap_or(p);
+            assert!(
+                name.ends_with(".glb") && !name.contains('\\'),
+                "按 `/` 取文件名失败：{p}"
+            );
+        }
     }
 
     #[test]

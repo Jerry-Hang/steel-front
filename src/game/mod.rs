@@ -61,6 +61,10 @@ mod layering_tests {
             let Ok(text) = std::fs::read_to_string(root.join(rel)) else {
                 continue;
             };
+            // 行尾归一（Windows 检出是 CRLF）：下面的 `#[cfg(test)]\nmod ` 分隔符含 `\n`，
+            // 不归一会在 Windows 上切不开 ⇒ 把测试段的 `crate::game::` 误判成生产依赖
+            // （2026-12-29 同步 Linux 回归）。按行归一不改变行数，行号仍然准确。
+            let text = text.replace("\r\n", "\n");
             // 单测模块可以依赖玩法层（例如 plugin 的 AIPC 测试构造 Game 夹具），只扫生产代码：
             // 截到第一个 `#[cfg(test)]\nmod ` 之前（字段级的 `#[cfg(test)]` 不受影响）。
             let prod = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
@@ -122,6 +126,8 @@ mod layering_tests {
             let Ok(src) = std::fs::read_to_string(path) else {
                 panic!("读不到 {path}");
             };
+            // 行尾归一（Windows 检出是 CRLF），否则 `#[cfg(test)]\nmod ` 切不开、测试段被当生产段
+            let src = src.replace("\r\n", "\n");
             let prod = src.split("#[cfg(test)]\nmod ").next().unwrap_or(&src);
             assert!(
                 !prod.contains("crate::game::ai"),
@@ -156,6 +162,8 @@ mod layering_tests {
         let Ok(src) = std::fs::read_to_string("src/engine/procedural.rs") else {
             panic!("读不到 src/engine/procedural.rs");
         };
+        // 行尾归一（Windows 检出是 CRLF），否则 `#[cfg(test)]\nmod ` 切不开、测试段被当生产段
+        let src = src.replace("\r\n", "\n");
         let prod = src.split("#[cfg(test)]\nmod ").next().unwrap_or(&src);
         assert!(
             prod.len() > 4000,

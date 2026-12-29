@@ -999,8 +999,6 @@ fn idle_waits_without_a_timeout_are_counted_and_pinned() {
 /// `helpers::swapchain_final_layout`；`PRESENT_SRC_KHR` 只许出现在那个 helper 里。
 #[cfg(test)]
 mod overlay_layout_tests {
-    use super::*;
-
     fn overlay_is_comment(line: &str) -> bool {
         let t = line.trim_start();
         t.starts_with("//") || t.starts_with("/*") || t.starts_with('*')
@@ -1070,8 +1068,6 @@ mod overlay_layout_tests {
 /// 修复点一旦退回旧写法（zip 短侧 / 显式 free / 直接 return / clear 丢句柄 / 配对失败不漏销毁）就红。
 #[cfg(test)]
 mod error_path_lifetime_tests {
-    use super::*;
-
     fn strip_comments(src: &str) -> String {
         src.lines()
             .filter(|l| {
@@ -1209,8 +1205,6 @@ mod error_path_lifetime_tests {
 /// （本机无 Vulkan 验证层、初始化失败也造不出来 ⇒ 用源码扫描钉住形状）。
 #[cfg(test)]
 mod pipeline_init_lifetime_tests {
-    use super::*;
-
     fn strip_comments(src: &str) -> String {
         src.lines()
             .filter(|l| {
