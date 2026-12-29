@@ -351,7 +351,7 @@
 
 ## 2026-10-12 · Android 性能大扫除（物理 -83%）+ 诊断开关复活 + 切屏黑屏
 
-> 分支 `feature/android-port`。设备 OPPO PLD110 / Adreno 810 / 2400×1080 / 120Hz。
+> 分支 `feature/android-port`。设备 <android-test-device> / Adreno 810 / 2400×1080 / 120Hz。
 > 起点 `2bd8337`，本段结束 `78b07d7`。
 
 ### 交付（按价值排序）
@@ -399,8 +399,8 @@ game: wave=1 enemies=8 phys_us=3241  ai_us=596
 * **本机 `bash` 会把跨行 `python3 -c` 压成一行** ⇒ 多行脚本一律用 `python3 - <<'PYEOF'` heredoc。
 * **`/tmp` 会被周期清理**，跨天任务的状态别放那儿。
 * **看门狗扛不住重启**（`nohup`/`setsid` 都是进程级）；要真常驻得用 user systemd 或 `@reboot`。
-* **公网路径靠 Tailscale**（两端都装了）：手机 `100.64.65.26`、电脑 `100.68.80.87`。
-  手机拿走时用 `adb connect 100.64.65.26:5555`；手机侧 Tailscale 会被系统杀，需要保活。
+* **公网路径靠 Tailscale**（两端都装了）：手机 `<tailscale-ip>`、电脑 `<pc-tailscale-ip>`。
+  手机拿走时用 `adb connect <tailscale-ip>:5555`；手机侧 Tailscale 会被系统杀，需要保活。
 * **测量环境会变**：手机**快充时 GPU 被热管理压住** ⇒ `present_us` 985→13670、fps 229→45，
   而 `cull_us`/`record_us` 一字不差。**CPU/GPU 分段对比是分辨"代码回归"与"机器变了"的唯一可靠手段。**
 
@@ -659,17 +659,17 @@ cyc = upd + ren                     ✅ 自洽
 **⇒ 这是下一个目标。**
 
 #### 🔴 网络拓扑记错了一整天，值得单独记一条
-我一直以为**电脑开热点、手机是客户端**（`10.42.0.1` 是电脑、`10.42.0.97` 是手机），
-所以无线 ADB 一直连 `10.42.0.97:5555` —— **那个地址早就过期了**。
+我一直以为**电脑开热点、手机是客户端**（`<lan-a>` 是电脑、`<lan-b>` 是手机），
+所以无线 ADB 一直连 `<lan-b>:5555` —— **那个地址早就过期了**。
 
 实际拓扑（用户点明后核对）：
 ```
-电脑 wlp4s0 = 10.99.179.87/24   SSID = "OPPO K12s"   ← 电脑连的是【手机】的热点
-默认网关    = 10.99.179.103                         ← 就是手机的热点接口 wlan1
-手机 wlan1  = 10.99.179.103/24
-手机 tun1   = 100.64.65.26      （Tailscale）
+电脑 wlp4s0 = <pc-ip>/24   SSID = "<phone-ssid>"   ← 电脑连的是【手机】的热点
+默认网关    = <phone-ip>                         ← 就是手机的热点接口 wlan1
+手机 wlan1  = <phone-ip>/24
+手机 tun1   = <tailscale-ip>      （Tailscale）
 ```
-**⇒ 正确的本地地址是 `10.99.179.103:5555`，adb shell 往返 43~76ms**
+**⇒ 正确的本地地址是 `<phone-ip>:5555`，adb shell 往返 43~76ms**
 （Tailscale 那条是 ~500ms —— **慢 7~10 倍**）。
 
 **教训**：**"谁开的热点"这类前提要现场核对，不能靠记忆。**
@@ -1239,8 +1239,7 @@ tree_oak↔tree_oak 16、barrier_hesco↔building 16、container↔(building/tre
 
 ### 2026-10-22：接入 ACDM 跨设备记忆（双轨）
 
-- 本机既有基础设施：`~/acdm-store`（GitHub `Jerry-Hang/acdm-memory`，`main` 分支）+
-  `~/.local/bin/{acdm-record,acdm-sync,acdm-bootstrap}` + `mem 0.1.0`。
+- 记忆库：GitHub `Jerry-Hang/acdm-memory`（`main` 分支）+ `acdm-record` / `acdm-sync` / `acdm-bootstrap` CLI。
 - steel-front 已确立**双轨**：每次提交后 `acdm-record steel-front "<摘要>" <仓库内相对文件...>`
   再 `acdm-sync`；换设备 `git pull` 记忆库即可接上上下文。
 - 约定写进 `README.md`（顶部指引）与 `AGENTS.md` 铁律 F；首次事件已记录并推送。
@@ -1822,7 +1821,7 @@ A/B（双二进制、公园中央俯视机位）：地面带 **G−R 从 3.9 提
 
 - 契约：抖动会改外轮廓 ⇒ 生成器末尾把包围盒**归一化到 `CONTRACT_SIZES`**
   （5.594×5.552×7.708，逐轴缩放 + 底面居中），契约测试绿；
-- 顺手修 `gen_props.py` 默认输出 `D:/Rust/...`（Linux 下会建出 `D:` 垃圾目录）→ `assets/props`；
+- 顺手修 `gen_props.py` 默认输出 `<repo>/...`（Linux 下会建出 `D:` 垃圾目录）→ `assets/props`；
 - 引擎 A/B（默认第一人称，1280×720）：**7.27%** 像素变化、亮度 +1.2（冠顶提亮）；
   1600p 同负载 fps 噪声内（当前机器有其它负载，两组 270–285 交错）。
 
@@ -5848,7 +5847,7 @@ undo    → entities=3（撤销把删掉的那个带回来）
 
 ### 2026-11-25：ACDM 中心库不可达时的处理（记一次外部故障）
 
-`ssh armbian` 三次超时（`100.75.222.116:22`），ACDM 中心库（盒子）不可达。
+`ssh <linux-box>` 三次超时（`<box-ip>:22`），ACDM 中心库（盒子）不可达。
 按规矩**不动网络/Tailscale 配置**，改用现成远端做临时备份：
 
 | 远端 | 结果 |
@@ -6138,7 +6137,7 @@ asset.skin_status tools/fixtures/skinned_bar.glb → joints=2 verts=3 posed=3 ch
 **存盘 → 撤销 → 读回 → 再存盘：`diff` 无输出（逐字节相同）** ✓
 
 ⚠️ **ACDM 中心库与 VPS 又断了**（本轮两次）：
-- `ssh armbian`（盒子 `100.75.222.116`）三次超时；
+- `ssh <linux-box>`（盒子 `<box-ip>`）三次超时；
 - `origin`（VPS）报"无法读取远程仓库"（先 SSH 断连，后路径不可达）。
 已推到 `github-backup`（`c22f6ba`），本地库也有事件 ⇒ **数据没丢**，只是还没到盒子。
 按规矩不动网络配置。盒子恢复后补一次 `acdm-sync` 即可。
@@ -7241,7 +7240,7 @@ C 类 2（`destructible_cover` / `ai_command_chain`）。
 再看同一机位的窗格对比度是否回来。判据：**窗带区域 std ↑ 且天空不变**。
 
 ⚠️ 环境问题：`~/.local/bin/blender` 是**悬空软链**（指向已不存在的 `blender-5.2.1`，
-现在是 `blender-5.2.3`）。当前用绝对路径 `/home/jerry/opt/blender-5.2.3-linux-x64/blender`
+现在是 `blender-5.2.3`）。当前用绝对路径 `~/opt/blender-5.2.3-linux-x64/blender`
 可正常工作；软链要不要修由用户决定。
 
 ### 2026-12-04（法线分裂）：假设**被证伪**，但挖出两条硬事实
@@ -7586,15 +7585,15 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
   - 对侧视角 `/tmp/steel_front_1796461461.png`（`fly:-82.5,8.0,12.0:180,5`，827,821 B）：`downtown_large` 的 `+Z` 侧显现出完整大门框、壁柱与 6 层凹进窗框几何，证实正背面颠倒与背面无窗。
 
 #### 3. 设计与核查交付物指针
-- `2026-12-05` GPU 逐顶点蒙皮与角色材质贴图接入方案：[PLAN-gpu-skin.md](file:///home/jerry/Work/steel-front/docs/PLAN-gpu-skin.md)（零改 `src/`）。
-- `2026-12-05` 文档与判据一致性只读核查报告：[AUDIT-2026-12-05.md](file:///home/jerry/Work/steel-front/docs/AUDIT-2026-12-05.md)（未改 `AGENTS.md` 与 `docs/JUDGE-DEBT.md`）。
+- `2026-12-05` GPU 逐顶点蒙皮与角色材质贴图接入方案：[PLAN-gpu-skin.md](../docs/PLAN-gpu-skin.md)（零改 `src/`）。
+- `2026-12-05` 文档与判据一致性只读核查报告：[AUDIT-2026-12-05.md](../docs/AUDIT-2026-12-05.md)（未改 `AGENTS.md` 与 `docs/JUDGE-DEBT.md`）。
 
 ---
 
 ### 2026-12-05 · 第 3 批收尾：资产盲墙修复 / 文档漂移对齐 / GPU 骨骼变换第 1 步
 
 #### 1. 修复 `downtown_*` 四面开窗（资产侧 `build_city_kit.py`）
-- **改动**：在 `tools/blender/build_city_kit.py` 新增 `downtown_large`、`downtown_medium`、`downtown_small`（东欧板楼风格，四立面统一开窗、加转角连续窗台/层间腰线 `_wrap_band`，不改 `city.rs` yaw）；并用 `/home/jerry/opt/blender-5.2.3-linux-x64/blender` 同步生成完整模型与 `_lod1` / `_lod2`（严格对齐 `CONTRACT_SIZES` 精确尺寸，`use_uv=False` 保持冷灰混凝土顶点色，避免误采 `prop_atlas.png` 杂色格）；`preview_glb.py` 四视图已目视确认。
+- **改动**：在 `tools/blender/build_city_kit.py` 新增 `downtown_large`、`downtown_medium`、`downtown_small`（东欧板楼风格，四立面统一开窗、加转角连续窗台/层间腰线 `_wrap_band`，不改 `city.rs` yaw）；并用 `~/opt/blender-5.2.3-linux-x64/blender` 同步生成完整模型与 `_lod1` / `_lod2`（严格对齐 `CONTRACT_SIZES` 精确尺寸，`use_uv=False` 保持冷灰混凝土顶点色，避免误采 `prop_atlas.png` 杂色格）；`preview_glb.py` 四视图已目视确认。
 - **逐面 `dark_window_tris` 实测**（改前 `-Z`/`+X` 均为 `0`）：
   - `downtown_large.glb`（`7764v / 3882t`, `20.644×16.645×28.000`）：`-Z=112`、`+Z=112`、`-X=96`、`+X=96`（`_lod1` `5820v` & `_lod2` `2468v` 同为 `112/112/96/96`）。
   - `downtown_medium.glb`（`5436v / 2718t`, `15.056×13.056×25.009`）：`-Z=70`、`+Z=70`、`-X=56`、`+X=56`（`_lod1` `3780v` & `_lod2` `1740v` 同为 `70/70/56/56`）。
@@ -7609,8 +7608,8 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 - `docs/JUDGE-DEBT.md`：补全当前实测 `193 / 195（99.0%）`，修正「剩余 2 条」与 `A 类` 表述为 `scale_factor_doubles_per_handle_length` 与 `obstacles_are_identical_with_and_without_assets`。
 
 #### 3. GPU 蒙皮第 1 步落地（不改 GPU 顶点/管线/mesh shader）
-- **改什么**：[skin.rs](file:///home/jerry/Work/steel-front/src/engine/skin.rs) 提取 `skin_joint_nodes`；[app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs) 新增 `SoldierSkinData`、`LoadedSoldierAsset` 与 `parse_soldier_glb_bytes` / `load_soldier_asset` 缓存，接通 `parse_glb_skin`、`parse_glb_animations`、`parse_glb_textures`、绑定姿势误差守卫（`> 1e-2` 拒收）与权重归一化（`skins=0` 仍退回静态模式）；[app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) 启动期改调 `load_soldier_asset()` 并打印静态/骨骼状态日志（0 `dead_code`、0 `#[allow]`）。
-- **怎么验证**：新增会红单测 `soldier_asset_parses_skin_animation_and_embedded_texture` 与 `soldier_asset_rejects_broken_bind_pose_matrices`，均已录入 [injections.txt](file:///home/jerry/Work/steel-front/tools/injections.txt) 与 [judge_claims_verified.txt](file:///home/jerry/Work/steel-front/tools/judge_claims_verified.txt) 并实测 `inject_check.py` 注入变红；静态 `soldier.glb` 画面逐像素 `0 / 504,000` 差值；无头 iGPU `RV3D_CAM='fly:-97,1.7,62:0,0'` 吞吐 fps（窗口帧数/窗口时长）由改前 `12.7s / 297 帧 = 23.4 fps`（`logs/perf_20261205_171930.log`）到改后 `12.6s / 338 帧 = 26.8 fps`（`logs/perf_20261205_172715.log`，属 ±20% 单对噪声范围内）；`RV3D_VALIDATION=1` 正常退出（exit 0，但本机未安装 `vulkan-validation-layers` 包，日志明确报告验证层不可用，按 `docs/linux-native.md:392` 记为不适用）。
+- **改什么**：[skin.rs](../src/engine/skin.rs) 提取 `skin_joint_nodes`；[app_assets.rs](../src/app_assets.rs) 新增 `SoldierSkinData`、`LoadedSoldierAsset` 与 `parse_soldier_glb_bytes` / `load_soldier_asset` 缓存，接通 `parse_glb_skin`、`parse_glb_animations`、`parse_glb_textures`、绑定姿势误差守卫（`> 1e-2` 拒收）与权重归一化（`skins=0` 仍退回静态模式）；[app_events.rs](../src/app_events.rs) 启动期改调 `load_soldier_asset()` 并打印静态/骨骼状态日志（0 `dead_code`、0 `#[allow]`）。
+- **怎么验证**：新增会红单测 `soldier_asset_parses_skin_animation_and_embedded_texture` 与 `soldier_asset_rejects_broken_bind_pose_matrices`，均已录入 [injections.txt](../tools/injections.txt) 与 [judge_claims_verified.txt](../tools/judge_claims_verified.txt) 并实测 `inject_check.py` 注入变红；静态 `soldier.glb` 画面逐像素 `0 / 504,000` 差值；无头 iGPU `RV3D_CAM='fly:-97,1.7,62:0,0'` 吞吐 fps（窗口帧数/窗口时长）由改前 `12.7s / 297 帧 = 23.4 fps`（`logs/perf_20261205_171930.log`）到改后 `12.6s / 338 帧 = 26.8 fps`（`logs/perf_20261205_172715.log`，属 ±20% 单对噪声范围内）；`RV3D_VALIDATION=1` 正常退出（exit 0，但本机未安装 `vulkan-validation-layers` 包，日志明确报告验证层不可用，按 `docs/linux-native.md:392` 记为不适用）。
 - **怎么回滚**：`git checkout -- src/app_assets.rs src/app_events.rs src/engine/skin.rs`。
 
 ---
@@ -7622,10 +7621,10 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 #### 1. 检视面板材质编辑 + 撤销 + 逐位往返（选方案 A：`tint.rgb` + `emissive`）
 - **为什么选方案 A**：`tint` 与 `emissive` 直接绑定在每个实体的 `Slot`（`EntityId`）上：① 撤销时经 `apply_to` 重建天然递增并校验 `EntityId.generation`；② `f32` 最短可逆十进制往返可将 `to_bits()` 逐位一致性钉死；③ 渲染侧只改变该选中实体的 `InstanceData.tint`，不会像方向光方位角那样改动全屏光影与天空。
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs)：`Slot` 新增 `tint: [f32; 3]`（默认 `DEFAULT_TINT = [0.35, 0.85, 1.0]`）与 `emissive: f32`（默认 `0.0`），提供 `tint_of` / `set_tint` / `emissive_of` / `set_emissive`（及 `#[cfg(test)] generation_of`）。
-  - [scene_view.rs](file:///home/jerry/Work/steel-front/src/engine/scene_view.rs)：`SceneView::extract` 将 `[r*(1+em), g*(1+em), b*(1+em), Authored(6.0)]` 写入渲染快照。
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：同步打通 `to_toml` / `from_toml` / `apply_to`（抽共用 `replace_scene_from`）及 `dump_lines`（末尾追加 `tint=... em=...`）。
-  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) + [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) + [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs) + [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs)：统一命令表注册 `scene.set_tint` 与 `scene.set_emissive`（命令数由 `38 → 42`）；检视面板增显 `tint`/`emissive` 行及底栏共用布局按钮 `[TINT]` / `[EM+]` / `[EM-]`，点击直接派发同一命令表并由 `run_command` 统一入撤销栈。
+  - [scene.rs](../src/engine/scene.rs)：`Slot` 新增 `tint: [f32; 3]`（默认 `DEFAULT_TINT = [0.35, 0.85, 1.0]`）与 `emissive: f32`（默认 `0.0`），提供 `tint_of` / `set_tint` / `emissive_of` / `set_emissive`（及 `#[cfg(test)] generation_of`）。
+  - [scene_view.rs](../src/engine/scene_view.rs)：`SceneView::extract` 将 `[r*(1+em), g*(1+em), b*(1+em), Authored(6.0)]` 写入渲染快照。
+  - [scene_io.rs](../src/engine/scene_io.rs)：同步打通 `to_toml` / `from_toml` / `apply_to`（抽共用 `replace_scene_from`）及 `dump_lines`（末尾追加 `tint=... em=...`）。
+  - [plugin.rs](../src/engine/plugin.rs) + [editor.rs](../src/engine/editor.rs) + [app_window.rs](../src/app_window.rs) + [app_events.rs](../src/app_events.rs)：统一命令表注册 `scene.set_tint` 与 `scene.set_emissive`（命令数由 `38 → 42`）；检视面板增显 `tint`/`emissive` 行及底栏共用布局按钮 `[TINT]` / `[EM+]` / `[EM-]`，点击直接派发同一命令表并由 `run_command` 统一入撤销栈。
 - **验证**：
   - 单测 A `inspector_material_edit_and_undo_restores_value_and_bumps_generation`：设置属性 → 连续两次 `scene.undo` → 回到初始 `DEFAULT_TINT` / `0.0`，旧句柄失效且新 `EntityId.generation` 递增。
   - 单测 B `material_tint_and_emissive_roundtrip_bitwise_exact`：`[0.12345679, 0.45678902, 0.8765432]` 与 `3.1415927` 经 `project_to_toml` → `apply_project_to` 后 `.to_bits()` 逐位相等。
@@ -7634,7 +7633,7 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
     - 改前（`t1_before.png`）→ 改后（`t1_after.png`，`tint=[1.0, 0.25, 0.08], emissive=5.0`）：3D 视口改动 **12,294 像素（1.779%）**，包围盒严格限于实体本身 `x=[576..703], y=[360..473]`（实体均值 RGB `[91.21, 131.02, 133.87] → [212.55, 160.59, 94.73]`）；面板数字变化 **2,142 像素** `x=[970..1195], y=[633..709]`；**天空 `[0..960, 0..100]` 与路面 `[0..960, 520..720]` 变化均为 `0.0000%`**。
 
 #### 2. 工程概念：`project.save` / `project.load` / `RV3D_PROJECT`
-- **改动**：[scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) 新增 `PROJECT_VERSION = 1`、`SaveError::BadVersion(u32)`、`project_to_toml`、`project_from_toml`（校验头字段/版本号/实体行格式）、`apply_project_to`、`load_project_file`（在 [asset_source.rs](file:///home/jerry/Work/steel-front/src/engine/asset_source.rs) `ALLOWED_STD_FS_READS` 按用户工程数据登记）；[plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) 注册 `project.save` / `project.load`；[app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs) 启动接入 `RV3D_PROJECT`（未设时默认行为零变化，失败时报错并保持默认场景不变）。
+- **改动**：[scene_io.rs](../src/engine/scene_io.rs) 新增 `PROJECT_VERSION = 1`、`SaveError::BadVersion(u32)`、`project_to_toml`、`project_from_toml`（校验头字段/版本号/实体行格式）、`apply_project_to`、`load_project_file`（在 [asset_source.rs](../src/engine/asset_source.rs) `ALLOWED_STD_FS_READS` 按用户工程数据登记）；[plugin.rs](../src/engine/plugin.rs) 注册 `project.save` / `project.load`；[app_init.rs](../src/app_init.rs) 启动接入 `RV3D_PROJECT`（未设时默认行为零变化，失败时报错并保持默认场景不变）。
 - **验证**：
   - 单测 `project_save_and_load_roundtrips_dump_lines_hash_identically`：`project.save` → 破坏当前场景 → `project.load` ⇒ `dump_lines` FNV-1a 哈希与文本列表逐字节相等。
   - 单测 `project_load_is_fail_closed_and_preserves_scene_on_error`：缺文件 / 坏 TOML / `version = 2` / 缺版本号全部返回 `Err` 且原场景 `dump_lines` 哈希不变。
@@ -7642,10 +7641,10 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 3. GPU 骨骼变换第 2 步：固定上限每在飞帧骨骼矩阵存储缓冲与上传通道（不接着色器）
 - **改什么**：
-  - [gpu_layout.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/gpu_layout.rs)：新增 `MAX_SOLDIER_JOINTS = 64`、`SOLDIER_JOINT_MAT_BYTES = 64` 与固定上限字节数 `SOLDIER_JOINT_BUF_BYTES = MAX_SOLDIER_INSTANCES * MAX_SOLDIER_JOINTS * 64 = 3,145,728 B`（带编译期断言，不按当前人数或资产关节数分配）。
-  - [renderer.rs](file:///home/jerry/Work/steel-front/src/engine/renderer.rs) / [device.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/device.rs) / [drop.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/drop.rs) / [instances.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/instances.rs) / [frame.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/frame.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：启动阶段按 `SOLDIER_JOINT_BUF_BYTES` 创建每在飞帧持久映射 `STORAGE_BUFFER` 并全量初始化为单位阵，逐帧通过 `upload_soldier_joints`（底层走 `write_soldier_joints_frame` + `skin::joint_matrix_buffer`，同时清零尾部未使用关节/实例槽位防跨帧残留）；**不修改顶点/网格/片元着色器与 44 B `Vertex`**。
+  - [gpu_layout.rs](../src/engine/renderer/gpu_layout.rs)：新增 `MAX_SOLDIER_JOINTS = 64`、`SOLDIER_JOINT_MAT_BYTES = 64` 与固定上限字节数 `SOLDIER_JOINT_BUF_BYTES = MAX_SOLDIER_INSTANCES * MAX_SOLDIER_JOINTS * 64 = 3,145,728 B`（带编译期断言，不按当前人数或资产关节数分配）。
+  - [renderer.rs](../src/engine/renderer.rs) / [device.rs](../src/engine/renderer/device.rs) / [drop.rs](../src/engine/renderer/drop.rs) / [instances.rs](../src/engine/renderer/instances.rs) / [frame.rs](../src/engine/renderer/frame.rs) / [app_render.rs](../src/app_render.rs)：启动阶段按 `SOLDIER_JOINT_BUF_BYTES` 创建每在飞帧持久映射 `STORAGE_BUFFER` 并全量初始化为单位阵，逐帧通过 `upload_soldier_joints`（底层走 `write_soldier_joints_frame` + `skin::joint_matrix_buffer`，同时清零尾部未使用关节/实例槽位防跨帧残留）；**不修改顶点/网格/片元着色器与 44 B `Vertex`**。
 - **怎么验证**：
-  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs) `soldier_joint_buffer_matches_cpu_pose_and_allocates_at_max_capacity` 验证已知非单位姿势矩阵与 `skin::joint_matrix_buffer` 逐元素误差 `< 1e-6`，且分配尺寸严格锁定 `SOLDIER_JOINT_BUF_BYTES`（3,145,728 B）。
+  - [tests_geom.rs](../src/engine/renderer/tests_geom.rs) `soldier_joint_buffer_matches_cpu_pose_and_allocates_at_max_capacity` 验证已知非单位姿势矩阵与 `skin::joint_matrix_buffer` 逐元素误差 `< 1e-6`，且分配尺寸严格锁定 `SOLDIER_JOINT_BUF_BYTES`（3,145,728 B）。
   - `soldier_joint_buffer_leaves_no_stale_pose_across_consecutive_frames` 验证连续两帧切换 2 个不同姿势（第 1 帧 2 人 6/4 关节 → 第 2 帧 1 人 2 关节），前帧矩阵清回单位阵零残留；`inject_check.py --only soldier_joint_buffer_leaves_no_stale_pose_across_consecutive_frames`（删掉尾部清零循环）实测 **RED** 并已记账。
   - 无头 iGPU 吞吐对比（`scripts/perf_run.sh -Secs 12 -Extra "RV3D_GPU=igpu,RV3D_HEADLESS=1"`）：改前 `mean 10.53 / median 10.50 fps`（`logs/perf_20261205_174133.log`, 稳态 n=7）→ 改后 `mean 11.22 / median 11.20 fps`（`logs/perf_20261205_175447.log`, 稳态 n=8，`soldier-skin: 2 帧 × 3145728 B` 已就绪）；`audit_vk_resources.py` 无新句柄泄漏；**本机验证层不可用 ⇒ VUID 项不适用**。
 - **怎么回滚**：运行期 `RV3D_NO_GPU_SKIN=1` 一键跳过每帧关节矩阵更新；代码侧移除 `soldier_joint_*` 字段/分配/上传/释放与 `gpu_layout.rs` 新增常量即可，着色器零改动。
@@ -7661,10 +7660,10 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
   - `assets/mesh.spv` (`27624 B`, `0f7f3f5d...709d71`) / `assets/shadow.frag.spv` (`168 B`, `c73ec20f...d2b5b`) / `assets/shadow.vert.spv` (`1280 B`, `0b24422f...1e97b3`)
   - `assets/triangle.frag.spv` (`69136 B`, `de7edeaa...a2b5b`) / `assets/triangle.vert.spv` (`9260 B`, `f463ac05...4a7dc`)
 - **第 3 步改什么**：
-  1. [gpu_layout.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/gpu_layout.rs)：新增 `SOLDIER_JOINT_BINDING = 14` 与 `SoldierSkinAttr { joints: [u16; 4], weights: [f32; 4] }`（24 B，Vertex Binding 1），保持 44 B `Vertex` 不变；
-  2. [build.rs](file:///home/jerry/Work/steel-front/build.rs)：新增独立 `SKIN_VERTEX_SHADER_WGSL` → `SKIN_VS_SPIRV`（内联至 `OUT_DIR/shaders.rs`，不触碰 `VERTEX_SHADER_WGSL` / `FRAGMENT_SHADER_WGSL` / `MESH_SHADER_WGSL` 与任何 `assets/*.spv`）；
-  3. [descriptors.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/descriptors.rs)：主描述符集追加 `@binding(14) STORAGE_BUFFER`（绑定 `soldier_joint_buffers[i]`），描述符池 `STORAGE_BUFFER` 计数 `max_frames * 2 → max_frames * 3`（覆盖主集 binding 2+14 与阴影集 binding 1）；
-  4. [pipelines.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/pipelines.rs) / [drop.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/drop.rs) / [parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs) / [record.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/record.rs) / [app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：创建专用 `soldier_skin_pipeline` 与 `soldier_skin_buffer`，`record.rs` 仅在士兵网格绘制（且 `gpu_skin_enabled && soldier_has_skin`）时切换该管线并绑双顶点缓冲；`RV3D_NO_GPU_SKIN=1` 回退 CPU `posed_positions` + `self.pipeline`。
+  1. [gpu_layout.rs](../src/engine/renderer/gpu_layout.rs)：新增 `SOLDIER_JOINT_BINDING = 14` 与 `SoldierSkinAttr { joints: [u16; 4], weights: [f32; 4] }`（24 B，Vertex Binding 1），保持 44 B `Vertex` 不变；
+  2. [build.rs](../build.rs)：新增独立 `SKIN_VERTEX_SHADER_WGSL` → `SKIN_VS_SPIRV`（内联至 `OUT_DIR/shaders.rs`，不触碰 `VERTEX_SHADER_WGSL` / `FRAGMENT_SHADER_WGSL` / `MESH_SHADER_WGSL` 与任何 `assets/*.spv`）；
+  3. [descriptors.rs](../src/engine/renderer/descriptors.rs)：主描述符集追加 `@binding(14) STORAGE_BUFFER`（绑定 `soldier_joint_buffers[i]`），描述符池 `STORAGE_BUFFER` 计数 `max_frames * 2 → max_frames * 3`（覆盖主集 binding 2+14 与阴影集 binding 1）；
+  4. [pipelines.rs](../src/engine/renderer/pipelines.rs) / [drop.rs](../src/engine/renderer/drop.rs) / [parts.rs](../src/engine/renderer/parts.rs) / [record.rs](../src/engine/renderer/record.rs) / [app_assets.rs](../src/app_assets.rs) / [app_events.rs](../src/app_events.rs) / [app_render.rs](../src/app_render.rs)：创建专用 `soldier_skin_pipeline` 与 `soldier_skin_buffer`，`record.rs` 仅在士兵网格绘制（且 `gpu_skin_enabled && soldier_has_skin`）时切换该管线并绑双顶点缓冲；`RV3D_NO_GPU_SKIN=1` 回退 CPU `posed_positions` + `self.pipeline`。
 - **怎么验证**：单测核对 WGSL 皮肤公式在非单位姿势下与 `anim::posed_positions` 误差 `< 1e-5`、描述符池计数、`VERTEX_SHADER_WGSL` 与 `.spv` 哈希零变化；新增能红判据记账并实测 `inject_check`；无头 iGPU `RV3D_NO_GPU_SKIN=1` vs 默认对照逐像素一致性及 5 组前后 `perf_run.sh` 对比。
 - **怎么回滚**：运行期设 `RV3D_NO_GPU_SKIN=1` 退回原 `self.pipeline` + CPU 路径；代码侧删除 `SKIN_VERTEX_SHADER_WGSL`、`soldier_skin_pipeline` / `soldier_skin_buffer` 与 binding 14 即可，既有管线与 `.spv` 无影响。
 
@@ -7676,11 +7675,11 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 1. 光源 + 变换属性编辑（统一命令表 / 撤销 / 逐位往返 / `dump_lines` 可观测）
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs)：新增场景级全局属性 `sun: Option<(f32, f32)>`（`sun()`/`set_sun()`，`clear()` 同步复位）与 `entity_at_index(usize)`。
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：`to_toml` / `from_toml` / `project_from_toml` / `replace_scene_from` 持久化场景级 `sun = [azim, elev]`；`parse_vec4` 对已是单位四元数的旋转跳过多余 `normalize()`，保证 `Quat` 四分量 `.to_bits()` 逐位可逆；`dump_lines` 在 `scene.sun().is_some()` 时输出 `#global sun={azim},{elev}`，确保改光一定改变编辑态自证哈希。
-  - [game/view.rs](file:///home/jerry/Work/steel-front/src/engine/game/view.rs)：抽出共享 `resolve_sun`，太阳角优先级为 `RV3D_SUN_*` > `Scene::sun()` > `map_sun` > 引擎默认（`light_uniform` 与 `night_vision_factor` 同源）。
-  - [renderer/frame.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/frame.rs) / [renderer.rs](file:///home/jerry/Work/steel-front/src/engine/renderer.rs) / [device.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/device.rs) / [parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs)：新增 `shadow_static_dirty` 标志，太阳方向变动或道具重建时下一帧立即重绘静态阴影图。
-  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs)：注册 `scene.set_transform <id> <x> <y> <z> [yaw]` 与 `scene.set_sun <azim> <elev>`（自动进 `UndoStack`），检视面板扩展 `X+` / `YAW+` / `SUN+` 按钮复用同一命令表，并显示 `yaw` 与 `sun` 行。
+  - [scene.rs](../src/engine/scene.rs)：新增场景级全局属性 `sun: Option<(f32, f32)>`（`sun()`/`set_sun()`，`clear()` 同步复位）与 `entity_at_index(usize)`。
+  - [scene_io.rs](../src/engine/scene_io.rs)：`to_toml` / `from_toml` / `project_from_toml` / `replace_scene_from` 持久化场景级 `sun = [azim, elev]`；`parse_vec4` 对已是单位四元数的旋转跳过多余 `normalize()`，保证 `Quat` 四分量 `.to_bits()` 逐位可逆；`dump_lines` 在 `scene.sun().is_some()` 时输出 `#global sun={azim},{elev}`，确保改光一定改变编辑态自证哈希。
+  - [game/view.rs](../src/engine/game/view.rs)：抽出共享 `resolve_sun`，太阳角优先级为 `RV3D_SUN_*` > `Scene::sun()` > `map_sun` > 引擎默认（`light_uniform` 与 `night_vision_factor` 同源）。
+  - [renderer/frame.rs](../src/engine/renderer/frame.rs) / [renderer.rs](../src/engine/renderer.rs) / [device.rs](../src/engine/renderer/device.rs) / [parts.rs](../src/engine/renderer/parts.rs)：新增 `shadow_static_dirty` 标志，太阳方向变动或道具重建时下一帧立即重绘静态阴影图。
+  - [plugin.rs](../src/engine/plugin.rs) / [editor.rs](../src/engine/editor.rs) / [app_window.rs](../src/app_window.rs)：注册 `scene.set_transform <id> <x> <y> <z> [yaw]` 与 `scene.set_sun <azim> <elev>`（自动进 `UndoStack`），检视面板扩展 `X+` / `YAW+` / `SUN+` 按钮复用同一命令表，并显示 `yaw` 与 `sun` 行。
 - **验证**：
   - `transform_and_sun_edit_undo_restores_initial_values_and_increments_generation`：改变换/太阳 → 撤销 → 位置/旋转/太阳回到初值且旧 `EntityId` 失效、`generation` 递增；`inject_check.py`（`scene.undo` 恢复改空操作）实测 **RED** 并已记账。
   - `sun_and_transform_roundtrip_bitwise_exact_and_change_dump_hash`：`sun` 与实体的平移/四元数往返 `.to_bits()` 逐位相等，改 `sun` 必改 `dump_lines` 哈希；`inject_check.py`（`replace_scene_from` 丢掉 `sun`）实测 **RED** 并已记账。
@@ -7688,10 +7687,10 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 2. 真资产自定义工程接管与最小回归固件
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_view.rs](file:///home/jerry/Work/steel-front/src/engine/scene_view.rs) / [props.rs](file:///home/jerry/Work/steel-front/src/engine/props.rs)：新增 `DEFAULT_PROP_TINT = [1.0, 1.0, 1.0]`，`PropPlacement` 新增 `tint: Option<[f32; 3]>` + `with_tint()`，`SceneView::extract` 跳过带 `mesh` 的实体（由道具 GLB 管线真模绘制，不再套青色方块）。
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `ProjectLoadReport`、`apply_project_validated`、`validate_glb_asset`、`load_project_validated`（BAD TOML/版本 ⇒ 整体 fail-closed；单个失效 GLB ⇒ 打 `log::error!` + 拒绝计数，只跳过坏实体，好实体照常加载；生产 `std::fs` 读点仍保持 allowlist **23** 处不变）。
-  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [game.rs](file:///home/jerry/Work/steel-front/src/engine/game.rs) / [game/session.rs](file:///home/jerry/Work/steel-front/src/engine/game/session.rs) / [app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：新增 `custom_project_active` 与 `project_loaded`；加载工程后停用程序化城市道具 / `city_chunks` / 程序化 marker / NPC 士兵镜像与火光尸体；`editor_prop_signature` 与 `editor_prop_placements` 全量携带旋转四元数（yaw）、缩放与自定义 `tint`。
-  - [tools/fixtures/minimal_project.toml](file:///home/jerry/Work/steel-front/tools/fixtures/minimal_project.toml)：4 件真实 `assets/props/*.glb` 资产（`building_tall` / `building_block` / `car_wreck` / `barrel_metal`，不放在 `assets/maps/`）。
+  - [scene.rs](../src/engine/scene.rs) / [scene_view.rs](../src/engine/scene_view.rs) / [props.rs](../src/engine/props.rs)：新增 `DEFAULT_PROP_TINT = [1.0, 1.0, 1.0]`，`PropPlacement` 新增 `tint: Option<[f32; 3]>` + `with_tint()`，`SceneView::extract` 跳过带 `mesh` 的实体（由道具 GLB 管线真模绘制，不再套青色方块）。
+  - [scene_io.rs](../src/engine/scene_io.rs)：新增 `ProjectLoadReport`、`apply_project_validated`、`validate_glb_asset`、`load_project_validated`（BAD TOML/版本 ⇒ 整体 fail-closed；单个失效 GLB ⇒ 打 `log::error!` + 拒绝计数，只跳过坏实体，好实体照常加载；生产 `std::fs` 读点仍保持 allowlist **23** 处不变）。
+  - [plugin.rs](../src/engine/plugin.rs) / [game.rs](../src/engine/game.rs) / [game/session.rs](../src/engine/game/session.rs) / [app_init.rs](../src/app_init.rs) / [app_update.rs](../src/app_update.rs) / [app_events.rs](../src/app_events.rs) / [app_render.rs](../src/app_render.rs)：新增 `custom_project_active` 与 `project_loaded`；加载工程后停用程序化城市道具 / `city_chunks` / 程序化 marker / NPC 士兵镜像与火光尸体；`editor_prop_signature` 与 `editor_prop_placements` 全量携带旋转四元数（yaw）、缩放与自定义 `tint`。
+  - [tools/fixtures/minimal_project.toml](../tools/fixtures/minimal_project.toml)：4 件真实 `assets/props/*.glb` 资产（`building_tall` / `building_block` / `car_wreck` / `barrel_metal`，不放在 `assets/maps/`）。
 - **验证**：
   - `custom_project_preserves_multi_asset_path_pos_yaw_and_tint_exact` & `minimal_project_fixture_loads_all_four_real_assets_cleanly`：清场重读后 4 字段（资产路径 / 位置 / yaw / tint）`.to_bits()` 逐位还原。
   - `bad_asset_in_project_reports_explicit_error_and_skips_only_broken_entity`：`inject_check.py`（把坏资产拒绝记账删成静默丢弃）实测 **RED** 并已记账。
@@ -7699,10 +7698,10 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 3. GPU 骨骼变换第 3 步落地（士兵专用着色路径）
 - **改动落地与资源清单**：
-  - [gpu_layout.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/gpu_layout.rs)（`SOLDIER_JOINT_BINDING = 14`, `SoldierSkinAttr` 24 B）、[build.rs](file:///home/jerry/Work/steel-front/build.rs)（独立 `SKIN_VERTEX_SHADER_WGSL` → `SKIN_VS_SPIRV`）、[pipelines.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/pipelines.rs)（`soldier_skin_pipeline`）、[descriptors.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/descriptors.rs)（**主集增加 `@binding(14) STORAGE_BUFFER`，描述符池 `STORAGE_BUFFER` 计数同步 `max_frames * 2 → max_frames * 3` 覆盖主集 binding 2+14 与阴影集 binding 1**）、[drop.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/drop.rs) / [parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs) / [record.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/record.rs) / [anim.rs](file:///home/jerry/Work/steel-front/src/engine/anim.rs) / [app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)（`RV3D_NO_GPU_SKIN=1` 回退至 `self.pipeline` + CPU 顶点与法线姿势变换）。
+  - [gpu_layout.rs](../src/engine/renderer/gpu_layout.rs)（`SOLDIER_JOINT_BINDING = 14`, `SoldierSkinAttr` 24 B）、[build.rs](../build.rs)（独立 `SKIN_VERTEX_SHADER_WGSL` → `SKIN_VS_SPIRV`）、[pipelines.rs](../src/engine/renderer/pipelines.rs)（`soldier_skin_pipeline`）、[descriptors.rs](../src/engine/renderer/descriptors.rs)（**主集增加 `@binding(14) STORAGE_BUFFER`，描述符池 `STORAGE_BUFFER` 计数同步 `max_frames * 2 → max_frames * 3` 覆盖主集 binding 2+14 与阴影集 binding 1**）、[drop.rs](../src/engine/renderer/drop.rs) / [parts.rs](../src/engine/renderer/parts.rs) / [record.rs](../src/engine/renderer/record.rs) / [anim.rs](../src/engine/anim.rs) / [app_assets.rs](../src/app_assets.rs) / [app_events.rs](../src/app_events.rs) / [app_render.rs](../src/app_render.rs)（`RV3D_NO_GPU_SKIN=1` 回退至 `self.pipeline` + CPU 顶点与法线姿势变换）。
   - 7 个跟踪 `assets/*.spv` 全量 `sha256sum` 与改前基线 **100% 逐字节一致**。
 - **验证**：
-  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs) `soldier_skin_wgsl_matches_cpu_posed_positions_within_1e5` 与 `soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders` 全绿，且两条已录入 `injections.txt` + `judge_claims_verified.txt` 并实测 `inject_check.py` 均为 **RED**。
+  - [tests_geom.rs](../src/engine/renderer/tests_geom.rs) `soldier_skin_wgsl_matches_cpu_posed_positions_within_1e5` 与 `soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders` 全绿，且两条已录入 `injections.txt` + `judge_claims_verified.txt` 并实测 `inject_check.py` 均为 **RED**。
   - 无头 iGPU 逐像素验证（`1280x720`, `RV3D_NO_HUD=1`）：
     - 默认士兵（`assets/soldier/soldier.glb`，`RV3D_CAM='fly:-97,1.7,62:0,0'` 与 `RV3D_NPC_CAM=0`）：默认 vs `RV3D_NO_GPU_SKIN=1` 差异 **`0 / 921,600 (0.0000%)`**；
     - 骨骼测试件 `RV3D_SOLDIER_GLB=tools/fixtures/skinned_bar.glb`（`fly:62.0,1.2,-138.0:180,8`）：GPU `t=0.0` vs `t=1.042` 弯曲位移区域改动 **`11,181 px`（`bbox=(614..730, 246..434)`）**；`t=1.042` 下 GPU `soldier_skin_pipeline` vs `RV3D_NO_GPU_SKIN=1` CPU 回退路径 **`0 / 921,600 (0.0000%)`**。
@@ -7722,19 +7721,19 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 1. 层级（`parent`）可编辑 + 变换继承 + 防环
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs)：明确且落地世界变换继承策略 `M_world = M_parent * M_local`（位置 `t_w = t_p + r_p * (s_p * t_l)`、朝向 `r_w = r_p * r_l`、缩放乘法叠加 `s_w = s_p * s_l`；`world_matrix` 遇零缩放退回局部旋转矩阵）；`Scene::set_parent` 保留成环拒接（`ParentError::WouldCycle`）且拒绝时不改任何状态。
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：`dump_lines` 在 `parent` 之外同步输出世界坐标 `w={wx:.6},{wy:.6},{wz:.6}`，保证重挂上一级或改上级变换必反映到编辑态哈希；`to_toml` / `from_toml` 完整保留父子链。
-  - [gizmo.rs](file:///home/jerry/Work/steel-front/src/engine/gizmo.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：统一命令表注册 `scene.set_parent <child_id> <parent_id|-1>`（进 `UndoStack`），检视面板新增 `PAR+` / `UNPAR` 按钮走同一命令；拾取、拖拽世界→局部换算、`editor_prop_signature`、`editor_prop_placements` 全数切至 `world_transform` / `world_matrix`。
+  - [scene.rs](../src/engine/scene.rs)：明确且落地世界变换继承策略 `M_world = M_parent * M_local`（位置 `t_w = t_p + r_p * (s_p * t_l)`、朝向 `r_w = r_p * r_l`、缩放乘法叠加 `s_w = s_p * s_l`；`world_matrix` 遇零缩放退回局部旋转矩阵）；`Scene::set_parent` 保留成环拒接（`ParentError::WouldCycle`）且拒绝时不改任何状态。
+  - [scene_io.rs](../src/engine/scene_io.rs)：`dump_lines` 在 `parent` 之外同步输出世界坐标 `w={wx:.6},{wy:.6},{wz:.6}`，保证重挂上一级或改上级变换必反映到编辑态哈希；`to_toml` / `from_toml` 完整保留父子链。
+  - [gizmo.rs](../src/engine/gizmo.rs) / [editor.rs](../src/engine/editor.rs) / [plugin.rs](../src/engine/plugin.rs) / [app_window.rs](../src/app_window.rs) / [app_render.rs](../src/app_render.rs)：统一命令表注册 `scene.set_parent <child_id> <parent_id|-1>`（进 `UndoStack`），检视面板新增 `PAR+` / `UNPAR` 按钮走同一命令；拾取、拖拽世界→局部换算、`editor_prop_signature`、`editor_prop_placements` 全数切至 `world_transform` / `world_matrix`。
 - **验证**：
-  - [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) `parent_world_transform_propagates_translation_rotation_and_scale_to_props`：验证父级平移/旋转/缩放乘法继承与预期公式逐分量一致。
-  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) `set_parent_command_rejects_cycles_and_preserves_dump_hash`：验证三节点成环（`A→B→C→A`）返回 `Err` 且 `dump_lines` 哈希不变、重挂/解挂可撤销并存盘逐项还原。
+  - [app_render.rs](../src/app_render.rs) `parent_world_transform_propagates_translation_rotation_and_scale_to_props`：验证父级平移/旋转/缩放乘法继承与预期公式逐分量一致。
+  - [plugin.rs](../src/engine/plugin.rs) `set_parent_command_rejects_cycles_and_preserves_dump_hash`：验证三节点成环（`A→B→C→A`）返回 `Err` 且 `dump_lines` 哈希不变、重挂/解挂可撤销并存盘逐项还原。
   - 两条能红判据（`editor_prop_placements` 忽略上级变换、`WouldCycle` 判环失效）均已记账并用 `inject_check.py --only` 实测 **RED**。
   - 无头 iGPU 截图（`1280x720`, `RV3D_EDIT=1 RV3D_NO_HUD=1`）：`b7_t1_noparent.png` → `b7_t1_parented.png`，仅子实体（金属桶）随上级旋转平移，变化 **`7,798 / 921,600 px (0.8461%)`**（`bbox=(558..688, 322..414)`，`inside=7,798/12,183`），包围盒外 **`0 / 909,417 px (0.0000%)`**。
 
 #### 2. 多选与批量编辑
 - **改动**：
-  - [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs) / [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs)：编辑器接入 `Ctrl` 状态追踪（`ModifiersChanged` 与左/右 `Control`，失焦清零），支持 `Ctrl`+点击场景树及 3D 视口多选，`panel_quads_multi` 高亮全部选中行并在检视面板点击时转发当前选集。
-  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：`PluginCtx` 维护 `selections`；注册 `scene.select_many <id,id,...>` 与 `scene.set_tint_many <r> <g> <b>`，升级 `scene.nudge` 同时支持 `<dx> <dy> <dz>` 批量位移及原有 `<X|Y|Z> <delta>`；整批变更按单次 `UndoStack` 原子撤销；`scene.dump` 输出选中集合 `selected=#...`。
+  - [editor.rs](../src/engine/editor.rs) / [app_events.rs](../src/app_events.rs) / [app_window.rs](../src/app_window.rs) / [lib.rs](../src/lib.rs)：编辑器接入 `Ctrl` 状态追踪（`ModifiersChanged` 与左/右 `Control`，失焦清零），支持 `Ctrl`+点击场景树及 3D 视口多选，`panel_quads_multi` 高亮全部选中行并在检视面板点击时转发当前选集。
+  - [plugin.rs](../src/engine/plugin.rs)：`PluginCtx` 维护 `selections`；注册 `scene.select_many <id,id,...>` 与 `scene.set_tint_many <r> <g> <b>`，升级 `scene.nudge` 同时支持 `<dx> <dy> <dz>` 批量位移及原有 `<X|Y|Z> <delta>`；整批变更按单次 `UndoStack` 原子撤销；`scene.dump` 输出选中集合 `selected=#...`。
 - **验证**：
   - `ctrl_multi_select_toggles_and_highlights_multiple_rows`（场景树多选切换与多行高亮）与 `multi_select_nudge_and_tint_many_appear_in_dump_and_undo_atomically`（3 实体批量着色 + 批量位移 → 单次 `scene.undo` 回到逐位初值与原 `dump_lines` 哈希）。
   - 能红判据（`scene_io::replace_scene_from` 仅还原 `take(1)` 首实体）已记账并实测 **RED**。
@@ -7742,11 +7741,11 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 3. 骨骼动画时间轴播放（GPU 骨骼第 4 步）
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `AnimState { clip, time, speed }`（含 `anim_of` / `set_anim` / `step_animations(play, dt)`），持久化 `anim_clip` / `anim_time` / `anim_speed`（兼容内联 `anim = { clip = ..., time = ..., speed = ... }`），`dump_lines` 输出 `anim=...`。
-  - [anim.rs](file:///home/jerry/Work/steel-front/src/engine/anim.rs) / [app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `AnimationClip`、`parse_glb_clips`、`pose_matrices_for(&clip, eval_t)`、`posed_vertices_at_clip` 与 `cached_skinned_asset`；注册 `scene.set_anim <id> <clip> <time> <speed>` 与检视面板 `ANIM+` 按钮；仅 Play 态以 `dt` 推进时间轴，Edit 态完全冻结；`custom_project` 下每帧采骨骼姿势写入 `set_soldier_joint_poses` → `upload_soldier_joints` SSBO（`RV3D_NO_GPU_SKIN=1` 回退 CPU 对应 clip 顶点变换）。
-  - [renderer/parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs) / [renderer/record.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/record.rs)：新增 `replace_soldier_mesh`（固定容量复写 + 5s 有界围栏等待，不销毁在飞句柄）；将 `has_chunks` 与 `has_soldier` 绘制从 `if prop_index_count > 0` 内独立移出（无道具自定义工程下为 `pipeline_layout` 补绑 `descriptor_sets`），修复纯骨骼工程 0 道具时跳过绘制的问题。
+  - [scene.rs](../src/engine/scene.rs) / [scene_io.rs](../src/engine/scene_io.rs)：新增 `AnimState { clip, time, speed }`（含 `anim_of` / `set_anim` / `step_animations(play, dt)`），持久化 `anim_clip` / `anim_time` / `anim_speed`（兼容内联 `anim = { clip = ..., time = ..., speed = ... }`），`dump_lines` 输出 `anim=...`。
+  - [anim.rs](../src/engine/anim.rs) / [app_assets.rs](../src/app_assets.rs) / [app_update.rs](../src/app_update.rs) / [app_render.rs](../src/app_render.rs) / [editor.rs](../src/engine/editor.rs) / [plugin.rs](../src/engine/plugin.rs)：新增 `AnimationClip`、`parse_glb_clips`、`pose_matrices_for(&clip, eval_t)`、`posed_vertices_at_clip` 与 `cached_skinned_asset`；注册 `scene.set_anim <id> <clip> <time> <speed>` 与检视面板 `ANIM+` 按钮；仅 Play 态以 `dt` 推进时间轴，Edit 态完全冻结；`custom_project` 下每帧采骨骼姿势写入 `set_soldier_joint_poses` → `upload_soldier_joints` SSBO（`RV3D_NO_GPU_SKIN=1` 回退 CPU 对应 clip 顶点变换）。
+  - [renderer/parts.rs](../src/engine/renderer/parts.rs) / [renderer/record.rs](../src/engine/renderer/record.rs)：新增 `replace_soldier_mesh`（固定容量复写 + 5s 有界围栏等待，不销毁在飞句柄）；将 `has_chunks` 与 `has_soldier` 绘制从 `if prop_index_count > 0` 内独立移出（无道具自定义工程下为 `pipeline_layout` 补绑 `descriptor_sets`），修复纯骨骼工程 0 道具时跳过绘制的问题。
 - **验证**：
-  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs) `soldier_joint_buffer_matches_cpu_anim_at_t0_and_t05`（`t=0` 与 `t=0.5` GPU 关节 SSBO 与 CPU 采样误差 `< 1e-6`）与 [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) `anim_playback_steps_in_play_and_freezes_in_edit_with_roundtrip`；能红判据（`step_animations` 将时间步进写成 `+= 0.0`）实测 **RED** 并已记账。
+  - [tests_geom.rs](../src/engine/renderer/tests_geom.rs) `soldier_joint_buffer_matches_cpu_anim_at_t0_and_t05`（`t=0` 与 `t=0.5` GPU 关节 SSBO 与 CPU 采样误差 `< 1e-6`）与 [plugin.rs](../src/engine/plugin.rs) `anim_playback_steps_in_play_and_freezes_in_edit_with_roundtrip`；能红判据（`step_animations` 将时间步进写成 `+= 0.0`）实测 **RED** 并已记账。
   - 无头 iGPU 动画与一致性取证（`tools/fixtures/skinned_bar.glb`，`RV3D_CAM='fly:0,1.2,-4.5:180,6'`, `1280x720`, `RV3D_NO_HUD=1`）：
     - Edit 态静止对照（`t=0.0` → `t=1.042` GPU 蒙皮）：变化 **`8,912 / 921,600 px (0.9670%)`**（`bbox=(614..715, 271..438)`），区域外 **`0 / 904,464 px (0.0000%)`**；
     - `t=1.042` GPU vs `RV3D_NO_GPU_SKIN=1` CPU 回退：三角主体以上（`y < 424`）**`0 / 542,720 px` 逐像素一致**（地面阴影区 `y=424..437` 仅 `32 px`、`max_abs=3`，因阴影 pass 仍直读未蒙皮顶点缓冲）；
@@ -7771,12 +7770,12 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 ⚠ 环境限制说明：本机（Arch Linux）未安装 `vulkan-validation-layers` 包且无 root 权限，**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。
 
 #### 1. 阴影 pass GPU 蒙皮闭环（方案 a：专用 `shadow_skin_pipeline`）
-- **方案选型与理由**：采用 **方案 (a)** 新建 `shadow_skin_pipeline` 与构建期 `SKIN_SHADOW_VERTEX_SHADER_WGSL`（[build.rs](file:///home/jerry/Work/steel-front/build.rs)），直接复用主 pass 已上传的 `@binding(14)` `soldier_joint_buffers[i]` 与 `SoldierSkinAttr` 顶点绑定 1；相比方案 (b) 无需每帧 CPU 蒙皮回写与带围栏同步的动态顶点缓冲上传，也不修改任何仓库内 `assets/*.spv`。`RV3D_NO_GPU_SKIN=1` 回退继续走既有 `shadow_pipeline`，与 GPU 路径保持同构投影。
+- **方案选型与理由**：采用 **方案 (a)** 新建 `shadow_skin_pipeline` 与构建期 `SKIN_SHADOW_VERTEX_SHADER_WGSL`（[build.rs](../build.rs)），直接复用主 pass 已上传的 `@binding(14)` `soldier_joint_buffers[i]` 与 `SoldierSkinAttr` 顶点绑定 1；相比方案 (b) 无需每帧 CPU 蒙皮回写与带围栏同步的动态顶点缓冲上传，也不修改任何仓库内 `assets/*.spv`。`RV3D_NO_GPU_SKIN=1` 回退继续走既有 `shadow_pipeline`，与 GPU 路径保持同构投影。
 - **改动**：
-  - [build.rs](file:///home/jerry/Work/steel-front/build.rs)：新增 `SKIN_SHADOW_VERTEX_SHADER_WGSL`（读取骨骼索引/权重与 `@binding(14)` `soldier_joints`，对权重和 `> 1e-4` 顶点按主 pass 同款 LBS 计算蒙皮位置与世界变换并投影到光空间；同步声明 `binding 2` 与 `binding 14` 与 `shadow_descriptor_set_layout` 一致）及生成 `SKIN_SHADOW_VS_SPIRV`。
-  - [renderer.rs](file:///home/jerry/Work/steel-front/src/engine/renderer.rs) / [device.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/device.rs) / [drop.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/drop.rs) / [descriptors.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/descriptors.rs) / [shadow.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/shadow.rs)：新增并销毁 `shadow_skin_pipeline`；描述符池 `STORAGE_BUFFER` 配额从 `max_frames * 3` 扩至 `max_frames * 4`（覆盖主 pass + 阴影 pass 的 `binding 2 + binding 14`）；将 `SOLDIER_JOINT_BINDING`（`14`）绑定入 `shadow_descriptor_set_layout` / `shadow_descriptor_sets`；`shadow_skin_pipeline` 启用双顶点输入（`Vertex` + `SoldierSkinAttr`）并在 `record_shadow_pass` 绘制蒙皮士兵时切换绑定，绘毕切回 `shadow_pipeline`；`RV3D_NO_GPU_SKIN=1` 自动走 `shadow_pipeline`。
+  - [build.rs](../build.rs)：新增 `SKIN_SHADOW_VERTEX_SHADER_WGSL`（读取骨骼索引/权重与 `@binding(14)` `soldier_joints`，对权重和 `> 1e-4` 顶点按主 pass 同款 LBS 计算蒙皮位置与世界变换并投影到光空间；同步声明 `binding 2` 与 `binding 14` 与 `shadow_descriptor_set_layout` 一致）及生成 `SKIN_SHADOW_VS_SPIRV`。
+  - [renderer.rs](../src/engine/renderer.rs) / [device.rs](../src/engine/renderer/device.rs) / [drop.rs](../src/engine/renderer/drop.rs) / [descriptors.rs](../src/engine/renderer/descriptors.rs) / [shadow.rs](../src/engine/renderer/shadow.rs)：新增并销毁 `shadow_skin_pipeline`；描述符池 `STORAGE_BUFFER` 配额从 `max_frames * 3` 扩至 `max_frames * 4`（覆盖主 pass + 阴影 pass 的 `binding 2 + binding 14`）；将 `SOLDIER_JOINT_BINDING`（`14`）绑定入 `shadow_descriptor_set_layout` / `shadow_descriptor_sets`；`shadow_skin_pipeline` 启用双顶点输入（`Vertex` + `SoldierSkinAttr`）并在 `record_shadow_pass` 绘制蒙皮士兵时切换绑定，绘毕切回 `shadow_pipeline`；`RV3D_NO_GPU_SKIN=1` 自动走 `shadow_pipeline`。
 - **验证**：
-  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs) `shadow_skin_vertex_shader_matches_main_skin_positions_across_poses`（零依赖 SPIR-V `OpDecorate` 字节码扫描核验 `SKIN_SHADOW_VS_SPIRV` 的 `binding 2/14` 与 `location 0/4/5` 接口，并在 `t=0.0`/`t=0.5`/`t=1.042` 核对光空间裁剪位置与 CPU 蒙皮 + `shadow_view_proj` 误差 `< 1e-5`）及 `shadow_pass_binds_skinned_pipeline_and_joint_buffer_for_soldiers`（源码结构与缓冲同源校验），同步更新 `soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders` 配额断言（`* 4`）。
+  - [tests_geom.rs](../src/engine/renderer/tests_geom.rs) `shadow_skin_vertex_shader_matches_main_skin_positions_across_poses`（零依赖 SPIR-V `OpDecorate` 字节码扫描核验 `SKIN_SHADOW_VS_SPIRV` 的 `binding 2/14` 与 `location 0/4/5` 接口，并在 `t=0.0`/`t=0.5`/`t=1.042` 核对光空间裁剪位置与 CPU 蒙皮 + `shadow_view_proj` 误差 `< 1e-5`）及 `shadow_pass_binds_skinned_pipeline_and_joint_buffer_for_soldiers`（源码结构与缓冲同源校验），同步更新 `soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders` 配额断言（`* 4`）。
   - 两条能红判据（`shadow_pass_binds_skinned_pipeline_and_joint_buffer_for_soldiers` 退回只用 `shadow_pipeline`、`soldier_skin_pipeline_isolates_descriptor_pool_and_existing_shaders` 池配额改小）均已记账并用 `inject_check.py --only` 实测 **RED**。
   - 无头 iGPU 阴影视觉取证（`1280x720`, `tools/fixtures/skinned_bar.glb` @(18,0,24), `RV3D_EDIT=1 RV3D_NO_HUD=1 RV3D_NO_SHADOW_ADAPT=1 RV3D_SHADOW_EVERY=1`, `RV3D_SHADOW_EXTENT=60`, `RV3D_SUN_AZIM=225`, `RV3D_SUN_ELEV=15`, `RV3D_CAM=fly:18.0,2.8,20.0:185,28`）：
     - `t=1.042` GPU vs `RV3D_NO_GPU_SKIN=1` CPU 全屏对照：**`0 / 921,600 px (0.0000%)`**、`MAD = 0.0000`（`5fa6697` 遗留的地面阴影 `32 px` 差异彻底消零）；
@@ -7785,8 +7784,8 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 2. 外部 3D 资产导入（`asset.import`）
 - **改动**：
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `MAX_IMPORT_VERTS`（524,288）、`MAX_IMPORT_INDICES`、`GlbInspectReport`、`normalize_repo_asset_path_with_root` / `normalize_repo_asset_path`、`validate_imported_mesh`、`validate_and_inspect_glb_bytes` / `validate_and_inspect_glb_asset`（统一校验文件存在、GLB 头/JSON、顶点上限、非零三角面 `faces > 0` 与仓库内相对路径化），并重用同一校验更新 `validate_glb_asset`。
-  - [props.rs](file:///home/jerry/Work/steel-front/src/engine/props.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：在统一命令表注册 `asset.import <path> [x y z] [yaw]`（进 `UndoStack`），返回并日志记录顶点数 / 索引数 / 面数 / AABB（与 `tools/glb_probe.py` 一致）；新增 `PropSet::ensure_imported_mesh` 与前置按实体注册，使自定义工程下不在 `assets/props/` 目录中的静态 GLB 也能实时进渲染分桶（不改 `assets/props/` 道具套件签名）。
+  - [scene_io.rs](../src/engine/scene_io.rs)：新增 `MAX_IMPORT_VERTS`（524,288）、`MAX_IMPORT_INDICES`、`GlbInspectReport`、`normalize_repo_asset_path_with_root` / `normalize_repo_asset_path`、`validate_imported_mesh`、`validate_and_inspect_glb_bytes` / `validate_and_inspect_glb_asset`（统一校验文件存在、GLB 头/JSON、顶点上限、非零三角面 `faces > 0` 与仓库内相对路径化），并重用同一校验更新 `validate_glb_asset`。
+  - [props.rs](../src/engine/props.rs) / [app_render.rs](../src/app_render.rs) / [plugin.rs](../src/engine/plugin.rs)：在统一命令表注册 `asset.import <path> [x y z] [yaw]`（进 `UndoStack`），返回并日志记录顶点数 / 索引数 / 面数 / AABB（与 `tools/glb_probe.py` 一致）；新增 `PropSet::ensure_imported_mesh` 与前置按实体注册，使自定义工程下不在 `assets/props/` 目录中的静态 GLB 也能实时进渲染分桶（不改 `assets/props/` 道具套件签名）。
 - **验证**：
   - `asset_import_validation_rejects_zero_faces_oversized_verts_and_outside_paths`（0 面/超限顶点数/绝对越界路径全部返回 `Err`）、`asset_import_rejects_invalid_inputs_without_mutating_scene`（拒接错误输入且 `dump_lines` 哈希不变）、`asset_import_relativizes_path_matches_glb_probe_and_roundtrips_exact`（绝对路径归一成 `assets/props/barrel_metal.glb`、统计 `verts=654/indices=2205/faces=735` 与 `bounds=[-0.3,0,-0.302]..[0.3,0.881,0.302]` 同构 `tools/glb_probe.py`，经 `to_toml` → `from_toml` 逐项恢复且单步可撤销）。
   - 两条能红判据（`asset_import` 跳过校验直接落库、`normalize_repo_asset_path` 跳过相对化原样返回）均已记账并用 `inject_check.py --only` 实测 **RED**。
@@ -7794,7 +7793,7 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 3. 新建空工程（`project.new`）
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `DEFAULT_PROJECT_SUN = (220.0, 45.0)` 与 `Scene::project_name` 字段；TOML 与 `dump_lines` 读写工程名（`name = "..."` / `#global project=v1 name=...`）；在统一命令表注册 `project.new [name]`（进 `UndoStack`），清空场景至 `0` 实体、写入 `project_name` 与 `DEFAULT_PROJECT_SUN`、清除选区并置 `ctx.project_loaded = true` 使 `custom_project_active = true` 关闭程序化城市/NPC/标牌/区块/枪模，并修正 `scene.dump` 动态输出 `entities={}`（此前误用硬编码空字符串）。
+  - [scene.rs](../src/engine/scene.rs) / [scene_io.rs](../src/engine/scene_io.rs) / [plugin.rs](../src/engine/plugin.rs)：新增 `DEFAULT_PROJECT_SUN = (220.0, 45.0)` 与 `Scene::project_name` 字段；TOML 与 `dump_lines` 读写工程名（`name = "..."` / `#global project=v1 name=...`）；在统一命令表注册 `project.new [name]`（进 `UndoStack`），清空场景至 `0` 实体、写入 `project_name` 与 `DEFAULT_PROJECT_SUN`、清除选区并置 `ctx.project_loaded = true` 使 `custom_project_active = true` 关闭程序化城市/NPC/标牌/区块/枪模，并修正 `scene.dump` 动态输出 `entities={}`（此前误用硬编码空字符串）。
   - 地面参考网格线说明：本次未额外侵入静态地面缓冲或新增网格线绘制 pass，`project.new` 直接清出干净的空工作室地面 + 远景地形与天空背景以保持默认渲染路径零改动。
 - **验证**：
   - `project_new_clears_to_header_only_roundtrips_and_disables_procedural_city`：验证清理后实体为 `0`、保存/加载仅保留工程头字段、`custom_project_active` 切换为真且可单步撤销；能红判据（`project.new` 未置 `project_loaded = true` 仍画程序化城市）已记账并实测 **RED**。
@@ -7820,13 +7819,13 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 1. 材质可编辑：`atlas_cell` 4×4 图集槽位 + `uv_scale`
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs)：新增 `atlas_cell: Option<(u8, u8)>`（`0..4` 越界拒绝）与 `uv_scale: f32`（默认 `1.0`），进 `to_toml` / `from_toml` / `replace_scene_from` / `dump_lines` / `UndoStack`；统一命令表注册 `scene.set_atlas <id> <col> <row> [uv_scale]`（及 `clear`），检视面板新增第 10 排 `ATLAS+` 按钮（循环 `ATLAS_PRESETS`）。
-  - [props.rs](file:///home/jerry/Work/steel-front/src/engine/props.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [renderer/gpu_layout.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/gpu_layout.rs) / [renderer/parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs) / [renderer/instances.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/instances.rs) / [renderer/record.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/record.rs) / [renderer/descriptors.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/descriptors.rs) / [build.rs](file:///home/jerry/Work/steel-front/build.rs)：
+  - [scene.rs](../src/engine/scene.rs) / [scene_io.rs](../src/engine/scene_io.rs) / [editor.rs](../src/engine/editor.rs) / [plugin.rs](../src/engine/plugin.rs) / [app_window.rs](../src/app_window.rs)：新增 `atlas_cell: Option<(u8, u8)>`（`0..4` 越界拒绝）与 `uv_scale: f32`（默认 `1.0`），进 `to_toml` / `from_toml` / `replace_scene_from` / `dump_lines` / `UndoStack`；统一命令表注册 `scene.set_atlas <id> <col> <row> [uv_scale]`（及 `clear`），检视面板新增第 10 排 `ATLAS+` 按钮（循环 `ATLAS_PRESETS`）。
+  - [props.rs](../src/engine/props.rs) / [app_render.rs](../src/app_render.rs) / [renderer/gpu_layout.rs](../src/engine/renderer/gpu_layout.rs) / [renderer/parts.rs](../src/engine/renderer/parts.rs) / [renderer/instances.rs](../src/engine/renderer/instances.rs) / [renderer/record.rs](../src/engine/renderer/record.rs) / [renderer/descriptors.rs](../src/engine/renderer/descriptors.rs) / [build.rs](../build.rs)：
     - `PropBin` 按 `(cx, cz, atlas_tag, uv_scale_bits)` 分桶（`None` 仍走 `PROP_INSTANCE_INDEX = 83010` 不改原有分桶）；自定义槽位写入 `PROP_ATLAS_SLOT_BASE = 83_779`（`MAX_PROP_ATLAS_SLOTS = 256`，`INSTANCE_BUFFER_ELEMS = 84_035`）。
     - **零 extra-varying 打包优化**：实测在 `VertexOutput` 增设 `@location(9) vec4<f32>` 会使 `MeshOutput` LDS 膨大 800B/workgroup 导致 610M 跌 ~0.3 fps；改为复用既有 `@location(5) @interpolate(flat) flat_flag` Authored 子区间 `(1.26..1.3875)` 编码槽位下标，并将 `descriptors.rs` `binding(2)` 实例存储缓冲开放给 `FRAGMENT` 阶段，在 `fs_main` 仅对 `authored && input.flat_flag > 1.255` 读槽位并用 `dpdx`/`dpdy` + `textureSampleGrad(prop_atlas_tex, ...)` 在格内 `[col*0.25, row*0.25]` 边界保护（`0.0002..0.2496`）平铺采样；`marker` / `ground` / `NPC` / 未设 `atlas_cell` 的实体一律进原路径且无额外开销。
     - 着色器同步重编：`assets/mesh.spv`、`assets/triangle.frag.spv`、`assets/triangle.vert.spv`。
 - **验证**：
-  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs) `atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored`（核验 4 份 WGSL `@location(5) @interpolate(flat) flat_flag`、`PROP_ATLAS_INSTANCE_BASE == 83779`、`binding(2)` 开放 `FRAGMENT`、以及 `FS_SPIRV` 保留 `@binding(2)` 与 `OpImageSampleExplicitLod` opcode 88）与 [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) `scene_set_atlas_roundtrips_bitwise_and_undoes`（存取逐位相等 + `scene.undo` 恢复 + 越界拒写）。
+  - [tests_geom.rs](../src/engine/renderer/tests_geom.rs) `atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored`（核验 4 份 WGSL `@location(5) @interpolate(flat) flat_flag`、`PROP_ATLAS_INSTANCE_BASE == 83779`、`binding(2)` 开放 `FRAGMENT`、以及 `FS_SPIRV` 保留 `@binding(2)` 与 `OpImageSampleExplicitLod` opcode 88）与 [plugin.rs](../src/engine/plugin.rs) `scene_set_atlas_roundtrips_bitwise_and_undoes`（存取逐位相等 + `scene.undo` 恢复 + 越界拒写）。
   - 两条能红判据均记账并用 `inject_check.py --only` 实测 **RED**。
   - 无头 iGPU 视觉取证（`1280x720`, `RV3D_EDIT=1 RV3D_NO_HUD=1`, `fly:0,1.6,-3.5:180,15`）：
     - 未设 `atlas_cell`（`b9_t1_before_barrel.png` vs `b9_t1_after_none.png`）：**`0 / 921,600 (0.0000%)`**，`MAD=0.0000`；
@@ -7835,15 +7834,15 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 2. 复制/粘贴实体与子树（`scene.duplicate` / `scene.copy` / `scene.paste` + `Ctrl+D/C/V`）
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `collect_subtree_preorder` / `remap_duplicated_parent` / `duplicate_subtree` 与全内存 `copy_dump_lines` / `paste_dump_lines`（重映射子树内部 `parent` 到新生成实体，保留根部外部活跃 `parent`，全属性 `tint`/`emissive`/`atlas_cell`/`uv_scale`/`anim` 逐位保真且零写盘）。
-  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs)：注册 `scene.duplicate` / `scene.copy` / `scene.paste`（走同一 `UndoStack` 单步原子回退）；编辑态接入 `key_action_with_mods` 支持 `Ctrl+D` / `Ctrl+C` / `Ctrl+V`（`Mode::Edit` 时拦截 `KeyC` 不误触发玩法蹲伏）。
+  - [scene.rs](../src/engine/scene.rs) / [scene_io.rs](../src/engine/scene_io.rs)：新增 `collect_subtree_preorder` / `remap_duplicated_parent` / `duplicate_subtree` 与全内存 `copy_dump_lines` / `paste_dump_lines`（重映射子树内部 `parent` 到新生成实体，保留根部外部活跃 `parent`，全属性 `tint`/`emissive`/`atlas_cell`/`uv_scale`/`anim` 逐位保真且零写盘）。
+  - [plugin.rs](../src/engine/plugin.rs) / [editor.rs](../src/engine/editor.rs) / [app_events.rs](../src/app_events.rs) / [app_update.rs](../src/app_update.rs) / [lib.rs](../src/lib.rs)：注册 `scene.duplicate` / `scene.copy` / `scene.paste`（走同一 `UndoStack` 单步原子回退）；编辑态接入 `key_action_with_mods` 支持 `Ctrl+D` / `Ctrl+C` / `Ctrl+V`（`Mode::Edit` 时拦截 `KeyC` 不误触发玩法蹲伏）。
 - **验证**：
   - `duplicate_subtree_and_clipboard_remap_parent_and_undo_atomically`（3 节点父子链复制 `len 3→6`、新下层 `parent` 重映射到新复制实体、单次 `scene.undo` 退回原 `len` 与 `dump_lines` 哈希、`copy`/`paste` 全字段逐位一致）与 `key_action_with_mods_routes_ctrl_d_c_v_only_in_edit_mode`；能红判据（`duplicate_subtree` 不做 `parent` 重映射）实测 **RED**。
   - 无头 iGPU 视觉取证（`1280x720`, `fly:0,2.2,-5.0:180,20`）：单桶 vs `scene.duplicate 0; scene.set_transform 1 0.8 0 0 0.4` 差异 **`10,475 / 921,600 (1.1366%)`**（`bbox=(492..611, 296..404)`），盒外 **`0 / 908,520 (0.0000%)`**；`copy+paste+move` 与 `duplicate+move` **`0 / 921,600 (0.0000%)`**。
 
 #### 3. 工程打包导出与自包含加载（`project.export` + `RV3D_PROJECT`）
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [props.rs](file:///home/jerry/Work/steel-front/src/engine/props.rs) / [app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：
+  - [scene.rs](../src/engine/scene.rs) / [scene_io.rs](../src/engine/scene_io.rs) / [props.rs](../src/engine/props.rs) / [app_assets.rs](../src/app_assets.rs) / [app_render.rs](../src/app_render.rs) / [plugin.rs](../src/engine/plugin.rs)：
     - 新增零依赖 SHA-256（`sha256_hex`）、`collect_exported_asset_paths`（只收集非只读实体引用的相对 GLB 并去重，拒绝大小写/同文件名冲突）与 `export_project`（写入同级隐藏暂存目录并通过 `Drop` 守卫自动清理；非空目标未带 `--force` 时 fail-closed 报错且丝毫不改原目录；原子 `rename` 切换；产出 `project.toml` + 引用 GLB + 含 `engine_version`/`project_version`/`command_count`/`asset_count`/`project_sha256`/逐资产 SHA-256 的 `manifest.toml`）。
     - `load_project_validated` / `resolve_project_asset_bytes` / `ensure_imported_mesh_with_base`（同步调用 `sanitize_mesh_degenerate_uv`）与 `load_soldier_asset_from_path_with_base` 优先按工程根目录解析资产，使 `RV3D_PROJECT=<导出目录>/project.toml` 直接自包含渲染。
     - 统一命令表注册 `project.export <dir> [--force]`，`PluginCtx` 传入真实 `command_count`。
@@ -7863,22 +7862,22 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 - **门禁与收尾状态**：`AGENTS.md` 更新为 **55** 条生产命令（`grep -c add_command = 58`）与 `claim_coverage 215 / 217`（1137 测试 / 224 声称）；全套 `cargo test --release` 实测 **1131 passed（lib 1130 + rdv 1）、0 failed、4 pre-existing ignored**；**本机验证层不可用 ⇒ 涉及 VUID 的验收项为「该项不适用」**。
 
 ### 2026-12-07 · 第 10 批（引擎线 + 工具债）收尾：`inject_check` 重编校验 `.spv`、`asset.place` / `scene.duplicate` 批量摆放、`asset.reload` 编辑态热重载（1135 passed）
-- **基线与分工**：起自 [d066c00](file:///home/jerry/Work/steel-front)（干净，1131 passed，55 条生产命令，`claim_coverage 215/217`）；按要求仅出改动与结论，**未执行 `git commit` / `git push`**。
+- **基线与分工**：起自 [d066c00](file://<repo>)（干净，1131 passed，55 条生产命令，`claim_coverage 215/217`）；按要求仅出改动与结论，**未执行 `git commit` / `git push`**。
 - **环境说明**：本机（Arch Linux）未安装 `vulkan-validation-layers` 且无 root 权限 ⇒ **本机验证层不可用，涉及 VUID 的验收项为「该项不适用」**。
 
 #### 1. 工具债：`tools/inject_check.py` 恢复源码后自动重编并校验 `.spv` 产物
 - **改动**：
-  - [inject_check.py](file:///home/jerry/Work/steel-front/tools/inject_check.py)：新增 `collect_artifact_paths`（覆盖 `assets/*.spv` 与 `assets/rt/*.spv`）、`snapshot_artifacts`、`diff_artifact_hashes`、`should_rebuild_artifacts`、`rebuild_artifacts` 与 `--self-test`（3 组隔离临时仓库自测：重编一致返回 `0`、篡改 `assets/triangle.frag.spv` 返回 `2`、篡改 `assets/rt/pt_panorama.spv` 返回 `2`）；当注入修改 `build.rs` / `build_spv_rt.rs` / `assets/rt/*.glsl` 或引起任一 `.spv` 哈希变化时，恢复源码后自动执行 `cargo build --release` 并逐文件校验 SHA-256，不匹配即以退出码 **2** 报错并指出具体文件；报告逐条输出 `rebuilt=<yes|no> spv_sha256=<MATCH|MISMATCH(...)>`。
-  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs)：新增单测与能红判据 `inject_check_rebuilds_and_fails_with_exit_2_on_spv_mismatch`。
+  - [inject_check.py](../tools/inject_check.py)：新增 `collect_artifact_paths`（覆盖 `assets/*.spv` 与 `assets/rt/*.spv`）、`snapshot_artifacts`、`diff_artifact_hashes`、`should_rebuild_artifacts`、`rebuild_artifacts` 与 `--self-test`（3 组隔离临时仓库自测：重编一致返回 `0`、篡改 `assets/triangle.frag.spv` 返回 `2`、篡改 `assets/rt/pt_panorama.spv` 返回 `2`）；当注入修改 `build.rs` / `build_spv_rt.rs` / `assets/rt/*.glsl` 或引起任一 `.spv` 哈希变化时，恢复源码后自动执行 `cargo build --release` 并逐文件校验 SHA-256，不匹配即以退出码 **2** 报错并指出具体文件；报告逐条输出 `rebuilt=<yes|no> spv_sha256=<MATCH|MISMATCH(...)>`。
+  - [tests_geom.rs](../src/engine/renderer/tests_geom.rs)：新增单测与能红判据 `inject_check_rebuilds_and_fails_with_exit_2_on_spv_mismatch`。
 - **验证**：
   - `python3 tools/inject_check.py --self-test` ⇒ `INJECT_CHECK SELF_TEST: OK (0 on clean rebuild, 2 on spv & rt/*.spv mismatch)`；
   - `python3 tools/inject_check.py --only atlas_cell_fragment_shader_samples_prop_atlas_only_for_authored` ⇒ **`RED ... rebuilt=yes spv_sha256=MATCH(8)`**，`md5sum assets/triangle.frag.spv` 恢复为 **`ab1a2718cb05f351ba5d0f18aa58b34d`**。
 
 #### 2. 实例摆放：`asset.place` 底面对齐 + `scene.duplicate` `+X` 等距复制
 - **改动**：
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `validate_and_inspect_glb_with_base(base_dir, raw)` 返回校验后的局部 AABB。
-  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：抽取共用参数解析 `parse_pos_yaw_scale`；注册 `asset.place <name> [x y z] [yaw] [scale]`，严格校验证实存在且合法的 `assets/props/<stem>.glb`（缺省或损坏返回 `Err` 且不改 `Scene`），按 `spawn_y = target_y - bounds_min[1] * scale` 将底面对齐指定平面并自动登记至 `scene.assets`；扩展 `scene.duplicate`（兼容单参数 `scene.duplicate [id]`）支持 `[id] [count]` / `count=<n>` 沿 `+X` 以 `DUPLICATE_STEP_X = 1.5` m 等距排列并通过单步 `UndoCmd::Batch` 原子撤销。
-  - [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：将摆放高度从 `world.translation.y.max(0.0)` 改为 `world.translation.y`，使 `bounds_min[1] > 0` 的模型（如 `capture_flag` `min_y=5.0`）使用负偏移后可真实落到地面。
+  - [scene_io.rs](../src/engine/scene_io.rs)：新增 `validate_and_inspect_glb_with_base(base_dir, raw)` 返回校验后的局部 AABB。
+  - [plugin.rs](../src/engine/plugin.rs)：抽取共用参数解析 `parse_pos_yaw_scale`；注册 `asset.place <name> [x y z] [yaw] [scale]`，严格校验证实存在且合法的 `assets/props/<stem>.glb`（缺省或损坏返回 `Err` 且不改 `Scene`），按 `spawn_y = target_y - bounds_min[1] * scale` 将底面对齐指定平面并自动登记至 `scene.assets`；扩展 `scene.duplicate`（兼容单参数 `scene.duplicate [id]`）支持 `[id] [count]` / `count=<n>` 沿 `+X` 以 `DUPLICATE_STEP_X = 1.5` m 等距排列并通过单步 `UndoCmd::Batch` 原子撤销。
+  - [app_render.rs](../src/app_render.rs)：将摆放高度从 `world.translation.y.max(0.0)` 改为 `world.translation.y`，使 `bounds_min[1] > 0` 的模型（如 `capture_flag` `min_y=5.0`）使用负偏移后可真实落到地面。
 - **验证**：
   - 单测 `asset_place_aligns_bottom_y_within_1e3_and_rejects_missing_without_mutation` 与 `duplicate_count_spaces_along_x_and_undoes_atomically`（含 2 条能红判据均实测 **RED**）；
   - 无头 iGPU 视觉取证（`1280x720`, `RV3D_CAM=0,1.6,4.5:0,-0.25`）：
@@ -7887,9 +7886,9 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 3. 运行时资产热重载：`asset.reload [name]`
 - **改动**：
-  - [mode.rs](file:///home/jerry/Work/steel-front/src/engine/mode.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：引入 `Mode::is_edit` 与 `PluginCtx.edit_mode` / `reload_requests`，强制 `asset.reload [name]` 仅编辑态可用（Play 态返回 `Err`）。
-  - [props.rs](file:///home/jerry/Work/steel-front/src/engine/props.rs)：新增 `parse_and_validate_reload_mesh`、`PropSet::reload_mesh_from_bytes` 与 `PropSet::reload_mesh_with_base`，仅在 GLB 解析、顶点数与非零三角面校验全通过后原位替换对应槽位并清旧 LOD；失败时旧网格完好保留。
-  - [helpers.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/helpers.rs) / [parts.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/parts.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs) / [app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs)：抽取 `plan_prop_buffer_capacity`；`set_props` 执行有界围栏等待 `wait_for_fences(..., 5_000_000_000)` + `wait_idle_checked()` 并严格遵循「先建新缓冲成功再销毁旧缓冲」，出错时保留旧缓冲计数；运行期通过 `reload_queue` + `prop_force_rebuild` 原位刷新 GPU 缓冲，**不重建场景实体**。
+  - [mode.rs](../src/engine/mode.rs) / [app_update.rs](../src/app_update.rs) / [app_events.rs](../src/app_events.rs) / [plugin.rs](../src/engine/plugin.rs)：引入 `Mode::is_edit` 与 `PluginCtx.edit_mode` / `reload_requests`，强制 `asset.reload [name]` 仅编辑态可用（Play 态返回 `Err`）。
+  - [props.rs](../src/engine/props.rs)：新增 `parse_and_validate_reload_mesh`、`PropSet::reload_mesh_from_bytes` 与 `PropSet::reload_mesh_with_base`，仅在 GLB 解析、顶点数与非零三角面校验全通过后原位替换对应槽位并清旧 LOD；失败时旧网格完好保留。
+  - [helpers.rs](../src/engine/renderer/helpers.rs) / [parts.rs](../src/engine/renderer/parts.rs) / [app_render.rs](../src/app_render.rs) / [lib.rs](../src/lib.rs) / [app_init.rs](../src/app_init.rs)：抽取 `plan_prop_buffer_capacity`；`set_props` 执行有界围栏等待 `wait_for_fences(..., 5_000_000_000)` + `wait_idle_checked()` 并严格遵循「先建新缓冲成功再销毁旧缓冲」，出错时保留旧缓冲计数；运行期通过 `reload_queue` + `prop_force_rebuild` 原位刷新 GPU 缓冲，**不重建场景实体**。
 - **验证**：
   - 单测 `asset_reload_gates_edit_mode_updates_buffers_and_preserves_old_on_failure` + 能红判据（放开 Play 态门控）实测 **RED**；
   - 实机 AIPC 活进程验证（`RV3D_EDIT=1 RV3D_AIPC=41901 RV3D_GPU=igpu RV3D_HEADLESS=1`）：
@@ -7915,9 +7914,9 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 0. 工具闸门：`tools/spv_manifest.txt` + `tools/spv_check.py` 接入 `judge_audit`
 - **改动**：
-  - [spv_manifest.txt](file:///home/jerry/Work/steel-front/tools/spv_manifest.txt) / [spv_check.py](file:///home/jerry/Work/steel-front/tools/spv_check.py)：覆盖全部 8 个着色器产物（6 个 `assets/*.spv` + 2 个 `assets/rt/*.spv`），严格三态退出（`0`=一致、`1`=漂移并逐文件输出 期望/实际、`2`=缺少清单或扫描失败）；内置 `--write` 生成清单与 `--self-test`（0/1/2 三态独立临时目录验证）。
-  - [judge_audit.py](file:///home/jerry/Work/steel-front/tools/judge_audit.py) / [SteelFront.sh](file:///home/jerry/Work/steel-front/SteelFront.sh) / [SteelFront.bat](file:///home/jerry/Work/steel-front/SteelFront.bat)：`judge_audit` 内直接调用 `spv_check.check_manifest(ROOT)`（保持 0/1/2 语义，并在 `spv_gate_check` 记账注入点）；两份启动脚本 touch 说明同步补充“改 shader 后重编并更新 `spv_manifest.txt`”（`.bat` 保持纯 ASCII）。
-  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs)：新增 `spv_check_detects_manifest_drift_and_missing_manifest_as_distinct_states`。
+  - [spv_manifest.txt](../tools/spv_manifest.txt) / [spv_check.py](../tools/spv_check.py)：覆盖全部 8 个着色器产物（6 个 `assets/*.spv` + 2 个 `assets/rt/*.spv`），严格三态退出（`0`=一致、`1`=漂移并逐文件输出 期望/实际、`2`=缺少清单或扫描失败）；内置 `--write` 生成清单与 `--self-test`（0/1/2 三态独立临时目录验证）。
+  - [judge_audit.py](../tools/judge_audit.py) / [SteelFront.sh](../SteelFront.sh) / [SteelFront.bat](../SteelFront.bat)：`judge_audit` 内直接调用 `spv_check.check_manifest(ROOT)`（保持 0/1/2 语义，并在 `spv_gate_check` 记账注入点）；两份启动脚本 touch 说明同步补充“改 shader 后重编并更新 `spv_manifest.txt`”（`.bat` 保持纯 ASCII）。
+  - [tests_geom.rs](../src/engine/renderer/tests_geom.rs)：新增 `spv_check_detects_manifest_drift_and_missing_manifest_as_distinct_states`。
 - **验证**：
   - `python3 tools/spv_check.py --self-test` ⇒ `OK (0 on clean, 1 on 1-byte drift, 2 on missing manifest)`；
   - 能红判据（`tools/judge_audit.py` `# spv_gate_check` 注入 `spv_rc == 999`）实测 **RED**；
@@ -7925,25 +7924,25 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 1. 世界设置：`env: { fog_density, exposure, sky_tint }` 与 `scene.set_env`
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `EnvSettings`（默认 `{ fog_density: 1.0, exposure: 1.0, sky_tint: [1.0, 1.0, 1.0] }`）与 `ENV_PRESETS`（`clear` / `hazy` / `dusk`）；持久化至 TOML `env_fog` / `env_exposure` / `env_sky_tint` 并在 `dump_lines` 输出 `#global env=...`（`// dump_env_global`），进同一 `UndoStack`；未显式设置时与基线行为完全一致。
-  - [lighting.rs](file:///home/jerry/Work/steel-front/src/engine/lighting.rs) / [gpu_layout.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/gpu_layout.rs) / [record.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/record.rs) / [pipelines.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/pipelines.rs) / [view.rs](file:///home/jerry/Work/steel-front/src/engine/game/view.rs) / [build.rs](file:///home/jerry/Work/steel-front/build.rs)：`LightUniform` 扩展至 `400 B`（保持 `weather` 在偏移 `352`，在偏移 `368` / `384` 以零分支偏移量编码 `(fog_density - 1.0, exposure - 1.0)` 与 `sky_tint - 1.0`）；`SkyPush` 扩展至 `96 B`（`env_tint_exp`）；`FRAGMENT_SHADER_WGSL` 与 `SKY_SHADER_WGSL` 采用无分支乘法接入并重编着色器（更新 `assets/triangle.frag.spv`，`md5 48ff89a48d8037ec70aec80bd162e7ab`）同步更新 `spv_manifest.txt`。
-  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs)：注册 `scene.set_env <clear|hazy|dusk>` 或 `scene.set_env <fog_density> <exposure> <r> <g> <b>`，检视面板新增 `ENV+` 按钮循环切换预设。
+  - [scene.rs](../src/engine/scene.rs) / [scene_io.rs](../src/engine/scene_io.rs)：新增 `EnvSettings`（默认 `{ fog_density: 1.0, exposure: 1.0, sky_tint: [1.0, 1.0, 1.0] }`）与 `ENV_PRESETS`（`clear` / `hazy` / `dusk`）；持久化至 TOML `env_fog` / `env_exposure` / `env_sky_tint` 并在 `dump_lines` 输出 `#global env=...`（`// dump_env_global`），进同一 `UndoStack`；未显式设置时与基线行为完全一致。
+  - [lighting.rs](../src/engine/lighting.rs) / [gpu_layout.rs](../src/engine/renderer/gpu_layout.rs) / [record.rs](../src/engine/renderer/record.rs) / [pipelines.rs](../src/engine/renderer/pipelines.rs) / [view.rs](../src/engine/game/view.rs) / [build.rs](../build.rs)：`LightUniform` 扩展至 `400 B`（保持 `weather` 在偏移 `352`，在偏移 `368` / `384` 以零分支偏移量编码 `(fog_density - 1.0, exposure - 1.0)` 与 `sky_tint - 1.0`）；`SkyPush` 扩展至 `96 B`（`env_tint_exp`）；`FRAGMENT_SHADER_WGSL` 与 `SKY_SHADER_WGSL` 采用无分支乘法接入并重编着色器（更新 `assets/triangle.frag.spv`，`md5 48ff89a48d8037ec70aec80bd162e7ab`）同步更新 `spv_manifest.txt`。
+  - [plugin.rs](../src/engine/plugin.rs) / [editor.rs](../src/engine/editor.rs) / [app_window.rs](../src/app_window.rs)：注册 `scene.set_env <clear|hazy|dusk>` 或 `scene.set_env <fog_density> <exposure> <r> <g> <b>`，检视面板新增 `ENV+` 按钮循环切换预设。
 - **验证**：
   - 单测 + 双能红判据 `scene_env_roundtrips_bitwise_undoes_and_changes_dump_hash`（注入 `dump_env_global`）与 `env_settings_propagate_to_light_uniform_and_default_stays_zero`（注入 `env_uniform_write`）均实测 **RED**。
   - 无头 iGPU 视觉取证（`900x560`）：`clear`（默认）与 `e56a1e6` 基线 **`0 / 504,000 (0.0000%)`**, `MAD=0.0000`；`hazy`（`fog_density=3.5, exposure=0.90`）全屏差异 **`502,226 / 504,000 (99.6480%)`**, `MAD=14.3301`；`dusk`（`sky_tint=[1.18,0.86,0.72]`）差异 **`503,578 / 504,000 (99.9163%)`**, `MAD=18.9323`。
 
 #### 2. Gizmo 吸附与检视面板数值编辑（`scene.set_snap` / `scene.set_snap_angle` / `scene.set_transform`）
 - **改动**：
-  - [gizmo.rs](file:///home/jerry/Work/steel-front/src/engine/gizmo.rs) / [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `snap_scalar` / `snap_vec3` / `snap_angle_rad`（最近整数倍四舍五入，度→弧度再对齐旋转）与工作区吸附状态 `snap_grid`（`0` / `0.25` / `0.5` / `1.0` m）及 `snap_angle`（`0` / `15` / `45` °），输出到 `dump_lines` `#global snap=grid:...,angle:...` 并在 `replace_scene_from` 时保留。
-  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs) / [app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：将网格/角度吸附统一接入 `update_drag`、`gizmo.drag`、`gizmo.mouse_drag`、`gizmo.rotate` 与 `scene.nudge`（`// snap_nudge_gate`）；注册 `scene.set_snap` 与 `scene.set_snap_angle`；检视面板扩展至 13 行 / 15 按钮，新增 `SNAP+`、`FLD`、`NUM-`、`NUM+` 与编辑态键盘数字输入，所有数值改动一律经 `scene.set_transform` 进撤销栈。
+  - [gizmo.rs](../src/engine/gizmo.rs) / [scene.rs](../src/engine/scene.rs) / [scene_io.rs](../src/engine/scene_io.rs)：新增 `snap_scalar` / `snap_vec3` / `snap_angle_rad`（最近整数倍四舍五入，度→弧度再对齐旋转）与工作区吸附状态 `snap_grid`（`0` / `0.25` / `0.5` / `1.0` m）及 `snap_angle`（`0` / `15` / `45` °），输出到 `dump_lines` `#global snap=grid:...,angle:...` 并在 `replace_scene_from` 时保留。
+  - [plugin.rs](../src/engine/plugin.rs) / [editor.rs](../src/engine/editor.rs) / [lib.rs](../src/lib.rs) / [app_init.rs](../src/app_init.rs) / [app_events.rs](../src/app_events.rs) / [app_window.rs](../src/app_window.rs) / [app_render.rs](../src/app_render.rs)：将网格/角度吸附统一接入 `update_drag`、`gizmo.drag`、`gizmo.mouse_drag`、`gizmo.rotate` 与 `scene.nudge`（`// snap_nudge_gate`）；注册 `scene.set_snap` 与 `scene.set_snap_angle`；检视面板扩展至 13 行 / 15 按钮，新增 `SNAP+`、`FLD`、`NUM-`、`NUM+` 与编辑态键盘数字输入，所有数值改动一律经 `scene.set_transform` 进撤销栈。
 - **验证**：
   - 单测 `snap_nudge_and_drag_align_translation_and_rotation_and_dump_state`（能红判据实测 **RED**）、`inspector_buttons_layout_and_hit_test_share_coordinates` 与更新后的 13 行 `inspector_lines_reflect_the_actual_transform` 全绿。
   - 无头 iGPU 活进程取证（`1280x720`, `RV3D_EDIT=1 RV3D_NO_HUD=1`）：`snap=0` 时 `nudge 0.37` 得 `x = 0.370000`；`snap=1` 后同量推移动齐到 `x = 0.000000`（`#global snap=grid:1,angle:0`），像素差异 **`23,414 / 921,600 (2.5406%)`**, `bbox=(505..693, 526..672)`，盒外 **`0 / 893,817 (0.0000%)`**。
 
 #### 3. 播放控制：`sim.pause` / `sim.resume` / `sim.step` / `sim.time_scale`
 - **改动**：
-  - [mode.rs](file:///home/jerry/Work/steel-front/src/engine/mode.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `FIXED_STEP_DT = 1.0 / 60.0` 与 `SimControl`（`// sim_pause_gate`、`// sim_step_dt`），注册 `sim.pause` / `sim.resume` / `sim.step` / `sim.time_scale <f>`；四条命令在编辑态一律返回 `Err` 且不改状态；暂停冻结时间推进，`sim.step` 严格消费 1 个固定步长 `FIXED_STEP_DT`，`sim.time_scale` 缩放 Play 态 `dt`。
-  - [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs) / [app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs)：将 `self.sim.next_step(self.mode, dt)` 统一接入 `anim_clock`、`scene.step_animations`、尸体/粒子、`game.update` 及 `maybe_log_edit_proof`（相机与渲染在暂停期照常运行）。
+  - [mode.rs](../src/engine/mode.rs) / [plugin.rs](../src/engine/plugin.rs)：新增 `FIXED_STEP_DT = 1.0 / 60.0` 与 `SimControl`（`// sim_pause_gate`、`// sim_step_dt`），注册 `sim.pause` / `sim.resume` / `sim.step` / `sim.time_scale <f>`；四条命令在编辑态一律返回 `Err` 且不改状态；暂停冻结时间推进，`sim.step` 严格消费 1 个固定步长 `FIXED_STEP_DT`，`sim.time_scale` 缩放 Play 态 `dt`。
+  - [lib.rs](../src/lib.rs) / [app_init.rs](../src/app_init.rs) / [app_events.rs](../src/app_events.rs) / [app_update.rs](../src/app_update.rs)：将 `self.sim.next_step(self.mode, dt)` 统一接入 `anim_clock`、`scene.step_animations`、尸体/粒子、`game.update` 及 `maybe_log_edit_proof`（相机与渲染在暂停期照常运行）。
 - **验证**：
   - 单测 `sim_pause_step_and_time_scale_control_animation_playback` 与 `sim_step_multiple_dt_guard` 及两条能红判据（`sim_pause_gate` / `sim_step_dt`）均在 `inject_check.py` 实测 **RED**。
   - `RV3D_EDIT_PROOF`（Play 态 257 实体）：未暂停时帧 `60→120` 哈希从 `e8b060908542b407` 递进到 `18cb807f540790c1`；执行 `CMD sim.pause` 后帧 `180..480` 连续 300+ 帧保持 **`c683d27e67fbdcdb`** 不变；执行 `CMD sim.step` 后推进至 **`da7f35aa0b876b7d`** 并重新静止。
@@ -7967,21 +7966,21 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 1. 工程内置行为：`behavior`（`spin` / `bob` / `orbit` / `pulse_tint`）+ `rate`
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [mode.rs](file:///home/jerry/Work/steel-front/src/engine/mode.rs) / [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：新增 `BUILTIN_BEHAVIORS`、`behavior: Option<String>`、`behavior_rate: f32`、`behavior_time: f32`、`set_behavior` 与 `step_behaviors`（`spin` 绕 Y 旋转增量 `2π * rate * dt`、`bob` 竖向正弦、`orbit` 水平圆周、`pulse_tint` 保色相平滑明暗调制），进 `to_toml` / `from_toml` / `replace_scene_from` / `duplicate_subtree` / `paste_dump_lines` / `dump_lines`（输出 `beh=<name>@<rate>`）与 `UndoStack`。
-  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs)：注册 `scene.set_behavior <id> <name|none> [rate]`，与动画时间轴共用 `self.sim.next_step(self.mode, dt)` 门控（编辑态与 `sim.pause` 冻结），检视面板扩展至 14 行 / 16 按钮并新增 `BEH+` 按钮循环切换。
+  - [scene.rs](../src/engine/scene.rs) / [mode.rs](../src/engine/mode.rs) / [scene_io.rs](../src/engine/scene_io.rs)：新增 `BUILTIN_BEHAVIORS`、`behavior: Option<String>`、`behavior_rate: f32`、`behavior_time: f32`、`set_behavior` 与 `step_behaviors`（`spin` 绕 Y 旋转增量 `2π * rate * dt`、`bob` 竖向正弦、`orbit` 水平圆周、`pulse_tint` 保色相平滑明暗调制），进 `to_toml` / `from_toml` / `replace_scene_from` / `duplicate_subtree` / `paste_dump_lines` / `dump_lines`（输出 `beh=<name>@<rate>`）与 `UndoStack`。
+  - [plugin.rs](../src/engine/plugin.rs) / [app_update.rs](../src/app_update.rs) / [editor.rs](../src/engine/editor.rs) / [app_window.rs](../src/app_window.rs)：注册 `scene.set_behavior <id> <name|none> [rate]`，与动画时间轴共用 `self.sim.next_step(self.mode, dt)` 门控（编辑态与 `sim.pause` 冻结），检视面板扩展至 14 行 / 16 按钮并新增 `BEH+` 按钮循环切换。
 - **验证**：
   - 单测 + 双能红判据 `scene_behavior_roundtrips_undoes_and_steps_play_vs_edit`（注入 `// behavior_step_body`，覆盖存取/撤销、`spin` `dt=1s` 精确 `+2π*rate`、`pulse_tint` 两次采样不同、`bob`/`orbit` 与暂停冻结）与 `scene_behavior_edit_mode_gate_guard`（注入 `// behavior_edit_gate`，编辑态 10 帧哈希不变、播放态变化）均在 `inject_check.py` 实测 **RED**。
   - 无头 iGPU 视觉取证（`1280x720`, `RV3D_NO_HUD=1`, `RV3D_CAM=fly:0,1.8,6.5:0,0`）：`car_wreck.glb` 配置 `spin rate=0.25`，经 `60` 步固定步长（`1.0000s`）从 `r=(0,0,0,1)` 转至 `r=(0,0.707107,0,0.707107)`，像素差异 **`66,578 / 921,600 (7.2242%)`**, `MAD=1.8701`, `max_abs=150`, `bbox=(382..887, 381..572)`，盒外 **`0 / 824,448 (0.0000%)`**。
 
 #### 2. 预制体资产：`prefab.save` / `prefab.instantiate` / 打包 `prefabs/`
 - **改动**：
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `validate_prefab_name`、`prefab_to_toml`、`parse_prefab_toml`（严格校验版本/必填字段/引号/括号，截断或损坏一律 fail-closed 并输出带 `第 N 行` 的 `log::error!` 与 `Err`）、原子写 `save_prefab_file`（写 `<工程目录>/prefabs/<name>.toml`）与 `instantiate_prefab_file`（含整体平移、内部层级重映射 `// prefab_parent_remap`、自动接通单步 `UndoStack`）；修复 `replace_scene_from` 在 `scene.undo` 时保留 `project_base_dir`；`project.save` 同步更新 `project_base_dir`；`export_project_with_options` 自动扫描打包并校验 `<工程目录>/prefabs/*.toml` 写入 `manifest.toml`。
+  - [scene_io.rs](../src/engine/scene_io.rs) / [plugin.rs](../src/engine/plugin.rs)：新增 `validate_prefab_name`、`prefab_to_toml`、`parse_prefab_toml`（严格校验版本/必填字段/引号/括号，截断或损坏一律 fail-closed 并输出带 `第 N 行` 的 `log::error!` 与 `Err`）、原子写 `save_prefab_file`（写 `<工程目录>/prefabs/<name>.toml`）与 `instantiate_prefab_file`（含整体平移、内部层级重映射 `// prefab_parent_remap`、自动接通单步 `UndoStack`）；修复 `replace_scene_from` 在 `scene.undo` 时保留 `project_base_dir`；`project.save` 同步更新 `project_base_dir`；`export_project_with_options` 自动扫描打包并校验 `<工程目录>/prefabs/*.toml` 写入 `manifest.toml`。
 - **验证**：
   - 单测 + 能红判据 `prefab_save_instantiate_roundtrips_remaps_parent_translates_fails_closed_and_exports`（2 层 3 节点子树全属性往返逐位相等、`(+10,-2,+5)` 整体平移坐标精确、单步撤销、截断文件带行号 `Err` 且场景哈希不变、`project.export` 打包 `prefabs/turret.toml`）在 `inject_check.py` 实测 **RED**。
 
 #### 3. 成品一体化导出：`project.export <目录> [--force] [--with-game]`
 - **改动**：
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [game/session.rs](file:///home/jerry/Work/steel-front/src/engine/game/session.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs)：新增 `ExportOptions` 与 `export_project_with_options`；仅在显式 `--with-game` 时附带最小游戏资产集（`assets/maps/street_fight.toml` 或当前激活地图、`assets/guns/ak12.glb`、`assets/soldier/soldier.glb`、`assets/textures/prop_atlas.png` `// export_with_game_atlas`）与启动脚本 `run.sh`（可执行，`RV3D_PROJECT=project.toml ./steel-front`）/ `run.bat`；`manifest.toml` 记录每项 `kind`/`source`/`bytes`/`sha256` 与 `with_game`，返回报告附 `manifest_sha256` 及 `资产 N 个 / 总字节 M / manifest 校验和`。
+  - [scene_io.rs](../src/engine/scene_io.rs) / [plugin.rs](../src/engine/plugin.rs) / [game/session.rs](../src/engine/game/session.rs) / [app_events.rs](../src/app_events.rs) / [app_update.rs](../src/app_update.rs)：新增 `ExportOptions` 与 `export_project_with_options`；仅在显式 `--with-game` 时附带最小游戏资产集（`assets/maps/street_fight.toml` 或当前激活地图、`assets/guns/ak12.glb`、`assets/soldier/soldier.glb`、`assets/textures/prop_atlas.png` `// export_with_game_atlas`）与启动脚本 `run.sh`（可执行，`RV3D_PROJECT=project.toml ./steel-front`）/ `run.bat`；`manifest.toml` 记录每项 `kind`/`source`/`bytes`/`sha256` 与 `with_game`，返回报告附 `manifest_sha256` 及 `资产 N 个 / 总字节 M / manifest 校验和`。
 - **验证**：
   - 单测 + 能红判据 `project_export_with_game_bundles_four_game_categories_runner_and_checksums`（`--with-game` 含四类游戏资产且 SHA-256 逐一匹配源文件、不带 `--with-game` 不含任何游戏资产、`run.sh` 与体积校验输出完整）在 `inject_check.py` 实测 **RED**。
   - 无头 iGPU 活进程取证（`1280x720`, `RV3D_NO_HUD=1`）：AIPC 导出结果 `assets=6 total_bytes=19554191 manifest_sha256=8006d705324b150b583d0066ffe916d041524746d5a6c3762dc740fd8779d097 with_game=true | 资产 6 个 / 总字节 19554191 / manifest 校验和 8006d705324b150b583d0066ffe916d041524746d5a6c3762dc740fd8779d097`；以 `RV3D_PROJECT=<导出包>/project.toml` 启动对照源工程，逐像素差异 **`0 / 921,600 (0.0000%)`**, `MAD=0.0000`, `max_abs=0`。
@@ -8002,8 +8001,8 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 0. 工具闸门：`tools/repo_consistency.py`
 - **改动**：
-  - [repo_consistency.py](file:///home/jerry/Work/steel-front/tools/repo_consistency.py)：实现三步校验（绝不删除 `.spv`：1) `touch build.rs` / `build_spv_rt.rs` + 计时 `cargo build --release`；2) 比对构建前后 `git status --porcelain -- assets/` 与磁盘哈希；3) 调用 `spv_check.check_manifest`）与严格三态退出（`0`=自洽、`1`=不自洽并打印 `<spv> <- <源> [原因]: expect=... actual=...`、`2`=缺 `cargo`/清单等没跑成）；内置 `--self-test` 模拟 0/1/2（含仅靠 Step 2 抓脏的 `# repo_consistency_assets_gate`）。
-  - [commit_guard.py](file:///home/jerry/Work/steel-front/tools/commit_guard.py) / [judge_audit.py](file:///home/jerry/Work/steel-front/tools/judge_audit.py) / [SteelFront.sh](file:///home/jerry/Work/steel-front/SteelFront.sh) / [SteelFront.bat](file:///home/jerry/Work/steel-front/SteelFront.bat) / [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs)：`commit_guard --staged` 在触达 `build.rs` / `build_spv_rt.rs` / `.glsl` / `.spv` / `spv_manifest.txt` 时自动执行（也支持 `--consistency`）；`judge_audit --consistency` 接入同源检查（`# repo_consistency_gate_rc2`）；启动脚本同步补充自洽校验说明（`.bat` 保持纯 ASCII）；新增单测 `repo_consistency_detects_spv_drift_and_missing_cargo`。
+  - [repo_consistency.py](../tools/repo_consistency.py)：实现三步校验（绝不删除 `.spv`：1) `touch build.rs` / `build_spv_rt.rs` + 计时 `cargo build --release`；2) 比对构建前后 `git status --porcelain -- assets/` 与磁盘哈希；3) 调用 `spv_check.check_manifest`）与严格三态退出（`0`=自洽、`1`=不自洽并打印 `<spv> <- <源> [原因]: expect=... actual=...`、`2`=缺 `cargo`/清单等没跑成）；内置 `--self-test` 模拟 0/1/2（含仅靠 Step 2 抓脏的 `# repo_consistency_assets_gate`）。
+  - [commit_guard.py](../tools/commit_guard.py) / [judge_audit.py](../tools/judge_audit.py) / [SteelFront.sh](../SteelFront.sh) / [SteelFront.bat](../SteelFront.bat) / [tests_geom.rs](../src/engine/renderer/tests_geom.rs)：`commit_guard --staged` 在触达 `build.rs` / `build_spv_rt.rs` / `.glsl` / `.spv` / `spv_manifest.txt` 时自动执行（也支持 `--consistency`）；`judge_audit --consistency` 接入同源检查（`# repo_consistency_gate_rc2`）；启动脚本同步补充自洽校验说明（`.bat` 保持纯 ASCII）；新增单测 `repo_consistency_detects_spv_drift_and_missing_cargo`。
 - **验证**：
   - 干净工作树 `python3 tools/repo_consistency.py` ⇒ **`rc=0`**（`cargo build --release` 耗时 `11.67s`，`before=0 条 after=0 条 build_changed=0`，8 个 `.spv` 匹配）；
   - 临时在 `build.rs::VERTEX_SHADER_WGSL` 改 1 行未重编 ⇒ **`rc=1`**，准确点名 `assets/triangle.vert.spv <- build.rs::VERTEX_SHADER_WGSL [build_changed+manifest_drift]` 及期望/实际哈希；恢复后重新实测 **`rc=0`**（`11.98s`）；
@@ -8011,14 +8010,14 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 1. 局部可组合行为扩展：`orbit_local` 与 `face_camera`
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [scene_view.rs](file:///home/jerry/Work/steel-front/src/engine/scene_view.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：`BUILTIN_BEHAVIORS` 扩至 6 项，明确行为作用于 `Slot.local`（`# behavior_local_transform`）再经层级矩阵合成世界变换；`orbit_local` 有上层时绕上层局部 Y 轴公转、无上层时与 `orbit` 等价；`face_camera` 仅绕 Y 轴朝向相机（编辑态由 `SceneView::extract_for_camera` 与 `editor_prop_placements_for_camera` 在渲染提取期视觉随动，通过 `# face_camera_no_edit_writeback` 严禁写回场景数据，播放态由 `sync_face_camera` 同步且静止相机连续帧稳定）；`next_behavior_preset` 与 `scene.set_behavior` 用法同步更新。
+  - [scene.rs](../src/engine/scene.rs) / [scene_view.rs](../src/engine/scene_view.rs) / [app_render.rs](../src/app_render.rs) / [app_update.rs](../src/app_update.rs) / [editor.rs](../src/engine/editor.rs) / [plugin.rs](../src/engine/plugin.rs)：`BUILTIN_BEHAVIORS` 扩至 6 项，明确行为作用于 `Slot.local`（`# behavior_local_transform`）再经层级矩阵合成世界变换；`orbit_local` 有上层时绕上层局部 Y 轴公转、无上层时与 `orbit` 等价；`face_camera` 仅绕 Y 轴朝向相机（编辑态由 `SceneView::extract_for_camera` 与 `editor_prop_placements_for_camera` 在渲染提取期视觉随动，通过 `# face_camera_no_edit_writeback` 严禁写回场景数据，播放态由 `sync_face_camera` 同步且静止相机连续帧稳定）；`next_behavior_preset` 与 `scene.set_behavior` 用法同步更新。
 - **验证**：
   - 双单测 + `inject_check.py` 实测双 **RED**：`composable_local_behaviors_follow_parent_transform`（上层 yaw 90° 下 `orbit_local` 世界位移随转、roll 90° 下 `bob` 沿 `-X`、无上层与 `orbit` 等价）与 `face_camera_orients_visually_without_mutating_edit_dump_and_is_stable_in_play`（编辑态多方位 `dump_lines` 哈希逐位不动而提取期 Y 朝向随相机变、播放态静止相机连续 5 帧 Y 朝向稳定一致）。
   - 无头 iGPU 视觉取证（`1280x720`, `RV3D_NO_HUD=1`, `orbit_local rate=1.0`, `sim.step × 15`）：上层 yaw `0°`（子世界 `(-0.000000,0.000000,-2.200000)`）vs yaw `90°`（子世界 `(-2.199999,0.000000,0.000000)`），逐像素差异 **`34,552 / 921,600 (3.749%)`**, `diff_bbox=(423, 192, 875, 390)`, `max_channel=205`。
 
 #### 2. 场景只读统计：`scene.stats` / `#stats` / 检视面板底端 2 行
 - **改动**：
-  - [scene.rs](file:///home/jerry/Work/steel-front/src/engine/scene.rs) / [renderer/frame.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/frame.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs) / [app_init.rs](file:///home/jerry/Work/steel-front/src/app_init.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs)：新增 `SceneStats`（`entities`、`prop_buckets`、`vertices`、`indices`、`material_variants`、`lights`，含 GLB 顶点/索引缓存与 `# scene_stats_sync`）；注册 `scene.stats` 命令（`68` 条生产命令）并在 `scene.dump` 追加 `#stats ...`（保持 `scene_io::dump_lines` 精确行集与 `RV3D_EDIT_PROOF` 语义不变）；检视面板底端新增 2 行紧凑统计 `inspector_stats_lines` / `panel_quads_with_stats`（每行 ≤24 字符，16px 行距置于按钮行上方）；城市模式经 `city_stats_offset` 叠加渲染器实测桶/顶点/索引与点光源计数，自定义工程直接从 `Scene` 即时计算。
+  - [scene.rs](../src/engine/scene.rs) / [renderer/frame.rs](../src/engine/renderer/frame.rs) / [plugin.rs](../src/engine/plugin.rs) / [editor.rs](../src/engine/editor.rs) / [lib.rs](../src/lib.rs) / [app_init.rs](../src/app_init.rs) / [app_render.rs](../src/app_render.rs) / [app_update.rs](../src/app_update.rs)：新增 `SceneStats`（`entities`、`prop_buckets`、`vertices`、`indices`、`material_variants`、`lights`，含 GLB 顶点/索引缓存与 `# scene_stats_sync`）；注册 `scene.stats` 命令（`68` 条生产命令）并在 `scene.dump` 追加 `#stats ...`（保持 `scene_io::dump_lines` 精确行集与 `RV3D_EDIT_PROOF` 语义不变）；检视面板底端新增 2 行紧凑统计 `inspector_stats_lines` / `panel_quads_with_stats`（每行 ≤24 字符，16px 行距置于按钮行上方）；城市模式经 `city_stats_offset` 叠加渲染器实测桶/顶点/索引与点光源计数，自定义工程直接从 `Scene` 即时计算。
 - **验证**：
   - 单测 + `inject_check.py` 实测 **RED**：`scene_stats_consistent_updates_and_preserves_edit_dump_hash`。
   - 无头 iGPU 活进程取证（`1280x720`）：自定义工程 AIPC 实测 `entities=2 prop_buckets=2 vertices=8673 indices=27345 material_variants=2 lights=2`（间隔 0.5s 重查逐字符相同、`scene.dump` 含 `#stats`），城市模式实测 `entities=2 prop_buckets=367 vertices=1092148 indices=3229062 material_variants=0 lights=4`；`RV3D_EDIT_PROOF=1` 连续 180 帧编辑态刷面板期间 `frame=60/120/180` 全部冻结在 `bytes=475 hash=50fe9a134ad9ee93`；HUD 截图实测两行统计显示清晰不重叠。
@@ -8039,8 +8038,8 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 0. 工具修正：`tools/repo_consistency.py` 构建后干净语义
 - **改动**：
-  - [repo_consistency.py](file:///home/jerry/Work/steel-front/tools/repo_consistency.py)：修正 Step 2 误报 —— 判定条件改为“构建后 `git status --porcelain -- assets/` 必须为空（`# repo_consistency_after_clean_gate`）”，`before` 与 `after` 的差值仅用于诊断打印“构建修复了 N 个漂移”，不再把 `before=1 -> after=0` 误判为不自洽；`--self-test` 增加 `single-run-repair` 与 `after-dirty` 两态覆盖。
-  - [tests_geom.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/tests_geom.rs)：新增 `repo_consistency_allows_single_run_recovery_and_rejects_dirty_assets_after_build`。
+  - [repo_consistency.py](../tools/repo_consistency.py)：修正 Step 2 误报 —— 判定条件改为“构建后 `git status --porcelain -- assets/` 必须为空（`# repo_consistency_after_clean_gate`）”，`before` 与 `after` 的差值仅用于诊断打印“构建修复了 N 个漂移”，不再把 `before=1 -> after=0` 误判为不自洽；`--self-test` 增加 `single-run-repair` 与 `after-dirty` 两态覆盖。
+  - [tests_geom.rs](../src/engine/renderer/tests_geom.rs)：新增 `repo_consistency_allows_single_run_recovery_and_rejects_dirty_assets_after_build`。
 - **验证**：
   - 复现序列实测：
     1) 篡改 `build.rs::VERTEX_SHADER_WGSL` 1 行后首跑 `repo_consistency.py` ⇒ **`rc=1`**（`18.60s`，`Step2 before=0 条 after=1 条`，点名 `assets/triangle.vert.spv <- build.rs::VERTEX_SHADER_WGSL [after_dirty(M)+manifest_drift]`）；
@@ -8049,7 +8048,7 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 1. 场景模板：`project.new [name] [empty|studio|street]`
 - **改动**：
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [asset_source.rs](file:///home/jerry/Work/steel-front/src/engine/asset_source.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `ProjectTemplate::{Empty, Studio, Street}` 与代码构造器 `apply_project_template`；构造前先经 `verify_template_assets`（`# template_asset_validation`）+ `read_with_strict_project_base` 校验全部声明资产（缺资产 fail-closed 返回 `Err` 且原场景保持不动）：
+  - [scene_io.rs](../src/engine/scene_io.rs) / [asset_source.rs](../src/engine/asset_source.rs) / [plugin.rs](../src/engine/plugin.rs)：新增 `ProjectTemplate::{Empty, Studio, Street}` 与代码构造器 `apply_project_template`；构造前先经 `verify_template_assets`（`# template_asset_validation`）+ `read_with_strict_project_base` 校验全部声明资产（缺资产 fail-closed 返回 `Err` 且原场景保持不动）：
     - `empty`：`0` 实体、`1` 光照（太阳）、`0` 资产引用；
     - `studio`：`6` 实体（地面 + `3` 点光自发光代理 + `crate_military` 旋转转台 + 子节点 `barrel_metal`）、`4` 光照、`2` 资产引用；
     - `street`：`5` 实体（路面 + `2× wall_brick` + `street_lamp` + `bob` `crate_wood`）、`2` 光照、`3` 资产引用。
@@ -8059,7 +8058,7 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 2. 资产依赖视图：`asset.list [--csv <path>]`
 - **改动**：
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `collect_asset_dependencies` 与 `asset_dependencies_to_csv` 并注册 `asset.list`（**69** 条生产命令，`grep -c add_command = 72`）；输出 `kind|path|bytes|refs|origin`（`kind` 覆盖 `prop`/`gun`/`soldier`/`atlas`/`map`，`origin` 区分 `builtin`/`imported`），缺失文件以 `MISSING` 标出并计数（`# asset_list_keep_missing`），`--csv` 按 `kind` 升序、`refs` 降序排序导出。
+  - [scene_io.rs](../src/engine/scene_io.rs) / [plugin.rs](../src/engine/plugin.rs)：新增 `collect_asset_dependencies` 与 `asset_dependencies_to_csv` 并注册 `asset.list`（**69** 条生产命令，`grep -c add_command = 72`）；输出 `kind|path|bytes|refs|origin`（`kind` 覆盖 `prop`/`gun`/`soldier`/`atlas`/`map`，`origin` 区分 `builtin`/`imported`），缺失文件以 `MISSING` 标出并计数（`# asset_list_keep_missing`），`--csv` 按 `kind` 升序、`refs` 降序排序导出。
 - **验证**：
   - 单测 + `inject_check.py` 实测 **RED**：`asset_list_tracks_missing_csv_sort_and_determinism`（3 引用含 1 缺失 ⇒ 行数=3、`missing=1`、两次 `asset.list` 逐字节相等、CSV 4 行排序与字段完整）。
   - 活进程 CSV 取证（`csv_demo` 共 `8` 行：`1` 表头 + `7` 条依赖、`missing=1`）：前 5 行 `kind,path,bytes,refs,origin` / `atlas,assets/textures/prop_atlas.png,16963465,1,builtin` / `gun,assets/guns/ak12.glb,2310592,1,builtin` / `prop,assets/props/wall_brick.glb,3384,2,builtin` / `prop,assets/props/crate_wood.glb,5192,1,builtin`。
@@ -8080,10 +8079,10 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 1. NPC 士兵按 AI 状态播放骨骼动画 + `npc.dump`
 - **改动**：
-  - [anim.rs](file:///home/jerry/Work/steel-front/src/engine/anim.rs)：新增 `select_npc_clip_for_state`（`# npc_clip_state_switch`：`Idle -> "idle"`、`Patrol|Chase -> "walk"/"run"`、`Attack -> "aim"`，缺 clip 时由 `log_npc_clip_fallback_once` 单次告警回退首个 clip，永不崩）。
-  - [app_assets.rs](file:///home/jerry/Work/steel-front/src/app_assets.rs)：新增 `evaluate_npc_state_poses`（单帧 FK 求值严格有界：`<= MAX_NPC_POSE_EVALS_PER_FRAME = 4`，实例数截断 `<= MAX_SOLDIER_INSTANCES = 768`、关节缓冲 `SOLDIER_JOINT_BUF_BYTES = 3,145,728 B`，不随 NPC 数量线性膨胀）与 `load_soldier_asset_with_base`。
-  - [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs) / [app_events.rs](file:///home/jerry/Work/steel-front/src/app_events.rs)：`build_npc_visuals` 同步返回逐 NPC `NpcState`；`!custom_project` 士兵分支按 `anim_clock`（受 `SimControl` 门控）与 `evaluate_npc_state_poses` 上传关节矩阵，且 `RV3D_NO_GPU_SKIN=1` 动态重烘 CPU 蒙皮顶点并置 `skin_attrs=None`。
-  - [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs) / [app_update.rs](file:///home/jerry/Work/steel-front/src/app_update.rs)：新增命令 `npc.dump`（`PluginCtx` 同步只读 `npc_states`/`soldier_clips`/`anim_clock`）。
+  - [anim.rs](../src/engine/anim.rs)：新增 `select_npc_clip_for_state`（`# npc_clip_state_switch`：`Idle -> "idle"`、`Patrol|Chase -> "walk"/"run"`、`Attack -> "aim"`，缺 clip 时由 `log_npc_clip_fallback_once` 单次告警回退首个 clip，永不崩）。
+  - [app_assets.rs](../src/app_assets.rs)：新增 `evaluate_npc_state_poses`（单帧 FK 求值严格有界：`<= MAX_NPC_POSE_EVALS_PER_FRAME = 4`，实例数截断 `<= MAX_SOLDIER_INSTANCES = 768`、关节缓冲 `SOLDIER_JOINT_BUF_BYTES = 3,145,728 B`，不随 NPC 数量线性膨胀）与 `load_soldier_asset_with_base`。
+  - [app_render.rs](../src/app_render.rs) / [app_events.rs](../src/app_events.rs)：`build_npc_visuals` 同步返回逐 NPC `NpcState`；`!custom_project` 士兵分支按 `anim_clock`（受 `SimControl` 门控）与 `evaluate_npc_state_poses` 上传关节矩阵，且 `RV3D_NO_GPU_SKIN=1` 动态重烘 CPU 蒙皮顶点并置 `skin_attrs=None`。
+  - [plugin.rs](../src/engine/plugin.rs) / [app_update.rs](../src/app_update.rs)：新增命令 `npc.dump`（`PluginCtx` 同步只读 `npc_states`/`soldier_clips`/`anim_clock`）。
 - **验证**：
   - 单测 + 反向验证 **RED**：`npc_state_switches_animation_clip_and_freezes_on_pause`（`Idle->idle` / `Patrol|Chase->walk|run` / `Attack->aim`、`skinned_bar.glb` 回退不崩、`npc.dump` 在 `Idle -> Chase` 后 `clip=` 切换、`sim.pause` 冻结、`sim.step` 精确步进 `FIXED_STEP_DT = 1/60s`）与 `evaluate_npc_state_poses_is_bounded_and_matches_pause_step`（50 混杂状态 FK 仅 4 次、900 实例截断 768、`write_soldier_joints_frame` 在 `sim.pause` 两帧逐字节相同且 `sim.step` 后变化）。
   - 无头 iGPU 活进程取证（`900x560`, `RV3D_NO_HUD=1`, `RV3D_SOLDIER_GLB=tools/fixtures/skinned_bar.glb`, `RV3D_CAM=fly:62.0,1.2,-138.0:180,8`, `RV3D_AUTOSTART=1 RV3D_PLUGIN_CMD="sim.pause"`）：
@@ -8093,17 +8092,17 @@ RV3D_EXIT_AFTER=12 RV3D_NO_HUD=1 RV3D_NO_NPC_CULL=1 RV3D_DEBUG_VCOL=1 RV3D_NPC_C
 
 #### 2. 动画预览：`anim.list`、检视面板 `anim` 行、`ANIM+` 与 `T±`
 - **改动**：
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs) / [plugin.rs](file:///home/jerry/Work/steel-front/src/engine/plugin.rs)：新增 `list_glb_clips_with_base` 并注册 `anim.list <path|asset>`（输出 clip 名/时长/通道数；缺失或损坏 GLB 返回 `Err` 不污染场景）。
-  - [editor.rs](file:///home/jerry/Work/steel-front/src/engine/editor.rs) / [app_window.rs](file:///home/jerry/Work/steel-front/src/app_window.rs)：检视面板第 15 行（索引 `14`）展示 `anim <clip> <t> x<speed>`（无则为 `anim -`）；`ANIM+` 通过 `next_clip_name`（`# anim_plus_cycle_clip`）按 GLB clip 表循环切换；底排新增 `T-` / `T+`（`±0.1s`）按钮，全部经同一 `scene.set_anim` 命令表并进入撤销栈。
+  - [scene_io.rs](../src/engine/scene_io.rs) / [plugin.rs](../src/engine/plugin.rs)：新增 `list_glb_clips_with_base` 并注册 `anim.list <path|asset>`（输出 clip 名/时长/通道数；缺失或损坏 GLB 返回 `Err` 不污染场景）。
+  - [editor.rs](../src/engine/editor.rs) / [app_window.rs](../src/app_window.rs)：检视面板第 15 行（索引 `14`）展示 `anim <clip> <t> x<speed>`（无则为 `anim -`）；`ANIM+` 通过 `next_clip_name`（`# anim_plus_cycle_clip`）按 GLB clip 表循环切换；底排新增 `T-` / `T+`（`±0.1s`）按钮，全部经同一 `scene.set_anim` 命令表并进入撤销栈。
 - **验证**：
   - 单测 + 反向验证 **RED**：`inspector_anim_list_and_anim_plus_cycle_undo`（`soldier.glb` -> `0 clips`、`skinned_bar.glb` -> `rigAction 1.0417s ch=6`、缺失/损坏 GLB `Err` 且场景哈希不变、`ANIM+`/`T+`/`T-` 改变 `dump_lines` 及面板第 14 行并连续 `scene.undo` 精确还原）。
   - 无头 iGPU 活进程取证：`anim.list assets/soldier/soldier.glb` ⇒ `clips=0 | -`；`anim.list tools/fixtures/skinned_bar.glb` ⇒ `clips=1 | rigAction 1.0417s ch=6`；`anim.list assets/props/missing_999.glb` ⇒ `ERR`；`RV3D_EDIT=1` 截图验证检视面板实显 `anim rigAction 0.65 x1.00` 及 `ANIM+`/`T-`/`T+`。
 
 #### 3. 端到端黑盒交付演练（`/tmp/sf_deliver_<pid>`）
 - **改动**：
-  - [lib.rs](file:///home/jerry/Work/steel-front/src/lib.rs) / [helpers.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/helpers.rs)：增加随二进制同源的 `embedded_spirv` 兜底，磁盘 `.spv` 存在时优先读盘、独立交付目录无源码 `.spv` 时无缝兜底。
-  - [asset_source.rs](file:///home/jerry/Work/steel-front/src/engine/asset_source.rs) / [renderer.rs](file:///home/jerry/Work/steel-front/src/engine/renderer.rs) / [device.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/device.rs) / [pipelines.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/pipelines.rs) / [shadow.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/shadow.rs) / [textures.rs](file:///home/jerry/Work/steel-front/src/engine/renderer/textures.rs) / [app_gun.rs](file:///home/jerry/Work/steel-front/src/app_gun.rs) / [app_render.rs](file:///home/jerry/Work/steel-front/src/app_render.rs)：传递 `project_base_dir` 给着色器、图集、枪模、士兵、道具与编辑器资产浏览器，使仅携带 `steel-front` + 导出包的外部目录无需任何仓库路径即可自洽运行，并对可选城市皮肤/地面细节隔离宿主目录（防工作目录差异污染交付对比）。
-  - [scene_io.rs](file:///home/jerry/Work/steel-front/src/engine/scene_io.rs)：`validate_glb_asset_with_base` 启用 `read_with_strict_project_base`（`# delivery_asset_fail_closed`），确保包内资产缺损或改名时不静默回退宿主仓库、显式拒载且不崩溃。
+  - [lib.rs](../src/lib.rs) / [helpers.rs](../src/engine/renderer/helpers.rs)：增加随二进制同源的 `embedded_spirv` 兜底，磁盘 `.spv` 存在时优先读盘、独立交付目录无源码 `.spv` 时无缝兜底。
+  - [asset_source.rs](../src/engine/asset_source.rs) / [renderer.rs](../src/engine/renderer.rs) / [device.rs](../src/engine/renderer/device.rs) / [pipelines.rs](../src/engine/renderer/pipelines.rs) / [shadow.rs](../src/engine/renderer/shadow.rs) / [textures.rs](../src/engine/renderer/textures.rs) / [app_gun.rs](../src/app_gun.rs) / [app_render.rs](../src/app_render.rs)：传递 `project_base_dir` 给着色器、图集、枪模、士兵、道具与编辑器资产浏览器，使仅携带 `steel-front` + 导出包的外部目录无需任何仓库路径即可自洽运行，并对可选城市皮肤/地面细节隔离宿主目录（防工作目录差异污染交付对比）。
+  - [scene_io.rs](../src/engine/scene_io.rs)：`validate_glb_asset_with_base` 启用 `read_with_strict_project_base`（`# delivery_asset_fail_closed`），确保包内资产缺损或改名时不静默回退宿主仓库、显式拒载且不崩溃。
 - **验证**：
   - 单测 + 反向验证 **RED**：`exported_bundle_fails_closed_on_missing_asset_without_panic`（导包后改名 `bundle/assets/props/barrel_metal.glb` ⇒ `rejected_assets=1`、保留 5 有效实体且错误点名 `barrel_metal.glb`）。
   - 仓库外黑盒实测（`/tmp/sf_deliver_<pid>` 仅含 `steel-front` 副本 + `--with-game` 导出包 `bundle/`，设 `RV3D_PROJECT=bundle/project.toml`，无任何仓库内路径）：
@@ -9311,3 +9310,35 @@ AIPC 多行 TEL 包（`tel.frame`/`tel.scene`/`tel.pick`）等。
 AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.browse/step` 输出 `assets/props/barrier2.glb` 正斜杠、
 `SUB` 后收到多行 `TEL tel.frame` + `TEL tel.scene`、正常退出）。
 ⚠ 本机 Vulkan 验证层仍不可用（`C:\VulkanSDK` 缺失）⇒ VUID 类项按「本机不适用 / NEEDS-RUNTIME」实报。
+
+### 2026-12-29（项目介绍改版 + 敏感信息清理）：README 重写为「完整游戏引擎」定位
+
+- **README 全面重写**（旧 941 行/73KB → 新 500 行/36KB，中英双语）：
+  - 定位改为 **Steel Front Engine —— 一套完整的自研 Vulkan 1.3 游戏引擎**，旗舰作品《钢铁前线》；
+  - 新增「引擎能力总览」：渲染器（mesh 主路径 / PT 分屏 / GPU 蒙皮 / 在飞帧安全）、编辑器、AIPC（77 命令 +
+    多行遥测 + help + plugin.batch）、插件体系（EnginePlugin + plugin.toml fail-closed + 扩展点）、
+    场景/工程/资产管线（GLB byteStride / 图集 / AssetSource / Blender 无头）、运行时（作业池/SIMD/音频/联机/AI/武器）、
+    三平台、工程质量体系（六道闸门 + 注入记账 + 1200+ 测试）；
+  - 里程碑、配置要求（修正顶点 44B / PT 可用 / MSAA+SSAO 等旧口径）、操作（游戏 + 编辑器）、联机、项目结构（E4 后
+    `crate::game::*` 分层）、构建/验证/资产接入/打包、文档索引、许可三轨与再分发清单全部按 2026-12-29 现状更新；
+  - 删除旧 README 的过期结论（「32B 顶点/法线不上传」「PT 当前停用」「756 tests」「19/16 子模块」「扩展未接线」等）
+    与 ACDM 个人工作流块。
+- **AGENTS.md**：项目段改为引擎定位（Steel Front Engine + 旗舰 FPS）；`长计划` 更新为 E1–E4 全部完成；
+  claim 口径 307/309；AGENTS 磁盘 **64,470 B**（LF，`eol=lf`，余量 1,066 B ≥ 1KB）。`Cargo.toml` description 同步改引擎定位。
+- **敏感信息清理**（全 tracked 文本扫描；63 文件改 + 71 文件删）：
+  - 个人绝对路径：`C:\Users\<user>` → `%USERPROFILE%`；`D:\Rust\steel-front` / `/home/jerry/...` → `<repo>` /
+    `~/...`；docs 内 249 条 `file:///home/jerry/...` 链接改为相对链接 `../`；17 个 PowerShell 脚本的 `$repo`
+    改为 `Split-Path -Parent $PSScriptRoot`；Blender/模型源路径 → `blender` / `<models-dir>` 或仓库相对路径；
+    `camera_handedness.py` / `prep_guns.py` / `blender_bake.py` / `rt-bench` 等脚本改为可移植默认值。
+  - 网络/主机：公网 VPS IP、内网盒子 IP、手机热点 / Tailscale IP、SSID / 测试机型、SSH 主机别名与用户名 → 占位符/通用描述；
+    `docs/PORT-PROGRESS` 的仓库绝对路径与用户@主机名移除。
+  - 邮箱：AGENTS / HANDOFF 的个人 QQ 邮箱、`docs/licensing-requests.md` 第三方请求人邮箱 → 移除或隐去；
+    **保留** `LICENSE*` / `NOTICE` 的版权署名（黄少杰 / Huang Shaojie）与商业授权联系邮箱（法律文本，用户如要换渠道再单独改）。
+  - 个人自动化与机器日志：删 `scripts/{dsh_scheduler,send_work,DSHHelper,ask_qianwen}`、一次性截图/LOD scratch
+    （`rsz2/rsz21/rsz22/rsz23/reduce_lod`）、`tools/rt-bench` 60 份构建/运行日志（含整机路径）；hooks 与安装脚本里的
+    `.dsh` 路径改为通用「外部密钥门 / hooks 目录」；`docs/security/netcode-audit` 的个人预设路径改为通用方法论表。
+  - 说明：`git` 历史里的旧路径/地址仍存在（本轮只清当前工作树，未重写历史，避免公共分支 force-push 风险；
+    如需彻底清史需单独决定）。
+- **验证**：`cargo build --release` 0 警告；`cargo test --release` 1225 passed + 4 ignored（+rdv 1）；测试编译 0 警告；
+  六道闸门全过（judge_audit / inject_check / spv_check / cjk_cover_check / repo_consistency / commit_guard）；
+  全仓敏感模式复扫：个人路径 / 主机地址 / 个人邮箱 0 命中（仅保留许可证联系邮箱与 ALSA 公共邮件列表链接）。
