@@ -8780,3 +8780,10 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   parts.rs 含 `prop_generation = self.prop_generation.wrapping_add(1)`；pt_render 用 helper；字段为四元组。
 - **真机无头冒烟**：正常 640×360 截图 OK；`RV3D_PT_LIVE=1 RV3D_PT_SIZE=640` 跑 6s，PT-BLAS 重建日志出现、0 ERROR/panicked/VUID。
 - 门禁：build 0 警告；test 1204 lib + 1 rdv；claim 280/282；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS ~64.4KB。
+
+### 2026-12-29 独显（RTX 5060）验证记录
+
+- 用户指示「去用独显，独显空闲了」⇒ 后续实机验证改 `RV3D_GPU=dgpu`（日志 `选择物理设备: NVIDIA GeForce RTX 5060 Laptop GPU（DISCRETE_GPU）`）。
+- 无头 640×360 普通截图：rc=0、326,434 B、0 `ERROR|panicked|VUID`。
+- 无头 PT（`RV3D_PT_LIVE=1`）：1280×720 与 **2560×1600（默认 PT 尺寸）** 都 rc=0、PT-BLAS 重建日志、0 错 ⇒
+  此前「默认 PT 尺寸必 DEVICE_LOST」只在 610M 核显成立，独显不需 `RV3D_PT_SIZE`。

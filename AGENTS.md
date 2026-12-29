@@ -300,8 +300,8 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
 - 🥞 **PT/光栅分屏对比**：`RV3D_PT_SPLIT=<0..1>`（缺省 1 = 整屏 PT 替换、0 = 只光栅、0.5 = 左半 PT + 右半本帧光栅，
   源按同比例裁剪不压扁）。纯函数 `helpers::pt_split_rect`；分屏时交换链从 `swapchain_final_layout(headless)`
   转 TRANSFER_DST（**不能用 UNDEFINED，会丢光栅画面**），blit 后按同一 helper 转回。
-- ⚠️ 本机（610M 核显）跑 PT 必须 `RV3D_PT_SIZE=640`：默认 PT 尺寸（窗口 2560×1600）实测
-  `VK_ERROR_DEVICE_LOST`（PT 计算太大）；PT 参照图的光栅侧格子里没有道具（道具三角 > 400000 时 BLAS 只含盒体）。
+- ⚠️ 610M 核显跑 PT 必须 `RV3D_PT_SIZE=640`（默认 2560×1600 实测 DEVICE_LOST）；独显空闲时用
+  `RV3D_GPU=dgpu`：2560×1600 PT 实测正常（2026-12-29）；PT 参照图光栅侧无道具（道具三角 > 400000 时 BLAS 只含盒体）。
 - 采样种子**必须含帧索引**（`frameSeed*64+b`）；push constants 7×vec4=112B，`PtParams::pack` 与
   GLSL `PC{a..g}` 两处 `.size(112)` 必须同步；累积 barrier 用 `GENERAL→GENERAL`
   （`old_layout=UNDEFINED` = 累积白做且不报 VUID）；`pt_frame >= pt_spp_target` 停派发；
