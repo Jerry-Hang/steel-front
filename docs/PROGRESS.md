@@ -8844,3 +8844,23 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
     并把旋转拖动目标改成水平偏移（原目标与起拖点同角度 ⇒ 角度增量 0，断言恒真）。
 - 门禁：build 0 警告；test 1207 lib + 1 rdv；claim 283/285；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,476 B；ENGINE-PLAN §6 已按事实更新（E2 ✅）。
+
+### 2026-12-29 第 39 批：E4 分层收尾起手——`objective` 迁到 `crate::game` + engine 核心反向依赖守门
+
+- **新增顶层 `src/game/mod.rs`**（`lib.rs` 加 `mod game;`）：`git mv src/engine/objective.rs src/game/objective.rs`
+  （588 行、33 条判据仍全绿），`engine/mod.rs` 去掉 `pub mod objective;`。
+- **引用改道**：`crate::engine::objective::` → `crate::game::objective::`（game.rs 1 处、game/session.rs 12、
+  game/tests/session.rs 8、game/tests/combat.rs 3、game/tests.rs 5）。
+- **守门判据 `engine_core_does_not_reference_game_layer`**（`src/game/mod.rs` tests）：
+  递归扫 `src/engine`，排除尚未迁出的玩法文件（game.rs、game/**、map.rs、weapons.rs、weapon_data.rs、
+  ai.rs、ai_command.rs、city.rs）后 `crate::game::` 必须 0 行；并断言 `engine/mod.rs` 不再声明 objective；
+  扫描面 >10 个核心文件的前置自检（防空路径恒真）。
+  - 注入 `src/engine/scene.rs` 的 `use glam::{Mat4, Quat, Vec3};` →
+    `use glam::{Mat4, Quat, Vec3}; use crate::game::objective;` 实跑 RED 已登记
+    （injections.txt / judge_claims_verified.txt）。
+  - 第一次注入把 glam 整行替换导致编译失败（inject_check 判"需人看"）⇒ 改成**追加** use，保持可编译。
+- **下一步已知耦合**（迁出前必须解）：`procedural` → `city::{STREET_EVERY, ground_zone}`、
+  `anim` / `plugin` → `ai::NpcState`、`plugin` 测试 → `game::Game`；共享类型先提到 `engine::world`，
+  再逐批迁 `city`、`ai`（+`ai_command`）、`weapons`（+`weapon_data`）、`map`、`game` 运行时。
+- 门禁：build 0 警告；test 1208 lib + 1 rdv；claim 284/286；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,511 B；ENGINE-PLAN §6 E4 已按事实更新。

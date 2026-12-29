@@ -71,11 +71,11 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   （每帧系统与编辑器行走注册表 `add_system`/`add_editor_row`，引擎真的在调）。清单读取用 `std::fs` 并已进
   `ALLOWED_STD_FS_READS`（不在 `assets/**`；Android 无此目录 ⇒ 空清单 = 默认启用）。
 - **分层**：`core ← engine ← {editor, game} ← app / aipc`；判据
-  `engine_layer_does_not_grow_game_dependencies`（engine 不反向依赖 game，基线 0）。
+  `engine_layer_does_not_grow_game_dependencies`（renderer→玩法 = 0）、`engine_core_does_not_reference_game_layer`（第 39 批：`objective` 已迁 `crate::game`，余项逐批迁出）。
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 283 / 共 285**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 284 / 共 286**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -94,7 +94,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 | `engine/weapons.rs` / `cpu.rs` / `map.rs` / `procedural.rs` / `physics.rs` | 1723 / 2015 / 1570 / 1664 / 1598 | 武器 / CPU 亲和（🔴 只读）/ TOML 关卡 / 程序化贴图 + 烘焙 / 物理 |
 
 其余：`config.rs`（`$HOME/.steel_front.cfg`，原子写 + 容错加载，测试不写盘）、
-`engine/objective.rs`（据点/胜负）、`engine/ai_command.rs`、`engine/ray_tracer.rs`（PT）、
+`game/objective.rs`（据点/胜负）、`engine/ai_command.rs`、`engine/ray_tracer.rs`（PT）、
 `engine/lighting.rs`（纯运行时：方向光/点光源/阴影矩阵/镜面参数，**不含烘焙**）、
 `engine/assets.rs`、`engine/props.rs`（GLB）、`engine/meshgen.rs`、`engine/gpu_caps.rs`、`perf_log.rs`。
 
@@ -608,8 +608,8 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
 
 - **GLB `byteStride`（第 27 批）**：`accessor_span` 唯一布局校验：stride ∈ [4,252] 4 倍数且 ≥ 元素、accessor ≤ view.byteLength 与 BIN；判据 `glb_hostile_byte_stride_rejected_and_interleaved_layout_exact`。
 - **多选拖动（第 32/38 批）**：Translate 同量平移；Rotate/Scale 绕组枢轴（主项+extras 世界位置平均）旋转/缩放位置；`top_level_drag_targets` 排除主项/子项/只读；`gizmo.mouse_drag` 同语义。
-- **资产列表过滤（第 31 批）**：`AssetBrowser::filtered(needle)`（路径子串，忽略大小写；空表区分无匹配/空目录）；`asset.browse/count/step` 第三参数可带子串。
-- **`config.rs` `pt_enable` 持久化**：`load_from` / `save_to` 均已接线并有单测。
+- **资产列表过滤（第 31 批）**：`AssetBrowser::filtered(needle)`（路径子串，不区分大小写）；`asset.*` 第三参数可带子串。
+- **`config.rs` `pt_enable` 持久化**：`load_from`/`save_to` 已接线。
 
 - **道具焊接**：改道具 = 改生成器 → 重跑 → 再焊接，**绝不在已焊结果上补颜色**。
 - **`pick_building` 缩放取 `min`**（取 `max` ⇒ 相邻楼穿插）；`FLOOR_H` 6 模块实测 6/6。

@@ -66,6 +66,8 @@ pub mod shaders {
 }
 
 mod engine;
+// 玩法层（E4 分层收尾，2026-12-29 起自 `engine::` 迁出）：可依赖 engine，engine 不许反过来依赖它。
+mod game;
 mod audio;
 mod audio_out;
 mod llm_cmd;

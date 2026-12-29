@@ -585,9 +585,9 @@ use super::*;
         client_game.set_net_client(Client::connect(addr).unwrap());
         // 给服务端注入一个据点（模拟关卡系统启用）：
         // 用 CapturePoint 直接塞进 obj_state（绕过 RV3D_MAP 加载，纯逻辑回环）
-        let rule = crate::engine::objective::GameRule::CapturePoints { required: 1 };
-        let mut obj = crate::engine::objective::ObjectiveState::new(rule);
-        obj.points.push(crate::engine::objective::CapturePoint::new(
+        let rule = crate::game::objective::GameRule::CapturePoints { required: 1 };
+        let mut obj = crate::game::objective::ObjectiveState::new(rule);
+        obj.points.push(crate::game::objective::CapturePoint::new(
             "A", 0.0, 0.0, 5.0, 10.0,
         ));
         server_game.obj_state = Some(obj);

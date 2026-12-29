@@ -1166,11 +1166,11 @@ impl Game {
                 .any(|n| n.team != player_team && pt.is_inside(n.position[0], n.position[2]));
             let players_inside: Vec<crate::engine::ai::Team> =
                 if inside { vec![player_team] } else { Vec::new() };
-            crate::engine::objective::update_point(pt, dt, &players_inside, has_enemy);
+            crate::game::objective::update_point(pt, dt, &players_inside, has_enemy);
         }
         obj.elapsed += dt as f64;
         match obj.evaluate() {
-            crate::engine::objective::WinState::Victory(team) => {
+            crate::game::objective::WinState::Victory(team) => {
                 obj.won_team = Some(team);
                 self.game_state = GameState::Victory(team);
                 // 🔴 **必须给玩家一个可见的胜利提示**（2026-10-20 第 14 批复核第 6 条）：
@@ -1183,14 +1183,14 @@ impl Game {
                 });
                 log::info!("objective: 关卡胜利，获胜方 {:?}", team);
             }
-            crate::engine::objective::WinState::Defeat => {
+            crate::game::objective::WinState::Defeat => {
                 obj.won_team = Some(player_team.opposite());
                 self.game_state = GameState::Defeat;
                 // 失败由 GAME OVER 结算屏负责；清掉可能残留的胜利横幅
                 self.hud.victory_banner = None;
                 log::info!("objective: 关卡失败（时间到/据点尽失）");
             }
-            crate::engine::objective::WinState::None => {}
+            crate::game::objective::WinState::None => {}
         }
     }
     /// 关卡系统击杀计数：普通波次击杀（damage_npc）调用，KillCount 规则用
@@ -1203,13 +1203,13 @@ impl Game {
     pub(crate) fn is_survive_rule(&self) -> bool {
         matches!(
             self.obj_state.as_ref().map(|o| o.rule),
-            Some(crate::engine::objective::GameRule::Survive { .. })
+            Some(crate::game::objective::GameRule::Survive { .. })
         )
     }
     /// survive 总波数（默认 0 = 非 survive）
     pub(crate) fn survive_total_waves(&self) -> u32 {
         match self.obj_state.as_ref().map(|o| o.rule) {
-            Some(crate::engine::objective::GameRule::Survive { waves }) => waves,
+            Some(crate::game::objective::GameRule::Survive { waves }) => waves,
             _ => 0,
         }
     }
@@ -1271,21 +1271,21 @@ impl Game {
         let rule = {
             let d = self.map_mgr.as_ref().map(|m| &m.data().rule);
             match d.map(|r| r.kind.as_str()) {
-                Some("kill") => crate::engine::objective::GameRule::KillCount {
+                Some("kill") => crate::game::objective::GameRule::KillCount {
                     target: d.map(|r| r.target).unwrap_or(0),
                 },
-                Some("time") => crate::engine::objective::GameRule::TimeLimit {
+                Some("time") => crate::game::objective::GameRule::TimeLimit {
                     seconds: d.map(|r| r.seconds).unwrap_or(0.0),
                 },
-                Some("survive") => crate::engine::objective::GameRule::Survive {
+                Some("survive") => crate::game::objective::GameRule::Survive {
                     waves: d.map(|r| r.waves.max(1)).unwrap_or(1),
                 },
-                _ => crate::engine::objective::GameRule::CapturePoints {
+                _ => crate::game::objective::GameRule::CapturePoints {
                     required: d.map(|r| r.required.max(1)).unwrap_or(1),
                 },
             }
         };
-        let mut obj = crate::engine::objective::ObjectiveState::new(rule);
+        let mut obj = crate::game::objective::ObjectiveState::new(rule);
         obj.points = self
             .map_mgr
             .as_ref()
@@ -1295,7 +1295,7 @@ impl Game {
                     .iter()
                     .filter(|o| o.kind.eq_ignore_ascii_case("capture"))
                     .map(|o| {
-                        crate::engine::objective::CapturePoint::new(
+                        crate::game::objective::CapturePoint::new(
                             o.id.clone(),
                             o.x,
                             o.z,

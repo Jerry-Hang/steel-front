@@ -1,0 +1,89 @@
+//! 玩法层（E4 分层收尾，2026-12-29 起自 `engine::` 迁出）。
+//!
+//! 依赖方向：`core ← engine ← {editor, game} ← app`。本模块可以依赖 engine，
+//! **engine 核心不许反过来依赖 `crate::game`**（判据 `engine_core_does_not_reference_game_layer`）。
+//!
+//! 迁出顺序（每批一个模块；尚未迁出的仍留在 `src/engine/`，扫描判据把它们列为「允许」）：
+//! - ✅ `objective`（第 39 批）：据点 / 胜负规则；
+//! - 待迁：`game`（运行时中枢）、`map`、`weapons` + `weapon_data`、`ai` + `ai_command`、`city`。
+//!
+//! ⚠️ 迁出前先解掉 engine 核心对它们的引用（当前已知：`procedural` → `city` 的街道常量 /
+//! 地面分区，`anim` / `plugin` → `ai::NpcState`）—— 那些共享类型要先提到 engine 的中性模块
+//! （例如 `engine::world`），否则迁完就变成 engine → game 的反向依赖。
+
+pub mod objective;
+
+#[cfg(test)]
+mod layering_tests {
+    /// E4 分层守门：engine 核心（**排除尚未迁出的玩法文件**）不许引用 `crate::game::`。
+    ///
+    /// 为什么要"排除"：`engine/game.rs` 等还在 engine 目录里，它们引用 `crate::game::objective`
+    /// 是迁移过渡期的合法现状；等它们也搬走，排除表逐项变空，这条最终变成全 engine 的硬零。
+    ///
+    /// 反向验证：把 `src/engine/scene.rs` 里 `use glam::{Mat4, Quat, Vec3};` 改成
+    /// `use crate::game::objective;` ⇒ 本判据红。
+    #[test]
+    fn engine_core_does_not_reference_game_layer() {
+        fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        walk(&p, root, out);
+                    } else if p.extension().is_some_and(|x| x == "rs") {
+                        if let Ok(rel) = p.strip_prefix(root) {
+                            out.push(rel.to_string_lossy().replace('\\', "/"));
+                        }
+                    }
+                }
+            }
+        }
+        fn legacy_gameplay(rel: &str) -> bool {
+            rel == "game.rs"
+                || rel.starts_with("game/")
+                || matches!(
+                    rel,
+                    "map.rs"
+                        | "weapons.rs"
+                        | "weapon_data.rs"
+                        | "ai.rs"
+                        | "ai_command.rs"
+                        | "city.rs"
+                )
+        }
+        let root = std::path::Path::new("src/engine");
+        let mut files = Vec::new();
+        walk(root, root, &mut files);
+        files.sort();
+        let mut scanned = 0usize;
+        let mut hits = Vec::new();
+        for rel in &files {
+            if legacy_gameplay(rel) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(root.join(rel)) else {
+                continue;
+            };
+            scanned += 1;
+            for (i, line) in text.lines().enumerate() {
+                if line.contains("crate::game::") {
+                    hits.push(format!("engine/{rel}:{}", i + 1));
+                }
+            }
+        }
+        // 前置自检：扫描面必须非空（别让空目录/路径写错变成恒真）
+        assert!(scanned > 10, "扫描面只有 {scanned} 个 engine 核心文件，路径写错了？");
+        assert!(
+            hits.is_empty(),
+            "engine 核心引用了玩法层 crate::game::：{hits:?} —— 新代码请走 engine::scene / engine::world，\
+             或在 engine 侧定义中性类型（方向只能是 game → engine）"
+        );
+
+        // 迁移事实：objective 已不在 engine 声明
+        let em = include_str!("../engine/mod.rs");
+        assert!(
+            !em.contains("pub mod objective;"),
+            "objective 又回到 engine 模块树了（应只在 src/game/mod.rs 声明）"
+        );
+    }
+}

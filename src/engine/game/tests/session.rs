@@ -13,8 +13,8 @@ use super::*;
     #[test]
     fn survive_wave_count_above_waves_per_level_still_reaches_victory() {
         let mut game = Game::new();
-        game.obj_state = Some(crate::engine::objective::ObjectiveState::new(
-            crate::engine::objective::GameRule::Survive { waves: 5 },
+        game.obj_state = Some(crate::game::objective::ObjectiveState::new(
+            crate::game::objective::GameRule::Survive { waves: 5 },
         ));
         game.on_any_key();
         let camera = Camera::new();
@@ -42,8 +42,8 @@ use super::*;
     #[test]
     fn survive_victory_does_not_spawn_another_wave() {
         let mut game = Game::new();
-        game.obj_state = Some(crate::engine::objective::ObjectiveState::new(
-            crate::engine::objective::GameRule::Survive { waves: 1 },
+        game.obj_state = Some(crate::game::objective::ObjectiveState::new(
+            crate::game::objective::GameRule::Survive { waves: 1 },
         ));
         game.on_any_key();
         let camera = Camera::new();
@@ -83,8 +83,8 @@ use super::*;
     #[test]
     fn survive_objective_target_counts_every_rule_wave() {
         let mut game = Game::new();
-        game.obj_state = Some(crate::engine::objective::ObjectiveState::new(
-            crate::engine::objective::GameRule::Survive { waves: 5 },
+        game.obj_state = Some(crate::game::objective::ObjectiveState::new(
+            crate::game::objective::GameRule::Survive { waves: 5 },
         ));
         let expected: u32 = (1..=5u32)
             .map(|w| {
@@ -965,8 +965,8 @@ use super::*;
     #[test]
     fn survive_rule_advances_waves_and_wins_at_last() {
         let mut game = Game::new();
-        game.obj_state = Some(crate::engine::objective::ObjectiveState::new(
-            crate::engine::objective::GameRule::Survive { waves: 2 },
+        game.obj_state = Some(crate::game::objective::ObjectiveState::new(
+            crate::game::objective::GameRule::Survive { waves: 2 },
         ));
         game.on_any_key();
         game.hud.health = 50.0; // 半血，验证补给回复

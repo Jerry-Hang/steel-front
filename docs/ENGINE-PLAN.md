@@ -179,6 +179,9 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     工程路径记忆 + Ctrl+S/Ctrl+O。
   - ✅ 38（2026-12-29）：多选 Rotate / Scale 绕组枢轴（主项 + extras 世界位置平均）旋转/缩放。
   - 续：AIPC 批量回执 / 编辑器面板提示与布局等细节。
-- **E4 分层收尾（大件，末期）**
-  - 39+ 玩法模块自 `engine/` 迁到 `game/`（`engine/game`、map、weapons、ai、city、objective），
-    棘轮冻结为「engine 不含 `crate::engine::game`」；renderer 只吃 Scene/SceneView。
+- **E4 分层收尾（进行中；2026-12-29 起）**
+  - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`
+    （扫 `src/engine` 核心、排除未迁玩法文件）。
+  - 40+ 先解 engine 核心对玩法模块的引用（`procedural` → `city` 的 `STREET_EVERY` / `ground_zone`；
+    `anim`/`plugin` → `ai::NpcState`；共享类型提到 `engine::world`），再逐批迁 `city`、`ai`（+`ai_command`）、
+    `weapons`（+`weapon_data`）、`map`、`game` 运行时；最终 renderer 只吃 Scene/SceneView。

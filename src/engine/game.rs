@@ -822,7 +822,7 @@ pub struct Game {
     /// 当前关卡在 level_list 中的索引（0 起）
     level_idx: usize,
     /// 目标系统（占领据点/胜负规则；关卡系统启用时 Some）
-    obj_state: Option<crate::engine::objective::ObjectiveState>,
+    obj_state: Option<crate::game::objective::ObjectiveState>,
 }
 
 /// 单帧 AI 步进上下文（全部为共享只读数据，供串行/并行两种 runner 复用）

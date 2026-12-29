@@ -334,3 +334,5 @@ pt_init_and_one_shot_paths_are_drop_guarded | src/engine/renderer/pt_assets.rs |
 # ── 2026-12-29 第 38 批（E3：多选 Rotate/Scale 组枢轴）──
 multi_selection_rotate_drag_orbits_extras_around_group_pivot | src/engine/editor.rs |                 let nw = pivot + world_delta * (ex.start_world - pivot); |                 let nw = ex.start_world;
 multi_selection_scale_drag_scales_extras_around_group_pivot | src/engine/editor.rs |                 let nw = pivot + (ex.start_world - pivot) * f; |                 let nw = ex.start_world;
+# ── 2026-12-29 第 39 批（E4 分层：objective 迁出 + engine 核心棘轮）──
+engine_core_does_not_reference_game_layer | src/engine/scene.rs | use glam::{Mat4, Quat, Vec3}; | use glam::{Mat4, Quat, Vec3}; use crate::game::objective;

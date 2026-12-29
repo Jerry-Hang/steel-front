@@ -331,7 +331,7 @@ mod session;
     #[test]
     fn objective_victory_sets_a_visible_banner() {
         use crate::engine::ai::Team;
-        use crate::engine::objective::{CapturePoint, GameRule, ObjectiveState};
+        use crate::game::objective::{CapturePoint, GameRule, ObjectiveState};
         let mut g = Game::new();
         g.on_any_key();
         let mut st = ObjectiveState::new(GameRule::CapturePoints { required: 1 });
@@ -626,7 +626,7 @@ mod session;
     #[test]
     fn objective_victory_evaluation_is_idempotent() {
         use crate::engine::ai::Team;
-        use crate::engine::objective::{CapturePoint, GameRule, ObjectiveState};
+        use crate::game::objective::{CapturePoint, GameRule, ObjectiveState};
         let mut g = Game::new();
         g.on_any_key();
         let mut st = ObjectiveState::new(GameRule::CapturePoints { required: 1 });
@@ -772,13 +772,13 @@ fn flashlight_toggle_respects_battery() {
 /// 反向验证：把 `inside` 改成恒 true ⇒ 远处也充；恒 false ⇒ 红（本判据两侧都钉）。
 #[test]
 fn battery_recharges_inside_objective_radius() {
-    use crate::engine::objective::CapturePoint;
+    use crate::game::objective::CapturePoint;
     let mut g = Game::new();
     let mut obj = g
         .obj_state
         .take()
-        .unwrap_or_else(|| crate::engine::objective::ObjectiveState::new(
-            crate::engine::objective::GameRule::CapturePoints { required: 1 },
+        .unwrap_or_else(|| crate::game::objective::ObjectiveState::new(
+            crate::game::objective::GameRule::CapturePoints { required: 1 },
         ));
     obj.points.push(CapturePoint::new("A", 0.0, 0.0, 5.0, 10.0));
     g.obj_state = Some(obj);
