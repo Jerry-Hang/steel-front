@@ -1204,3 +1204,84 @@ mod error_path_lifetime_tests {
         );
     }
 }
+
+/// UR-18（第 34 批）：管线初始化错误路径的 shader module / pipeline layout 生命周期静态判据
+/// （本机无 Vulkan 验证层、初始化失败也造不出来 ⇒ 用源码扫描钉住形状）。
+#[cfg(test)]
+mod pipeline_init_lifetime_tests {
+    use super::*;
+
+    fn strip_comments(src: &str) -> String {
+        src.lines()
+            .filter(|l| {
+                let t = l.trim_start();
+                !(t.starts_with("//") || t.starts_with('*') || t.starts_with("/*"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// 🔴 UR-18（第 34 批）：模块一律走 `create_guarded_shader_module`（`?` 早退由
+    /// `ShaderModuleGuard::drop` 销毁），三个初始化文件里不再有裸 `create_shader_module` /
+    /// `destroy_shader_module`；ssao 的临时 layout 也入 `PipelineLayoutGuard`，成功才 `keep = true` 交接。
+    ///
+    /// 反向验证：把 `device.rs` 里 `ShaderModuleGuard::drop` 的
+    /// `self.device.destroy_shader_module(self.module, None);` 改成 `let _ = self.module;`
+    /// ⇒ 守卫不再销毁模块，本判据红。
+    #[test]
+    fn pipeline_init_shader_modules_and_ssao_layout_are_drop_guarded() {
+        let dev = strip_comments(include_str!("device.rs"));
+        assert!(
+            dev.contains("pub(crate) struct ShaderModuleGuard"),
+            "缺 ShaderModuleGuard"
+        );
+        assert!(
+            dev.contains("impl Drop for ShaderModuleGuard"),
+            "ShaderModuleGuard 缺 Drop"
+        );
+        assert!(
+            dev.contains("destroy_shader_module(self.module, None)"),
+            "ShaderModuleGuard::drop 里没有销毁模块"
+        );
+        assert!(
+            dev.contains("pub(crate) struct PipelineLayoutGuard"),
+            "缺 PipelineLayoutGuard"
+        );
+        assert!(
+            dev.contains("impl Drop for PipelineLayoutGuard"),
+            "PipelineLayoutGuard 缺 Drop"
+        );
+        assert!(
+            dev.contains("destroy_pipeline_layout(self.layout, None)"),
+            "PipelineLayoutGuard::drop 里没有销毁 layout"
+        );
+
+        for (name, src, min_guards) in [
+            ("pipelines.rs", include_str!("pipelines.rs"), 13usize),
+            ("shadow.rs", include_str!("shadow.rs"), 3usize),
+            ("ssao.rs", include_str!("ssao.rs"), 2usize),
+        ] {
+            let code = strip_comments(src);
+            assert!(
+                !code.contains("self.create_shader_module("),
+                "{name}: 还有裸 create_shader_module（? 早退会漏模块）"
+            );
+            assert!(
+                !code.contains("destroy_shader_module("),
+                "{name}: 还有显式 destroy_shader_module（应交给守卫，别写第二遍）"
+            );
+            let guards = code.matches("create_guarded_shader_module(").count();
+            assert!(
+                guards >= min_guards,
+                "{name}: 守卫调用只有 {guards} 处（期望 ≥ {min_guards}）"
+            );
+        }
+
+        let ssao = strip_comments(include_str!("ssao.rs"));
+        assert!(ssao.contains("PipelineLayoutGuard"), "ssao 缺 PipelineLayoutGuard");
+        assert!(
+            ssao.contains("layout_guard.keep = true"),
+            "ssao 成功路径未交接 layout（keep=true 缺失）"
+        );
+    }
+}

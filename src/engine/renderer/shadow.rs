@@ -362,8 +362,10 @@ impl Renderer {
 
         let vs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/shadow.vert.spv")?;
         let fs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/shadow.frag.spv")?;
-        let vs_module = self.create_shader_module(&vs_spirv)?;
-        let fs_module = self.create_shader_module(&fs_spirv)?;
+        let vs_module_guard = super::device::create_guarded_shader_module(&self.device, &vs_spirv)?;
+        let fs_module_guard = super::device::create_guarded_shader_module(&self.device, &fs_spirv)?;
+        let vs_module = vs_module_guard.module;
+        let fs_module = fs_module_guard.module;
 
         let vs_stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
@@ -474,16 +476,11 @@ impl Renderer {
 
         // 士兵骨骼阴影管线：在 position(binding 0) 上追加 SoldierSkinAttr(binding 1)，
         // 共享同一 shadow_pipeline_layout / shadow_render_pass / fs_module。
-        let skin_shadow_vs_module = match self.create_shader_module(crate::shaders::SKIN_SHADOW_VS_SPIRV) {
-            Ok(m) => m,
-            Err(e) => {
-                unsafe {
-                    self.device.destroy_shader_module(vs_module, None);
-                    self.device.destroy_shader_module(fs_module, None);
-                }
-                return Err(e);
-            }
-        };
+        let skin_shadow_vs_guard = super::device::create_guarded_shader_module(
+            &self.device,
+            crate::shaders::SKIN_SHADOW_VS_SPIRV,
+        )?;
+        let skin_shadow_vs_module = skin_shadow_vs_guard.module;
         let skin_shadow_vs_stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(skin_shadow_vs_module)
@@ -527,11 +524,9 @@ impl Renderer {
                 .create_graphics_pipelines(vk::PipelineCache::null(), &[skin_pipeline_info], None)
         };
 
-        unsafe {
-            self.device.destroy_shader_module(skin_shadow_vs_module, None);
-            self.device.destroy_shader_module(vs_module, None);
-            self.device.destroy_shader_module(fs_module, None);
-        }
+        drop(skin_shadow_vs_guard);
+        drop(vs_module_guard);
+        drop(fs_module_guard);
         self.shadow_skin_pipeline = skin_pipe_res
             .map_err(|(_, e)| format!("创建士兵骨骼阴影管线失败: {}", e))?
             .remove(0);

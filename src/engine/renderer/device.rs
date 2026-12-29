@@ -30,6 +30,60 @@ impl Drop for CmdBufferGuard<'_> {
     }
 }
 
+/// shader module 的 RAII 守卫（第 34 批，UR-18）。
+///
+/// `create_graphics_pipelines` 成功后模块即可销毁；但 layout / pipeline 创建的任一 `?` 早退都会跳过
+/// 函数尾的显式 destroy ⇒ 模块泄漏。守卫让「离开作用域即销毁」覆盖所有早退路径。
+pub(crate) struct ShaderModuleGuard<'a> {
+    device: &'a ash::Device,
+    pub(crate) module: vk::ShaderModule,
+}
+
+impl Drop for ShaderModuleGuard<'_> {
+    fn drop(&mut self) {
+        if self.module != vk::ShaderModule::null() {
+            // SAFETY: module 由同一 device 创建；字段私有 ⇒ 只会被销毁一次。
+            unsafe {
+                self.device.destroy_shader_module(self.module, None);
+            }
+        }
+    }
+}
+
+/// 第 34 批（UR-18）：创建 shader module 并立刻交给 RAII 守卫（任何 `?` 早退都会销毁它）。
+/// 用**自由函数**而不是 `&self` 方法：守卫只借 `device` 字段，调用方随后仍可改 `self.pipeline_layout`。
+pub(crate) fn create_guarded_shader_module<'a>(
+    device: &'a ash::Device,
+    spirv: &[u32],
+) -> Result<ShaderModuleGuard<'a>, String> {
+    let create_info = vk::ShaderModuleCreateInfo::default().code(spirv);
+    let module = unsafe {
+        device
+            .create_shader_module(&create_info, None)
+            .map_err(|e| format!("创建着色器模块失败: {}", e))?
+    };
+    Ok(ShaderModuleGuard { device, module })
+}
+
+/// pipeline layout 的 RAII 守卫（第 34 批，UR-18）：ssao 这种「layout 建完管线才存 self」的路径，
+/// `create_graphics_pipelines` 失败时 layout 也不能漏；成功时 `keep = true` 交接给 self。
+pub(crate) struct PipelineLayoutGuard<'a> {
+    pub(crate) device: &'a ash::Device,
+    pub(crate) layout: vk::PipelineLayout,
+    pub(crate) keep: bool,
+}
+
+impl Drop for PipelineLayoutGuard<'_> {
+    fn drop(&mut self) {
+        if !self.keep && self.layout != vk::PipelineLayout::null() {
+            // SAFETY: layout 由同一 device 创建；keep=false 时所有权仍在本守卫。
+            unsafe {
+                self.device.destroy_pipeline_layout(self.layout, None);
+            }
+        }
+    }
+}
+
 impl Renderer {
     pub(crate) fn new_with_base(
         window: &Window,

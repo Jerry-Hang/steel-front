@@ -578,8 +578,10 @@ impl Renderer {
         // 不再加载外置 assets/triangle.*.spv（两者曾长期不同步：外置为旧版，color 通道被 UV 顶替）
         let vs_spirv = crate::shaders::VS_SPIRV.to_vec();
         let fs_spirv = crate::shaders::FS_SPIRV.to_vec();
-        let vs_module = self.create_shader_module(&vs_spirv)?;
-        let fs_module = self.create_shader_module(&fs_spirv)?;
+        let vs_module_guard = super::device::create_guarded_shader_module(&self.device, &vs_spirv)?;
+        let fs_module_guard = super::device::create_guarded_shader_module(&self.device, &fs_spirv)?;
+        let vs_module = vs_module_guard.module;
+        let fs_module = fs_module_guard.module;
 
         let vs_entry = c"vs_main";
         let fs_entry = c"fs_main";
@@ -816,16 +818,9 @@ impl Renderer {
 
         // 士兵骨骼专用管线：在 Binding 0 (Vertex 44B) 上追加 Binding 1 (SoldierSkinAttr 24B)，
         // 着色器使用独立的 SKIN_VS_SPIRV，不改变任何既有管线与 assets/*.spv。
-        let skin_vs_module = match self.create_shader_module(crate::shaders::SKIN_VS_SPIRV) {
-            Ok(m) => m,
-            Err(e) => {
-                unsafe {
-                    self.device.destroy_shader_module(vs_module, None);
-                    self.device.destroy_shader_module(fs_module, None);
-                }
-                return Err(e);
-            }
-        };
+        let skin_vs_guard =
+            super::device::create_guarded_shader_module(&self.device, crate::shaders::SKIN_VS_SPIRV)?;
+        let skin_vs_module = skin_vs_guard.module;
         let skin_vs_stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(skin_vs_module)
@@ -873,11 +868,9 @@ impl Renderer {
                 .create_graphics_pipelines(vk::PipelineCache::null(), &[skin_pipeline_ci], None)
         };
 
-        unsafe {
-            self.device.destroy_shader_module(skin_vs_module, None);
-            self.device.destroy_shader_module(vs_module, None);
-            self.device.destroy_shader_module(fs_module, None);
-        }
+        drop(skin_vs_guard);
+        drop(vs_module_guard);
+        drop(fs_module_guard);
         self.soldier_skin_pipeline = skin_res
             .map_err(|(_, e)| format!("创建士兵骨骼管线失败: {}", e))?
             .remove(0);
@@ -919,8 +912,10 @@ impl Renderer {
         let mesh_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/mesh.spv")?;
         let fs_spirv =
             load_spirv_with_base(self.project_base.as_deref(), "assets/triangle.frag.spv")?;
-        let mesh_module = self.create_shader_module(&mesh_spirv)?;
-        let fs_module = self.create_shader_module(&fs_spirv)?;
+        let mesh_module_guard = super::device::create_guarded_shader_module(&self.device, &mesh_spirv)?;
+        let fs_module_guard = super::device::create_guarded_shader_module(&self.device, &fs_spirv)?;
+        let mesh_module = mesh_module_guard.module;
+        let fs_module = fs_module_guard.module;
 
         let mesh_stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::MESH_EXT)
@@ -1023,10 +1018,8 @@ impl Renderer {
                 .remove(0)
         };
 
-        unsafe {
-            self.device.destroy_shader_module(mesh_module, None);
-            self.device.destroy_shader_module(fs_module, None);
-        }
+        drop(mesh_module_guard);
+        drop(fs_module_guard);
         log::info!("网格着色器管线创建完成（VK_EXT_mesh_shader）");
         Ok(())
     }
@@ -1034,8 +1027,10 @@ impl Renderer {
     pub(crate) fn init_hud(&mut self) -> Result<(), String> {
         let vs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/hud.vert.spv")?;
         let fs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/hud.frag.spv")?;
-        let vs_module = self.create_shader_module(&vs_spirv)?;
-        let fs_module = self.create_shader_module(&fs_spirv)?;
+        let vs_module_guard = super::device::create_guarded_shader_module(&self.device, &vs_spirv)?;
+        let fs_module_guard = super::device::create_guarded_shader_module(&self.device, &fs_spirv)?;
+        let vs_module = vs_module_guard.module;
+        let fs_module = fs_module_guard.module;
 
         let vs_stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
@@ -1169,10 +1164,8 @@ impl Renderer {
                 .remove(0)
         };
 
-        unsafe {
-            self.device.destroy_shader_module(vs_module, None);
-            self.device.destroy_shader_module(fs_module, None);
-        }
+        drop(vs_module_guard);
+        drop(fs_module_guard);
 
         // 独立 HOST_VISIBLE 顶点缓冲（容量 = `hud_capacity_quads` = `ui::HUD_CAPACITY_QUADS`，
         // 每 quad 6 顶点 × 36B）——
@@ -1263,8 +1256,10 @@ impl Renderer {
     pub(crate) fn create_hud_overlay_pipeline(&mut self) -> Result<(), String> {
         let vs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/hud.vert.spv")?;
         let fs_spirv = load_spirv_with_base(self.project_base.as_deref(), "assets/hud.frag.spv")?;
-        let vs_module = self.create_shader_module(&vs_spirv)?;
-        let fs_module = self.create_shader_module(&fs_spirv)?;
+        let vs_module_guard = super::device::create_guarded_shader_module(&self.device, &vs_spirv)?;
+        let fs_module_guard = super::device::create_guarded_shader_module(&self.device, &fs_spirv)?;
+        let vs_module = vs_module_guard.module;
+        let fs_module = fs_module_guard.module;
         let vs_stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(vs_module)
@@ -1377,10 +1372,8 @@ impl Renderer {
             self.device
                 .create_graphics_pipelines(vk::PipelineCache::null(), &[create_info], None)
         };
-        unsafe {
-            self.device.destroy_shader_module(vs_module, None);
-            self.device.destroy_shader_module(fs_module, None);
-        }
+        drop(vs_module_guard);
+        drop(fs_module_guard);
         self.hud_overlay_pipeline =
             result.map_err(|(_, e)| format!("创建 HUD overlay 管线失败: {}", e))?.remove(0);
         Ok(())
@@ -1494,8 +1487,10 @@ impl Renderer {
     /// 渲染顺序：主 pass 开始 → **天空** → 地形/世界 → HUD。
     pub(crate) fn init_sky_pipeline(&mut self) -> Result<(), String> {
         let sky_spirv = crate::shaders::SKY_SPIRV.to_vec();
-        let vs_module = self.create_shader_module(&sky_spirv)?;
-        let fs_module = self.create_shader_module(&sky_spirv)?;
+        let vs_module_guard = super::device::create_guarded_shader_module(&self.device, &sky_spirv)?;
+        let fs_module_guard = super::device::create_guarded_shader_module(&self.device, &sky_spirv)?;
+        let vs_module = vs_module_guard.module;
+        let fs_module = fs_module_guard.module;
         let vs_stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(vs_module)
@@ -1589,17 +1584,17 @@ impl Renderer {
         };
         self.sky_pipeline = pipelines[0];
 
-        unsafe {
-            self.device.destroy_shader_module(vs_module, None);
-            self.device.destroy_shader_module(fs_module, None);
-        }
+        drop(vs_module_guard);
+        drop(fs_module_guard);
         log::info!("天空渐变管线创建完成（push constant {}B）", std::mem::size_of::<SkyPush>());
         Ok(())
     }
     pub(crate) fn init_rain_pipeline(&mut self) -> Result<(), String> {
         let sky_spirv = crate::shaders::RAIN_SPIRV.to_vec();
-        let vs_module = self.create_shader_module(&sky_spirv)?;
-        let fs_module = self.create_shader_module(&sky_spirv)?;
+        let vs_module_guard = super::device::create_guarded_shader_module(&self.device, &sky_spirv)?;
+        let fs_module_guard = super::device::create_guarded_shader_module(&self.device, &sky_spirv)?;
+        let vs_module = vs_module_guard.module;
+        let fs_module = fs_module_guard.module;
         let vs_stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(vs_module)
@@ -1700,10 +1695,8 @@ impl Renderer {
         };
         self.rain_pipeline = pipelines[0];
 
-        unsafe {
-            self.device.destroy_shader_module(vs_module, None);
-            self.device.destroy_shader_module(fs_module, None);
-        }
+        drop(vs_module_guard);
+        drop(fs_module_guard);
         log::info!("雨管线创建完成（push constant {}B）", std::mem::size_of::<[f32; 4]>());
         Ok(())
     }

@@ -8723,3 +8723,26 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **真机无头 AIPC**：无参 `project.save` → ERR 缺路径；`project.save /tmp/sf_b33/p.toml` → OK；
   `scene.spawn` 后 `project.save` 无参 → OK 写回同路径（entities=258）；`project.load` 无参 → OK 读回；日志 0 错。
 - 门禁：build 0 警告；test 1201 lib + 1 rdv；claim 277/279；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS 精简后 ~64.5KB。
+
+### 2026-12-29 第 34 批：E2 收尾——UR-18 管线初始化错误路径漏 shader module / pipeline layout
+
+- **审查条目**：`pipelines.rs` / `shadow.rs` 每个管线初始化函数 `create_shader_module` 之后所有 `?` 早退
+  （layout 失败、pipeline 失败、skin 模块失败）都跳过函数尾显式 destroy ⇒ 模块句柄泄漏；`ssao.rs`
+  `create_pipeline_layout` 成功后 `create_graphics_pipelines` 失败 ⇒ 临时 layout 泄漏。
+- **改法**：
+  - `device.rs`：`ShaderModuleGuard`（Drop 里 `destroy_shader_module`）+ `create_guarded_shader_module(device, spirv)`
+    自由函数（只借 `device` 字段 ⇒ 调用方随后仍可改 `self.pipeline_layout` 等字段，Rust 2021 字段级借用）；
+    `PipelineLayoutGuard { device, layout, keep }`（`keep=false` 时 Drop 销毁；成功路径 `keep=true` 交接）。
+  - `pipelines.rs`：6 对模块 + skin_vs 全部改守卫（13 处 `create_guarded_shader_module`），删除 6 个
+    `unsafe { destroy both }` 块与 skin 失败清理 arm，改为 `drop(guard)`；手工修正被批量正则误改的
+    skin `Err` arm。
+  - `shadow.rs`：1 对 + skin_shadow_vs 改守卫（3 处），删除 2 个显式 destroy 块。
+  - `ssao.rs`：vs/fs 改守卫；`layout` 入 `PipelineLayoutGuard`（closure 内），成功 `self.ssao_pipeline_layout = layout`
+    后 `keep = true`（失败时 Drop 销毁，成功交 self）。
+- **判据**：`pipeline_init_shader_modules_and_ssao_layout_are_drop_guarded`（`tests_vk.rs` 新模块；注入
+  `device.rs` `self.device.destroy_shader_module(self.module, None);` → `let _ = self.module;`，实跑 RED 已登记）：
+  device.rs 两守卫结构+Drop；pipelines/shadow/ssao **无**裸 `self.create_shader_module(` 与裸
+  `destroy_shader_module(`；守卫调用数 ≥13/3/2；ssao 含 `PipelineLayoutGuard` 与 `layout_guard.keep = true`。
+- **真机无头冒烟**：640×360 autostart 截图生成（336KB）、日志含「图形管线/网格着色器管线/天空/雨管线创建完成」、
+  0 `ERROR/panicked/VUID`（成功路径守卫 drop 不破坏已建管线）。
+- 门禁：build 0 警告；test 1202 lib + 1 rdv；claim 278/280；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS ~64.5KB。

@@ -222,8 +222,10 @@ impl Renderer {
 
     fn init_ssao_pipeline(&mut self) -> Result<(), String> {
         let spirv = crate::shaders::SSAO_SPIRV.to_vec();
-        let vs = self.create_shader_module(&spirv)?;
-        let fs = self.create_shader_module(&spirv)?;
+        let vs_guard = super::device::create_guarded_shader_module(&self.device, &spirv)?;
+        let fs_guard = super::device::create_guarded_shader_module(&self.device, &spirv)?;
+        let vs = vs_guard.module;
+        let fs = fs_guard.module;
         let result = (|| -> Result<vk::Pipeline, String> {
             let stages = [
                 vk::PipelineShaderStageCreateInfo::default()
@@ -245,11 +247,18 @@ impl Renderer {
             let layout_ci = vk::PipelineLayoutCreateInfo::default()
                 .set_layouts(&set_layouts)
                 .push_constant_ranges(std::slice::from_ref(&push));
-            let layout = unsafe {
-                self.device
-                    .create_pipeline_layout(&layout_ci, None)
-                    .map_err(|e| format!("ssao layout: {e}"))?
+            // 第 34 批（UR-18）：layout 先入守卫 —— 后面 `create_graphics_pipelines` 的 `?` 早退会销毁它；
+            // 管线建成后 `keep = true` 把所有权交给 `self.ssao_pipeline_layout`。
+            let mut layout_guard = super::device::PipelineLayoutGuard {
+                device: &self.device,
+                layout: unsafe {
+                    self.device
+                        .create_pipeline_layout(&layout_ci, None)
+                        .map_err(|e| format!("ssao layout: {e}"))?
+                },
+                keep: false,
             };
+            let layout = layout_guard.layout;
             let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
             let dynamic_ci = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
             let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
@@ -288,12 +297,11 @@ impl Renderer {
                     .map_err(|(_, e)| format!("ssao pipeline: {e}"))?
             };
             self.ssao_pipeline_layout = layout;
+            layout_guard.keep = true;
             Ok(pipelines[0])
         })();
-        unsafe {
-            self.device.destroy_shader_module(vs, None);
-            self.device.destroy_shader_module(fs, None);
-        }
+        drop(vs_guard);
+        drop(fs_guard);
         self.ssao_pipeline = result?;
         Ok(())
     }
