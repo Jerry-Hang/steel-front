@@ -6383,7 +6383,7 @@ mod tests {
         let mut scene = Scene::new();
         let mut undo = crate::engine::undo::UndoStack::new(64);
         {
-            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            let ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
             let root = ctx.scene.spawn(None, Transform::IDENTITY);
             let _child = ctx.scene.spawn(Some(root), Transform::IDENTITY);
             let _a = ctx.scene.spawn(None, Transform::IDENTITY);

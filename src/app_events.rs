@@ -744,6 +744,8 @@ impl GameApp {
                         KeyCode::Delete => KeyKind::Delete,
                         KeyCode::KeyF => KeyKind::F,
                         KeyCode::Home => KeyKind::Home,
+                        KeyCode::ArrowUp => KeyKind::Up,
+                        KeyCode::ArrowDown => KeyKind::Down,
                         KeyCode::KeyD => KeyKind::D,
                         KeyCode::KeyC => KeyKind::C,
                         KeyCode::KeyV => KeyKind::V,
@@ -779,6 +781,34 @@ impl GameApp {
                         Some(KeyAction::CycleFilter) => {
                             self.tree_filter = self.tree_filter.next();
                             log::info!("编辑器: 场景树过滤 = {}", self.tree_filter.name());
+                            return;
+                        }
+                        Some(KeyAction::SelectPrev) | Some(KeyAction::SelectNext) => {
+                            let delta = if matches!(
+                                crate::engine::editor::key_action_with_mods(
+                                    self.mode,
+                                    kind,
+                                    self.ctrl_held,
+                                    pressed,
+                                ),
+                                Some(KeyAction::SelectPrev)
+                            ) {
+                                -1isize
+                            } else {
+                                1isize
+                            };
+                            let rows = crate::engine::editor::tree_rows(self.game.scene(), self.tree_filter);
+                            if let Some(id) =
+                                crate::engine::editor::step_tree_selection(&rows, self.selection, delta)
+                            {
+                                self.selection = Some(id);
+                                self.selections = vec![id];
+                                if let Some(pos) = rows.iter().position(|&r| r == id) {
+                                    self.tree_scroll =
+                                        crate::engine::editor::scroll_to_row(self.tree_scroll, pos, rows.len());
+                                }
+                                log::info!("编辑器: 场景树选中 #{}（上下键）", self.game.scene().index_of(id));
+                            }
                             return;
                         }
                         Some(KeyAction::Duplicate) => {

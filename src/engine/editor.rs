@@ -414,6 +414,44 @@ pub fn tree_rows(scene: &Scene, filter: TreeFilter) -> Vec<EntityId> {
         .collect()
 }
 
+/// **场景树键盘导航**（第 29 批）：在**当前过滤后的可见行**里按 `delta`（±1）移动选中，两端回绕；
+/// 没选中（或选中已不在可见行里）时：向下选第一行、向上选最后一行；空列表保持 None。
+///
+/// 行序取自 `tree_rows`（与绘制/命中同一份）—— 不再各写一份"下一行是谁"。
+pub fn step_tree_selection(
+    rows: &[EntityId],
+    current: Option<EntityId>,
+    delta: isize,
+) -> Option<EntityId> {
+    if rows.is_empty() {
+        return None;
+    }
+    let n = rows.len() as isize;
+    let base = current.and_then(|c| rows.iter().position(|&r| r == c));
+    let mut idx = match base {
+        Some(i) => i as isize + delta,
+        None if delta >= 0 => 0,
+        None => n - 1,
+    };
+    if true { // tree_nav_wrap
+        idx = idx.rem_euclid(n);
+    } else {
+        idx = idx.clamp(0, n - 1);
+    }
+    Some(rows[idx as usize])
+}
+
+/// 键盘导航后让选中行滚进视窗：返回**夹紧后**的新滚动起点（`clamp_scroll` 同一份夹紧）。
+pub fn scroll_to_row(offset: usize, row: usize, rows: usize) -> usize {
+    if row < offset {
+        clamp_scroll(row, rows)
+    } else if row >= offset + MAX_ROWS {
+        clamp_scroll(row + 1 - MAX_ROWS, rows)
+    } else {
+        clamp_scroll(offset, rows)
+    }
+}
+
 
 /// 光标是否落在右侧面板的横向范围内（滚轮要不要滚树，就看它）。
 ///
@@ -612,6 +650,10 @@ pub enum KeyAction {
     Copy,
     /// Ctrl+V：从内部剪贴板粘贴生成新实体/子树。
     Paste,
+    /// Up：场景树选中上一行（可见行内回绕）。
+    SelectPrev,
+    /// Down：场景树选中下一行（可见行内回绕）。
+    SelectNext,
 }
 
 /// 按键种类（不直接依赖 winit：引擎层不认识 `KeyCode`）。
@@ -626,6 +668,8 @@ pub enum KeyKind {
     D,
     C,
     V,
+    Up,
+    Down,
     Other,
 }
 
@@ -655,6 +699,8 @@ pub fn key_action_with_mods(
         KeyKind::Delete => Some(KeyAction::Delete),
         KeyKind::F => Some(KeyAction::CycleFilter),
         KeyKind::Home => Some(KeyAction::Focus),
+        KeyKind::Up => Some(KeyAction::SelectPrev),
+        KeyKind::Down => Some(KeyAction::SelectNext),
         KeyKind::D | KeyKind::C | KeyKind::V | KeyKind::Other => None,
     }
 }
@@ -2067,4 +2113,62 @@ mod tests {
         assert_eq!(key_action_with_mods(Mode::Play, KeyKind::V, true, true), None);
         assert_eq!(key_action_with_mods(Mode::Edit, KeyKind::D, true, false), None);
     }
+
+    /// 🔴 第 29 批（E3 工具化：场景树键盘导航）：上下键在**当前过滤后的可见行**里移动选中（两端回绕），
+    /// 并把滚动窗口跟到选中行；`KeyKind::Up/Down` 只在编辑态路由到 SelectPrev/SelectNext。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `if true { // tree_nav_wrap` 改成 `if false {` ⇒ 两端不回绕（夹紧），
+    /// 「最后一行按 Down 回第一行 / 第一行按 Up 回最后一行」断言红。
+    #[test]
+    fn tree_keyboard_navigation_steps_wraps_and_scrolls_selected_row() {
+        let mut s = Scene::new();
+        let a = s.spawn(None, Transform::IDENTITY);
+        let b = s.spawn(None, Transform::IDENTITY);
+        let c = s.spawn(None, Transform::IDENTITY);
+        let rows = vec![a, b, c];
+        // 无选中：Down → 第一行；Up → 最后一行
+        assert_eq!(step_tree_selection(&rows, None, 1), Some(a));
+        assert_eq!(step_tree_selection(&rows, None, -1), Some(c));
+        // 中间移动
+        assert_eq!(step_tree_selection(&rows, Some(a), 1), Some(b));
+        assert_eq!(step_tree_selection(&rows, Some(b), -1), Some(a));
+        // 两端回绕
+        assert_eq!(step_tree_selection(&rows, Some(c), 1), Some(a), "最后一行 Down 回第一行");
+        assert_eq!(step_tree_selection(&rows, Some(a), -1), Some(c), "第一行 Up 回最后一行");
+        // 空列表 / 选中不在可见行里
+        assert_eq!(step_tree_selection(&[], Some(a), 1), None);
+        let other = s.spawn(None, Transform::IDENTITY);
+        assert_eq!(
+            step_tree_selection(&rows, Some(other), 1),
+            Some(a),
+            "选中不可见时从第一行开始"
+        );
+        // 滚动跟随：选中在窗口下方 → 滚到底；在窗口上方 → 滚到选中行；行数少 → 夹紧到 0
+        assert_eq!(scroll_to_row(0, 0, 100), 0);
+        assert_eq!(scroll_to_row(0, MAX_ROWS + 3, 100), 4);
+        assert_eq!(scroll_to_row(20, 2, 100), 2);
+        assert_eq!(scroll_to_row(50, 0, 3), 0, "总行数少于窗口时滚动起点夹到 0");
+        // 路由：编辑态 Up/Down → SelectPrev/SelectNext；播放态 / 抬起 / Ctrl 修饰 → None
+        use crate::engine::mode::Mode;
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::Down, false, true),
+            Some(KeyAction::SelectNext)
+        );
+        assert_eq!(
+            key_action_with_mods(Mode::Edit, KeyKind::Up, false, true),
+            Some(KeyAction::SelectPrev)
+        );
+        assert_eq!(key_action_with_mods(Mode::Edit, KeyKind::Down, true, true), None);
+        assert_eq!(key_action_with_mods(Mode::Play, KeyKind::Down, false, true), None);
+        assert_eq!(key_action_with_mods(Mode::Edit, KeyKind::Up, false, false), None);
+        // 接线扫描：app_events 把 ArrowUp/ArrowDown 映射进 KeyKind 并处理两个动作
+        let ev = include_str!("../app_events.rs");
+        assert!(ev.contains("KeyCode::ArrowUp => KeyKind::Up"), "ArrowUp 未映射");
+        assert!(ev.contains("KeyCode::ArrowDown => KeyKind::Down"), "ArrowDown 未映射");
+        assert!(
+            ev.contains("KeyAction::SelectPrev") && ev.contains("KeyAction::SelectNext"),
+            "上下键动作未接线"
+        );
+    }
+
 }

@@ -8621,3 +8621,21 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **真机无头 AIPC**（`WAYLAND_DISPLAY=wayland-1`）：`scene.save /tmp/sf_b28/scene.toml`（连写两次）→ OK；
   `project.save` → `OK project_saved entities=257`；`asset.list --csv` → OK；目录内只有 3 个目标文件、无 tmp 残留；日志 0 错。
 - 门禁：build 0 警告；test 1195 lib + 1 rdv；claim 272/274；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS 精简后 64,2xx B。
+
+### 2026-12-29 第 29 批：E3 工具化——场景树键盘上下导航（过滤后可见行内回绕 + 滚动跟随）
+
+- **盘点缺口**：场景树只能鼠标点行（`editor_click_scene_tree`）+ 滚轮滚动；键盘只有 Tab/Backspace/F5/Delete/F/Home/Ctrl+D/C/V，
+  **↑/↓ 不会在场景树里移动选中**。
+- **改法**：
+  - `editor.rs`：`KeyKind` 增 `Up`/`Down`，`KeyAction` 增 `SelectPrev`/`SelectNext`；`key_action_with_mods` 编辑态路由
+    （播放态/抬起/Ctrl 修饰 → None）。新纯函数 `step_tree_selection(rows, current, delta)`（±1、两端回绕；
+    无选中或选中不在可见行时 Down→第一行 / Up→最后一行；空列表 None）与 `scroll_to_row(offset,row,rows)`
+    （选中在窗口下方滚到底、在上方上滚到选中行，`clamp_scroll` 同一份夹紧）。
+  - `app_events.rs`：`ArrowUp/ArrowDown → KeyKind::Up/Down`；动作执行取 `tree_rows(scene, tree_filter)`（与绘制/命中同一份行序），
+    选中改单选中（`selection` + `selections=[id]`）并更新 `tree_scroll`；日志 `编辑器: 场景树选中 #i（上下键）`。
+- **判据**：`tree_keyboard_navigation_steps_wraps_and_scrolls_selected_row`（注入 `editor.rs`
+  `if true { // tree_nav_wrap` → `if false {`，实跑 RED 已登记）：无选中/中间移动/两端回绕/空表/选中不可见；
+  滚动 4 档（窗口内、窗口下、窗口上、行数少于窗口夹 0）；按键路由 5 种；`app_events.rs` 接线扫描（Arrow 映射 + 动作）。
+- 顺手清理：第 26 批判据里 `let mut ctx` 的 unused_mut 测试编译警告（去掉 mut）。
+- **无头冒烟**：800×600 编辑态截图正常保存，日志 0 `ERROR/panicked`；build 0 警告；test 1196 lib + 1 rdv；
+  claim 273/275；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过。

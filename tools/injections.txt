@@ -305,3 +305,6 @@ glb_hostile_byte_stride_rejected_and_interleaved_layout_exact | src/engine/asset
 
 # ── 2026-12-29 第 28 批（E3 工具化：存盘原子性 write_file_atomic）──
 atomic_save_helper_writes_via_tmp_cleans_up_and_preserves_old_file | src/engine/scene_io.rs |         if true { // atomic_tmp_cleanup |         if false { // atomic_tmp_cleanup
+
+# ── 2026-12-29 第 29 批（E3 工具化：场景树键盘上下导航）──
+tree_keyboard_navigation_steps_wraps_and_scrolls_selected_row | src/engine/editor.rs |     if true { // tree_nav_wrap |     if false { // tree_nav_wrap
