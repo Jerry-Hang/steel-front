@@ -9019,3 +9019,24 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **字模**：初稿用「快捷键」的 `捷`(U+6377) 缺字模 ⇒ 改写「按键」（门禁照样先拦后过）。
 - 门禁：build 0 警告；test 1216 lib + 1 rdv；claim 292/294；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,496 B。
+
+### 2026-12-29 第 48 批：E3 工具化——`scene.select_step` 命令（AIPC 与编辑器同一条命令表）
+
+- **缺口**：编辑器场景树 ↑/↓ 能按可见行步进选中，但 AIPC 没有对应命令（AI 只能按 id 指定），
+  两条入口能力分叉。
+- **改法**：`src/engine/plugin.rs` 新增命令 `scene.select_step <+1|-1>`（也收 `1|next` / `prev`）：
+  取 `crate::engine::editor::tree_rows(ctx.scene, ctx.tree_filter)` 与 `step_tree_selection(rows,
+  ctx.selection, delta)`（与编辑器箭头导航同一实现），写入 `ctx.selection` + `ctx.selections`；
+  空树/非法步进报 Err（不猜、不改选中）。`plugins/debug/plugin.toml` 同步 `"scene.select_step"`。
+  AIPC 侧无需改动：`ctx.tree_filter`/`selection`/`selections` 在 `app_update` 的两条执行路径都会
+  注入并写回（与 `editor.filter`/`scene.select_many` 同一套）。
+- **判据** `scene_select_step_walks_visible_rows_and_respects_filter`：Editable 过滤下无选中 +1 选第一行、
+  +1 跳过只读、-1 回退与两端回绕、无选中 -1 选末行、步进 0 报错且不改选中、All 过滤下能选中只读实体、
+  选中步进不压撤销栈（`undo.past_len()==0`）；注入把 `ctx.tree_filter` 写死为 `TreeFilter::All`
+  实跑 RED 已登记。
+- **AIPC 真机（dgpu 无头 + `RV3D_EDIT=1`）**：`scene.spawn` → `scene.select_step +1` 回
+  `OK selected #0`，再 +1 → `#1`，-1 → `#0`，`scene.select_step 0` → `ERR 步进只能是 +1 / -1：0`，日志 0 错。
+- **统计口径修正**：`plugin.rs` 现有 **76** 条生产命令、`grep -c add_command` = **81**（1 条定义 + 4 条测试桩）；
+  AGENTS 原文写的 75/78 是旧值（本次同步改 76/81，并补“4 条测试桩”）。
+- 门禁：build 0 警告；test 1217 lib + 1 rdv；claim 293/295；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,49x B。

@@ -1186,6 +1186,28 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         Ok(())
     }
 
+    // 第 48 批（E3 工具化：编辑器能做的都走同一张命令表）：场景树步进选中（与 ↑/↓ 同一实现）。
+    reg.add_command(
+        "scene.select_step",
+        "按当前过滤的可见行步进选中：scene.select_step <+1|-1>",
+        |ctx, args| {
+            let delta: isize = match args.first().map(|s| s.trim()) {
+                Some("+1") | Some("1") | Some("next") => 1,
+                Some("-1") | Some("prev") => -1,
+                Some(other) => return Err(format!("步进只能是 +1 / -1：{other}")),
+                None => return Err("缺步进：scene.select_step <+1|-1>".to_string()),
+            };
+            let rows = crate::engine::editor::tree_rows(ctx.scene, ctx.tree_filter);
+            let Some(id) =
+                crate::engine::editor::step_tree_selection(&rows, ctx.selection, delta)
+            else {
+                return Err("场景树为空（无可选实体）".to_string());
+            };
+            ctx.selection = Some(id);
+            ctx.selections = vec![id];
+            Ok(format!("selected #{} (step {:+})", ctx.scene.index_of(id), delta))
+        },
+    );
     reg.add_command(
         "scene.select_many",
         "设置多选集：scene.select_many <id,id,...>",
@@ -6905,4 +6927,54 @@ mod tests {
         let _ = std::fs::remove_file(&proj);
     }
 
+
+    /// 第 48 批（E3 工具化）：`scene.select_step <+1|-1>` 按 `ctx.tree_filter` 的可见行步进选中
+    /// （与编辑器 ↑/↓ 共用 `tree_rows` / `step_tree_selection`）：两端回绕、无选中向下选第一行/
+    /// 向上选最后一行、非法步进报错且不改选中；Editable 过滤跳过只读、All 过滤包含只读；
+    /// 选中不是场景内容 ⇒ 不压撤销栈。
+    ///
+    /// 反向验证：把命令里的 `tree_rows(ctx.scene, ctx.tree_filter)` 改成
+    /// `tree_rows(ctx.scene, crate::engine::editor::TreeFilter::All)` ⇒ Editable 断言红。
+    #[test]
+    fn scene_select_step_walks_visible_rows_and_respects_filter() {
+        use crate::engine::editor::TreeFilter;
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let a = scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let b = scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let ro = scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        scene.set_readonly(ro, true).unwrap();
+        let mut undo = crate::engine::undo::UndoStack::new(16);
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.tree_filter = TreeFilter::Editable;
+            reg.run_command("scene.select_step", &["+1"], &mut ctx).unwrap();
+            assert_eq!(ctx.selection, Some(a), "无选中 +1 应选第一行");
+            assert_eq!(ctx.selections, vec![a]);
+            reg.run_command("scene.select_step", &["+1"], &mut ctx).unwrap();
+            assert_eq!(ctx.selection, Some(b), "Editable 过滤应跳过只读 ro");
+            reg.run_command("scene.select_step", &["-1"], &mut ctx).unwrap();
+            assert_eq!(ctx.selection, Some(a), "-1 回到 a");
+            reg.run_command("scene.select_step", &["-1"], &mut ctx).unwrap();
+            assert_eq!(ctx.selection, Some(b), "两端回绕：a 的上一行是 b");
+            ctx.selection = None;
+            ctx.selections.clear();
+            reg.run_command("scene.select_step", &["-1"], &mut ctx).unwrap();
+            assert_eq!(ctx.selection, Some(b), "无选中 -1 应选最后一行");
+            ctx.selection = Some(a);
+            ctx.selections = vec![a];
+            assert!(
+                reg.run_command("scene.select_step", &["0"], &mut ctx).is_err(),
+                "步进 0 必须报错"
+            );
+            assert_eq!(ctx.selection, Some(a), "报错不得改选中");
+            ctx.tree_filter = TreeFilter::All;
+            ctx.selection = Some(b);
+            ctx.selections = vec![b];
+            reg.run_command("scene.select_step", &["+1"], &mut ctx).unwrap();
+            assert_eq!(ctx.selection, Some(ro), "All 过滤下应走到只读实体 ro");
+        }
+        assert_eq!(undo.past_len(), 0, "步进选中不是场景改动，不许压撤销栈");
+    }
 }

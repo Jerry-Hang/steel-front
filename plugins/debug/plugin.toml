@@ -57,6 +57,7 @@ commands = [
   "scene.redo",
   "scene.save",
   "scene.select_many",
+  "scene.select_step",
   "scene.set",
   "scene.set_anim",
   "scene.set_atlas",

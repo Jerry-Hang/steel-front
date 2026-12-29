@@ -352,3 +352,5 @@ map_lives_in_game_layer_and_parses_toml_from_new_path | src/game/map.rs |       
 game_runtime_lives_in_game_layer_and_grid_roundtrip_works | src/game/game/map_util.rs |     let x = (g.x as f32 + 0.5) * GRID_CELL - GRID_HALF; |     let x = 0.0;
 # ── 2026-12-29 第 47 批（E3 编辑器提示：标题行快捷键提示）──
 editor_title_hint_fits_and_names_its_keys | src/engine/editor.rs |     "TAB模式 F过滤 Del删" |     "TAB模式 F过滤 Del删 F5重做 Ctrl+S保存 Ctrl+O读取 Ctrl+D复制 Ctrl+C复制 Ctrl+V粘贴"
+# ── 2026-12-29 第 48 批（E3：scene.select_step 按当前过滤步进选中）──
+scene_select_step_walks_visible_rows_and_respects_filter | src/engine/plugin.rs |             let rows = crate::engine::editor::tree_rows(ctx.scene, ctx.tree_filter); |             let rows = crate::engine::editor::tree_rows(ctx.scene, crate::engine::editor::TreeFilter::All);
