@@ -199,6 +199,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
   - ✅ 56（2026-12-29）：场景树可见行数动态收缩（`editor::tree_visible_rows` /
     `inspector_block_base_y`；`*_n` 版窗口/夹取/滚动；App 的 `editor_tree_visible_rows` 与命中/滚动同源），
     720p 可编辑选中时 10 行（原 16 行会盖到检视块）。
+  - ✅ 57（2026-12-29）：`asset.step` 实时资产列表过滤可换可清（`AssetBrowser::has_filter`；
+    已过滤时按面板同一路径重扫全表再 `filtered`，否则过滤一次就永久变窄）；AIPC 真机验证。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

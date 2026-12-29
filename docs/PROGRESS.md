@@ -9196,3 +9196,22 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **字模**：`尤`(U+5C24) 缺字模 ⇒ 「尤其明显」改「最明显」。
 - 门禁：build 0 警告；test 1226 lib + 1 rdv；claim 302/304；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,504 B。
+
+### 2026-12-29 第 57 批：E3 工具化——`asset.step` 实时列表过滤可换可清
+
+- **缺陷**：第 51 批把 `asset.step` 接到编辑器实时列表后，过滤用的是有损的
+  `AssetBrowser::filtered()`（未命中项直接丢掉）⇒ AIPC 对面板过滤一次后，面板永久只剩命中项，
+  再传别的过滤串只会二次收窄，无法清掉过滤回到全表。
+- **改法**：
+  - `asset_browser.rs`：`has_filter() -> bool`（当前是否带过滤）；
+  - `plugin.rs` 的 `asset.step` 实时分支：`live.has_filter()` 时按编辑器面板**同一路径**
+    （`project_dir_or_default(scene.project_base_dir(), "assets/props")`）重扫全表（保留 `per_page`），
+    再 `filtered(filter)`（空串 = 清过滤）；未过滤时按原样 `filtered(filter)`（不读盘）。
+    回执格式不变。
+- **判据** `asset_step_rescans_when_changing_or_clearing_a_live_filter`：未过滤按子串过滤（m08 → 1 条）→
+  换过滤（barrier）必须按全表重扫（len ≥1 且行都含 barrier）→ 不带过滤清掉过滤、len 回到全表更大。
+  注入把 `if live.has_filter() {` 改 `if false {` 实跑 **RED** 已登记。
+- **AIPC 真机**（dgpu 无头 + `RV3D_EDIT=1`）：`asset.step 0 0 barrier` → `barrier.glb`（重复仍同）；
+  `asset.step 0 0` → `barrel_metal.glb`（过滤已清、回全表）；`asset.step 0 1` → `selected=1 barrier.glb`；日志 0 错。
+- 门禁：build 0 警告；test 1227 lib + 1 rdv；claim 303/305；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,504 B。

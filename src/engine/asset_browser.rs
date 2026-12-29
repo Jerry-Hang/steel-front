@@ -111,6 +111,11 @@ impl AssetBrowser {
         self.entries.get(idx)
     }
 
+    /// 当前是否带过滤（第 57 批：`filtered()` 有损，换/清过滤前要判断是否需重扫全表）。
+    pub fn has_filter(&self) -> bool {
+        self.filter.is_some()
+    }
+
     /// 选中指定**全局下标**并让屏跟随（点击面板条目用；越界返回 false 且不改状态）。
     ///
     /// `>` 标记与 `selected()` 都读 `selected` ⇒ 点击后不写回就会出现

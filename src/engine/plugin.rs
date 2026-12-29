@@ -1455,7 +1455,18 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             let mut scanned;
             let b = match ctx.asset_browser.as_deref_mut() {
                 Some(live) => {
-                    if !filter.is_empty() {
+                    if live.has_filter() {
+                        // 第 57 批：`filtered()` 是有损的（未命中项已丢）⇒ 换过滤 / 清过滤时
+                        // 按编辑器面板同一路径重扫，否则 AIPC 过滤一次后实时列表永久变窄。
+                        let dir = crate::engine::asset_source::project_dir_or_default(
+                            ctx.scene.project_base_dir(),
+                            "assets/props",
+                        );
+                        let fresh =
+                            crate::engine::asset_browser::AssetBrowser::scan(&dir, live.per_page())
+                                .map_err(|e| format!("资产目录重扫失败（{dir}）：{e}"))?;
+                        *live = fresh.filtered(filter);
+                    } else if !filter.is_empty() {
                         *live = live.filtered(filter);
                     }
                     live
@@ -7146,6 +7157,56 @@ mod tests {
             .run_command("asset.step", &["0", "1"], &mut ctx)
             .expect("无面板时按磁盘扫描应成功");
         assert!(out.contains("selected=1"), "无面板退回扫描的回执不对：{out}");
+    }
+
+    /// 第 57 批（E3）：`asset.step` 的实时列表过滤是可清的：换过滤 / 清过滤时按面板同一路径
+    /// 重扫全表（`filtered()` 有损，不能拿已过滤的列表二次过滤）；未过滤时按子串过滤不读盘。
+    ///
+    /// 反向验证：把 `src/engine/plugin.rs` 里 asset.step 的 `if live.has_filter() {`
+    /// 改成 `if false {` ⇒ 换过滤后 live.len()==0，断言红。
+    #[test]
+    fn asset_step_rescans_when_changing_or_clearing_a_live_filter() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let paths: Vec<String> = (0..9).map(|i| format!("assets/props/m{i:02}.glb")).collect();
+        let mut live = crate::engine::asset_browser::AssetBrowser::from_paths(paths, 4);
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            reg.run_command("asset.step", &["0", "0", "m08"], &mut ctx)
+                .expect("asset.step 应成功");
+        }
+        assert_eq!(live.len(), 1, "未过滤的实时列表按子串过滤不读盘");
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            reg.run_command("asset.step", &["0", "0", "barrier"], &mut ctx)
+                .expect("asset.step 应成功");
+        }
+        assert!(
+            live.has_filter() && live.len() >= 1,
+            "换过滤必须按全表重扫，实际 len={}",
+            live.len()
+        );
+        assert!(
+            live.panel_lines().iter().skip(1).all(|l| l.contains("barrier")),
+            "过滤后应只剩命中项"
+        );
+        let filtered = live.len();
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            reg.run_command("asset.step", &["0", "0"], &mut ctx)
+                .expect("asset.step 应成功");
+        }
+        assert!(!live.has_filter(), "不带过滤应清掉过滤");
+        assert!(
+            live.len() > filtered,
+            "清过滤要回到全表（{} vs {filtered}）",
+            live.len()
+        );
     }
 
 }
