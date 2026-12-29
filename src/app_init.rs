@@ -9,7 +9,7 @@ use winit::window::CursorGrabMode;
 
 use crate::engine;
 use crate::engine::camera::{Camera, KeyState};
-use crate::engine::game::Game;
+use crate::game::game::Game;
 use crate::config;
 use crate::engine::renderer::QualityPreset;
 use crate::ui::RESOLUTIONS;

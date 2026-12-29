@@ -2,7 +2,7 @@
 // 本模块是 `game` 的后代 ⇒ 照旧看得见 Renderer 的私有字段、私有方法与文件作用域私有项；
 // `use super::*;` 把上一层的名字（含它的 use 绑定）转发进来。
 use super::*;
-use crate::engine::game::weapons::SegmentHit;
+use crate::game::game::weapons::SegmentHit;
 
 // 弹道诊断（RV3D_PROJ_DIAG=1 时启用，节流 2s）：默认关闭避免生产日志噪音
 static LAST_PROJ_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

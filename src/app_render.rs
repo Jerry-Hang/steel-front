@@ -451,7 +451,7 @@ impl GameApp {
     /// 缓存按 `map_generation` 失效 —— 关卡不变时直接复用上一次的障碍 marker（省掉每帧几百次
     /// 矩阵构造）。
     fn build_world_markers(
-        game: &crate::engine::game::Game,
+        game: &crate::game::game::Game,
         cache: &mut Vec<engine::renderer::WorldMarker>,
         cache_gen: &mut Option<u64>,
         particles: &[Particle],
@@ -512,7 +512,7 @@ impl GameApp {
             .iter()
             .map(|p| (p.x, p.z))
             .collect();
-        let has_glb_counterpart = |o: &engine::game::MapObstacle| -> bool {
+        let has_glb_counterpart = |o: &crate::game::game::MapObstacle| -> bool {
             prop_pts
                 .iter()
                 .any(|&(px, pz)| (px - o.x).abs() <= 1.5 && (pz - o.z).abs() <= 1.5)
@@ -522,14 +522,14 @@ impl GameApp {
             .filter(|o| o.shape != engine::geom::Shape::None)
             .filter(|o| {
                 !skip_building
-                    || o.kind != engine::game::ObstacleKind::Building
+                    || o.kind != crate::game::game::ObstacleKind::Building
                     || !has_glb_counterpart(o)
             })
             // 🔴 高空装饰件（挑檐/窗带/女儿墙）是挂在建筑盒上的：建筑盒不再画之后，
             // 它们就成了天空里一排悬空黑条（真机截图）。把离地 4m 以上的 Block 装饰件
             // 一并跳过 —— 可见的建筑表面已由 GLB 提供。
             .filter(|o| {
-                !(skip_building && o.kind == engine::game::ObstacleKind::Block && o.y > 4.0)
+                !(skip_building && o.kind == crate::game::game::ObstacleKind::Block && o.y > 4.0)
             })
             .filter(|_| !no_markers)
             .map(engine::renderer::WorldMarker::for_obstacle)
@@ -716,7 +716,7 @@ impl GameApp {
     /// `game` / `last_snapshot` / `corpses` / `anim_clock` 四个**互不相交**的字段，
     /// 显式传参既能编译、也把"它到底改了哪些状态"写在签名上。
     fn build_npc_visuals(
-        game: &mut crate::engine::game::Game,
+        game: &mut crate::game::game::Game,
         last_snapshot: &mut std::collections::HashMap<usize, ([f32; 3], f32, [f32; 4])>,
         corpses: &mut Vec<([f32; 3], f32, [f32; 4], f32)>,
         anim_clock: f32,
@@ -894,7 +894,7 @@ impl GameApp {
     /// 从 `render()` 抽出（2026-11-12，纯提取）：只读 `game` 与 `camera`，返回 `PtParams`，
     /// `set_pt_params` 留在调用点。
     fn build_pt_params(
-        game: &crate::engine::game::Game,
+        game: &crate::game::game::Game,
         camera: &engine::camera::Camera,
     ) -> crate::engine::ray_tracer::PtParams {
 // PT 取景：与光栅化同一相机、同一太阳方向（路径追踪要当烘焙参照，参数必须同源）
@@ -980,7 +980,7 @@ crate::engine::ray_tracer::PtParams {
                 "gundiag: sprint={:.3} walk_env={:.3} reload={:.3} idle=({:+.3},{:+.3}) ads={:.2}",
                 self.gun_sway.sprint,
                 self.gun_walk_env(),
-                crate::engine::game::reload_envelope(1.0 - self.game.hud.reload_progress),
+                crate::game::game::reload_envelope(1.0 - self.game.hud.reload_progress),
                 ix,
                 iy,
                 self.ads_blend
@@ -1604,7 +1604,7 @@ crate::engine::ray_tracer::PtParams {
             let t_npc = prep_start.elapsed().as_micros();
             // RV3D_CULL_DIAG=1：每秒报一次「NPC 遮挡剔除」的实测成本 —— 先量再改的尺子。
             // 判据 = `cull-diag: <us>/s calls=<N> npcs=<M> bodies=<B>`（关着时零成本）。
-            if engine::game::cull_diag_on() && self.last_cull_diag.elapsed().as_secs_f32() >= 1.0 {
+            if crate::game::game::cull_diag_on() && self.last_cull_diag.elapsed().as_secs_f32() >= 1.0 {
                 let us = self.game.occl_us.replace(0);
                 let calls = self.game.occl_calls.replace(0);
                 let scans = self.game.npc_vis_scans.replace(0);

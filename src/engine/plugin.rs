@@ -4835,7 +4835,7 @@ mod tests {
     /// 改成 `lu.env_params = glam::Vec4::ZERO;` ⇒ 曝光变化不再进入 uniform，断言红。
     #[test]
     fn env_settings_propagate_to_light_uniform_and_default_stays_zero() {
-        let mut game = crate::engine::game::Game::new();
+        let mut game = crate::game::game::Game::new();
         let base_lu = game.light_uniform([0.0, 1.7, 0.0], 0.0);
         assert_eq!(base_lu.env_params, glam::Vec4::ZERO, "默认 env_params 增量必须全零");
         assert_eq!(base_lu.env_sky_tint, glam::Vec4::ZERO, "默认 env_sky_tint 增量必须全零");

@@ -522,7 +522,7 @@ mod session;
         .with_player();
         p.update(1.0 / 30.0); // 一帧飞 20m，穿过 z=−12
         match g.nearest_segment_hit(&p) {
-            Some(crate::engine::game::weapons::SegmentHit::Npc { idx, .. }) => {
+            Some(crate::game::game::weapons::SegmentHit::Npc { idx, .. }) => {
                 assert_eq!(idx, 0, "命中下标应指向剩下的 #9（数组下标 0）");
                 assert_eq!(g.npcs[idx].id, 9);
             }

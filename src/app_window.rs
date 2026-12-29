@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use winit::window::CursorGrabMode;
 
-use crate::engine::game::GameState;
+use crate::game::game::GameState;
 use crate::GameApp;
 
 #[cfg(target_os = "windows")]

@@ -1164,7 +1164,7 @@ mod tests {
             "背光反弹幅度 {} 超出 [0.8, 2.0]：太小等于没做（0.85 档 p5 只到 23），太大像自发光",
             amp
         );
-        let view = include_str!("game/view.rs");
+        let view = include_str!("../game/game/view.rs");
         assert!(view.contains("bits += 2048.0;"), "view.rs 必须真的加 2048 位");
         assert!(view.contains("RV3D_NO_SKY_BOUNCE"), "必须保留 A/B 开关");
     }
@@ -1210,7 +1210,7 @@ mod tests {
             build.contains("input.flat_flag / 3.0"),
             "直出通道的 R 必须编码 flat_flag/3（1.25 ⇒ 0.42）"
         );
-        let view = include_str!("game/view.rs");
+        let view = include_str!("../game/game/view.rs");
         assert!(view.contains("bits += 1024.0;"), "view.rs 必须真的加 1024 位");
         assert!(view.contains("RV3D_DEBUG_VCOL"), "必须保留 RV3D_DEBUG_VCOL 开关");
     }
@@ -1229,7 +1229,7 @@ mod tests {
             build.contains("(feature_bits & 128u) != 0u"),
             "片元必须按 `feature_bits & 128u` 门控中距地面细节层"
         );
-        let view = include_str!("game/view.rs");
+        let view = include_str!("../game/game/view.rs");
         assert!(view.contains("bits += 128.0;"), "`view.rs` 必须把 128 位加进 feature bits");
         assert!(view.contains("RV3D_NO_GROUND_MID"), "必须保留 `RV3D_NO_GROUND_MID` 开关");
     }

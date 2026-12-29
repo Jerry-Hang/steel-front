@@ -17,7 +17,7 @@ anim_step_holds_the_previous_keyframe | src/engine/anim.rs | Interp::Step => val
 anim_rotation_uses_slerp_not_lerp | src/engine/anim.rs | Interp::Linear => a.slerp(b, u), | Interp::Linear => a.lerp(b, u).normalize(),
 telemetry_keeps_only_the_latest_line | src/engine/aipc.rs |         slot.line = Some(line.into()); |         slot.line.get_or_insert_with(|| line.into());
 llm_orders_with_nan_or_out_of_grid_coordinates_are_ignored | src/game/ai_command.rs | .all(|cmd| cmd.x.is_finite() && cmd.z.is_finite()) | .all(|_cmd| true)
-tests_never_open_the_real_audio_device | src/engine/game/session.rs | if cfg!(test) { | if false {
+tests_never_open_the_real_audio_device | src/game/game/session.rs | if cfg!(test) { | if false {
 # （手工注入：判据扫源码字面量，全局替换会改掉它自己的期望值，见 PROGRESS）
 flank_goal_never_lands_in_a_blocked_cell | src/game/ai.rs |     passable_or_nearest(grid, clamped, 4).unwrap_or_else(|| { |     Some(clamped).unwrap_or_else(|| {
 flank_sides_are_distinct_and_symmetric | src/game/ai.rs |     let (px, py) = if side >= 0 { (-uy, ux) } else { (uy, -ux) }; |     let (px, py) = (-uy, ux);
@@ -71,28 +71,28 @@ forged_sealed_packet_is_rejected | src/net.rs |                     if self.toke
 punch_with_wrong_nonce_is_dropped | src/net.rs |                     if self.punch_expected.get(&from).copied() == Some(nonce) { |                     if true {
 snapshot_entity_table_is_bounded | src/net.rs |         if self.entities.len() > MAX_ENTITIES { |         if false {
 normal_uv_is_left_untouched | src/engine/props.rs |             if m.verts.is_empty() || (u1 - u0) > 1e-3 || (v1 - v0) > 1e-3 { |             if m.verts.is_empty() {
-replay_lands_on_the_supporting_box_top | src/engine/game/net.rs |         pos[1] = standing_y(pos, bodies, PLAYER_STEP_UP); |         pos[1] = pos[1];
-duplicate_or_stale_input_seq_is_dropped | src/engine/game/net.rs |     if newer { |     if true {
+replay_lands_on_the_supporting_box_top | src/game/game/net.rs |         pos[1] = standing_y(pos, bodies, PLAYER_STEP_UP); |         pos[1] = pos[1];
+duplicate_or_stale_input_seq_is_dropped | src/game/game/net.rs |     if newer { |     if true {
 editor_panel_highlights_exactly_one_selected_row | src/engine/editor.rs |         if is_sel { |         if false { | all
-decimation_preserves_effective_time | src/engine/game/ai_util.rs |         AI_FAR_DECIMATE as f32 |         1.0
+decimation_preserves_effective_time | src/game/game/ai_util.rs |         AI_FAR_DECIMATE as f32 |         1.0
 editor_panel_draws_a_row_per_entity | src/engine/editor.rs |     for id in rows[wstart..wend].iter().copied() { |     for id in rows[wstart..wstart].iter().copied() {
 marker_skin_has_no_brick_center_tone_step | src/engine/procedural.rs |     let col = ((u * SKIN_BRICK_COLS + off).floor() as i32).rem_euclid(cols); |     let col = ((u * 8.0 + off).floor() as i32).rem_euclid(cols);
 first_frame_resets_the_sampling_window | src/perf_log.rs |         if self.frames == 1 { |         if false {
 tick_does_not_accumulate_before_companies_exist | src/game/ai_command.rs |         if self.companies.is_empty() { |         if false && self.companies.is_empty() {
 box_triangles_are_all_outward_facing | src/engine/ray_tracer.rs |         idx[(f * 6 + 1) as usize] = b + 1; |         idx[(f * 6 + 1) as usize] = b + 2;
-burst_fire_respects_the_fire_cooldown | src/engine/game/weapons.rs |         if self.fire_cooldown > 0.0 { |         if false { | all
-replay_step_up_matches_the_player | src/engine/game/net.rs | const PLAYER_STEP_UP: f32 = 0.45; | const PLAYER_STEP_UP: f32 = 0.3; | all
-rain_fills_the_weather_channel | src/engine/game/view.rs |         let wet = if self.rain && !crate::syscfg::flag("RV3D_NO_WET") { 1.0 } else { 0.0 }; |         let wet = 0.0;
-advance_level_keeps_the_next_level_number | src/engine/game/session.rs |                 self.start_run_at((self.level_idx + 1) as u32); |                 self.start_run_at(0 as u32);
-stance_toggle_syncs_physics_eye_height | src/engine/game/player.rs |         self.player_body.eye_height = next.eye_height(); |         self.player_body.eye_height = self.player_body.eye_height; | all
-start_run_resets_stance_sprint_heal_and_consumables | src/engine/game/session.rs |         self.stance = Stance::Standing; |         self.stance = Stance::Prone;
-a_npc_killed_this_frame_does_not_return_fire | src/engine/game/npc_ai.rs |             if self.npcs[i].hp <= 0.0 || self.npcs[t].hp <= 0.0 { |             if false {
-objective_victory_sets_a_visible_banner | src/engine/game/session.rs |                     "VICTORY — 关卡目标达成（按 R 重开）".to_string() |                     "关卡目标达成（按 R 重开）".to_string()
+burst_fire_respects_the_fire_cooldown | src/game/game/weapons.rs |         if self.fire_cooldown > 0.0 { |         if false { | all
+replay_step_up_matches_the_player | src/game/game/net.rs | const PLAYER_STEP_UP: f32 = 0.45; | const PLAYER_STEP_UP: f32 = 0.3; | all
+rain_fills_the_weather_channel | src/game/game/view.rs |         let wet = if self.rain && !crate::syscfg::flag("RV3D_NO_WET") { 1.0 } else { 0.0 }; |         let wet = 0.0;
+advance_level_keeps_the_next_level_number | src/game/game/session.rs |                 self.start_run_at((self.level_idx + 1) as u32); |                 self.start_run_at(0 as u32);
+stance_toggle_syncs_physics_eye_height | src/game/game/player.rs |         self.player_body.eye_height = next.eye_height(); |         self.player_body.eye_height = self.player_body.eye_height; | all
+start_run_resets_stance_sprint_heal_and_consumables | src/game/game/session.rs |         self.stance = Stance::Standing; |         self.stance = Stance::Prone;
+a_npc_killed_this_frame_does_not_return_fire | src/game/game/npc_ai.rs |             if self.npcs[i].hp <= 0.0 || self.npcs[t].hp <= 0.0 { |             if false {
+objective_victory_sets_a_visible_banner | src/game/game/session.rs |                     "VICTORY — 关卡目标达成（按 R 重开）".to_string() |                     "关卡目标达成（按 R 重开）".to_string()
 facing_points_at_the_nearest_street | src/game/city.rs |         } else if cz - fz >= 0.0 { |         } else if cz - fz < 0.0 {
 intersections_have_downloaded_street_furniture | src/game/city.rs |             if (k + m).rem_euclid(3) != 0 { |             if true {
 placement_guard_rejects_points_inside_footprints | src/game/city.rs |     !footprints.iter().any(|&(ox, oz, ohw, ohd)| { |     footprints.iter().any(|&(ox, oz, ohw, ohd)| {
 low_sun_is_warmer_and_dimmer | src/engine/lighting.rs |     (warm.lerp(noon, t), 0.62 + 0.38 * t) |     (warm.lerp(noon, t), 0.62 + 0.38 * t * 0.0 + 0.0 * t)
-switching_weapon_clears_previous_cooldown_and_heat | src/engine/game/weapons.rs |             self.fire_cooldown = 0.0; |             self.fire_cooldown = 1.0;
+switching_weapon_clears_previous_cooldown_and_heat | src/game/game/weapons.rs |             self.fire_cooldown = 0.0; |             self.fire_cooldown = 1.0;
 mix_is_soft_limited | src/audio.rs |         *x = soft_limit(*x); |         *x = *x; | all
 mixer_multiplies_master_and_channel_volume | src/audio.rs |                 * self.channels.get(v.channel) |                 + self.channels.get(v.channel)
 release_stage_decays_with_the_nominal_time_constant | src/audio.rs | let step = (-k * dt).exp(); | let step = (-k * self.elapsed).exp(); | all
@@ -109,19 +109,19 @@ ground_field_skips_hills_and_keeps_double_density | src/engine/renderer/geometry
 ssao_push_declares_contact_shadow_fields | build.rs |     aux2: vec4<f32>, |     aux2x: vec4<f32>,
 structural_markers_are_not_skipped_wholesale | src/app_render.rs |         crate::syscfg::flag("RV3D_CITY_CHUNKS") |         true
 music_synth_time_stays_accurate_after_hours | src/audio.rs |         self.time_secs += frames as f64 * (1.0 / self.sample_rate as f64); |         self.time_secs = frames as f64 * (1.0 / self.sample_rate as f64);
-point_blank_shot_inside_the_hit_sphere_registers_a_hit | src/engine/game/weapons.rs |             if t < 0.0 { |             if t <= 0.0 {
+point_blank_shot_inside_the_hit_sphere_registers_a_hit | src/game/game/weapons.rs |             if t < 0.0 { |             if t <= 0.0 {
 cpu_pose_chain_matches_hand_computed_displacements | src/engine/anim.rs | for ch in channels { | for ch in channels.iter().take(0) { | all
 glb_animation_channel_parses_and_samples_midpoint | src/engine/anim.rs |             let times = crate::engine::skin::read_acc_f32(&json, bin, in_acc as usize, 1)?; |             let times = crate::engine::skin::read_acc_f32(&json, bin, in_acc as usize + 9999, 1)?;
-net_player_in_front_of_a_wall_still_takes_the_hit | src/engine/game/weapons.rs |             for (idx, q) in self.net_players.iter().enumerate() { |             for (idx, q) in self.net_players.iter().enumerate().take(0) {
+net_player_in_front_of_a_wall_still_takes_the_hit | src/game/game/weapons.rs |             for (idx, q) in self.net_players.iter().enumerate() { |             for (idx, q) in self.net_players.iter().enumerate().take(0) {
 begin_and_update_drag_move_the_entity_along_the_handle | src/engine/editor.rs | translation: moved, | translation: local.translation,
 production_part_keeps_code_after_a_mid_file_test_item | src/engine/asset_source.rs |             if let Some(attr_len) = cfg_test_attr_at(bytes, i) { |             if let Some(attr_len) = cfg_test_attr_at(bytes, i).filter(|_| false) {
 removed_gun_glbs_use_their_own_procedural_mesh | src/app_gun.rs |         } else if crate::engine::guns::has_procedural_mesh(key) { |         } else if false && crate::engine::guns::has_procedural_mesh(key) {
 amd_dual_ccd_split_uses_physical_cores | src/engine/cpu.rs |     Some((sorted[..half].to_vec(), sorted[half..].to_vec())) |     Some((sorted[..0].to_vec(), sorted[0..].to_vec()))
-flashlight_toggle_respects_battery | src/engine/game/view.rs |         } else if self.battery > 0.02 { |         } else if true {
-night_vision_factor_reads_map_sun | src/engine/game/view.rs | let sun_env = super::lighting::sun_from_env().or_else(|| { | let sun_env = super::lighting::sun_from_env().or_else(|| { if true { return None; } | all
-remote_bullet_can_hit_players | src/engine/game/weapons.rs |         let player_bullet = p.from_player() || p.remote_owner().is_some(); |         let player_bullet = p.from_player();
-projectile_pileup_is_capped | src/engine/game/weapons.rs |             self.projectiles.remove(0); |             let _ = 0;
-battery_recharges_inside_objective_radius | src/engine/game/view.rs |         let inside = self.obj_state.as_ref().is_some_and(|o| { |         let inside = true || self.obj_state.as_ref().is_some_and(|o| {
+flashlight_toggle_respects_battery | src/game/game/view.rs |         } else if self.battery > 0.02 { |         } else if true {
+night_vision_factor_reads_map_sun | src/game/game/view.rs | let sun_env = super::lighting::sun_from_env().or_else(|| { | let sun_env = super::lighting::sun_from_env().or_else(|| { if true { return None; } | all
+remote_bullet_can_hit_players | src/game/game/weapons.rs |         let player_bullet = p.from_player() || p.remote_owner().is_some(); |         let player_bullet = p.from_player();
+projectile_pileup_is_capped | src/game/game/weapons.rs |             self.projectiles.remove(0); |             let _ = 0;
+battery_recharges_inside_objective_radius | src/game/game/view.rs |         let inside = self.obj_state.as_ref().is_some_and(|o| { |         let inside = true || self.obj_state.as_ref().is_some_and(|o| {
 flashlight_sits_ahead_of_the_camera | src/engine/lighting.rs |     [cam[0] + fwd[0] * 1.5, cam[1] - 0.15, cam[2] + fwd[2] * 1.5] |     [cam[0], cam[1], cam[2]]
 battery_drains_and_recharges | src/engine/lighting.rs |         (b - dt / on_secs.max(1.0)).max(0.0) |         b
 flashlight_dims_with_battery | src/engine/lighting.rs |     (0.25 + 0.75 * b.sqrt(), 8.0 + 6.0 * b) |     (1.0, 14.0)
@@ -141,11 +141,11 @@ scene_toml_rejects_dangling_parent | src/engine/scene_io.rs |             .ok_or
 untextured_model_is_left_untouched_and_keeps_the_feature_bit_clear | src/engine/tex_atlas.rs |         return Ok((mesh, 0)); |         return Ok((mesh, FEATURE_AUTHORED_TEX));
 plugin_systems_run_in_phase_order | src/engine/plugin.rs |         Phase::PreUpdate, |         Phase::PreRender,
 plugin_command_lookup_is_by_name_and_reports_failures | src/engine/plugin.rs |             .find(|c| c.name == name) |             .next()
-torch_picks_the_nearest_alive_enemy | src/engine/game/view.rs |             .filter(|n| n.hp > 0.0) |             .filter(|_n| true)
-net_spawn_points_are_spread_around_the_base | src/engine/game/net.rs |         let r = 3.0 + (id % 12) as f32 * 0.32; |         let r = 0.0;
+torch_picks_the_nearest_alive_enemy | src/game/game/view.rs |             .filter(|n| n.hp > 0.0) |             .filter(|_n| true)
+net_spawn_points_are_spread_around_the_base | src/game/game/net.rs |         let r = 3.0 + (id % 12) as f32 * 0.32; |         let r = 0.0;
 client_socket_is_connected_to_the_server | src/net.rs |         let connected = match socket.connect(server_addr) { |         let connected = match Ok::<(), std::io::Error>(()) {
 nat_punch_exchanges_between_two_clients | src/net.rs |                         self.punch_ok += 1; |                         self.punch_ok += 0; | all
-remote_player_fire_does_not_touch_the_host_weapon_state | src/engine/game/weapons.rs |         let p = Projectile::new( |         self.fire_cooldown = 1.0; let p = Projectile::new(
+remote_player_fire_does_not_touch_the_host_weapon_state | src/game/game/weapons.rs |         let p = Projectile::new( |         self.fire_cooldown = 1.0; let p = Projectile::new(
 scene_rejects_cycles | src/engine/scene.rs |                 if c == child { |                 if false {
 
 # ── 手工注入（清单格式无法表达"追加一行"，命令记在此处）──
@@ -155,7 +155,7 @@ scene_rejects_cycles | src/engine/scene.rs |                 if c == child { |  
 #   验证后：git checkout -- src/engine/renderer/gpu_layout.rs
 gizmo_mouse_drag_moves_along_the_picked_axis | src/engine/gizmo.rs |     let axis = pick_axis_at_screen(entity, view, from_ndc.0, from_ndc.1)?; |     let axis = Axis::X;
 ai_roundtrip_matches_every_field_of_every_entity | src/engine/scene_io.rs |         if let Some(m) = fresh.mesh_of(*old) { |         if let Some(m) = fresh.mesh_of(*old).filter(|_| false) {
-destructible_cover_blocks_the_blast_that_destroys_it | src/engine/game/projectiles.rs |                 self.damage_obstacle(i, damage * fall * EXPLOSION_OBSTACLE_FACTOR); |                 let _ = (i, damage, fall);
+destructible_cover_blocks_the_blast_that_destroys_it | src/game/game/projectiles.rs |                 self.damage_obstacle(i, damage * fall * EXPLOSION_OBSTACLE_FACTOR); |                 let _ = (i, damage, fall);
 ai_command_chain_spawn_drag_save_load_roundtrips | src/engine/plugin.rs |             ctx.selection = Some(id); |             let _ = id; | all
 
 ground_mid_detail_has_its_own_feature_bit | build.rs | if (mid_fade > 0.001 && (feature_bits & 128u) != 0u) { | if (mid_fade > 0.001) {
@@ -215,7 +215,7 @@ asset_reload_gates_edit_mode_updates_buffers_and_preserves_old_on_failure | src/
 # ── 2026-12-07 第 11 批（SPV 清单 / 世界环境 / Gizmo 吸附 / 仿真控制）──
 spv_check_detects_manifest_drift_and_missing_manifest_as_distinct_states | tools/judge_audit.py |     if spv_rc == 1:  # spv_gate_check |     if False:
 scene_env_roundtrips_bitwise_undoes_and_changes_dump_hash | src/engine/scene_io.rs |     if let Some(env) = scene.env().filter(|_| true) { // dump_env_global |     if let Some(env) = scene.env().filter(|_| false) {
-env_settings_propagate_to_light_uniform_and_default_stays_zero | src/engine/game/view.rs |         lu.env_params = glam::Vec4::new(env.fog_density - 1.0, env.exposure - 1.0, 0.0, 0.0);  // env_uniform_write |         lu.env_params = glam::Vec4::ZERO;
+env_settings_propagate_to_light_uniform_and_default_stays_zero | src/game/game/view.rs |         lu.env_params = glam::Vec4::new(env.fog_density - 1.0, env.exposure - 1.0, 0.0, 0.0);  // env_uniform_write |         lu.env_params = glam::Vec4::ZERO;
 snap_nudge_and_drag_align_translation_and_rotation_and_dump_state | src/engine/plugin.rs |                 let snapped = crate::engine::gizmo::snap_vec3(local.translation + delta_vec, ctx.scene.snap_grid()); // snap_nudge_gate |                 let snapped = local.translation + delta_vec;
 sim_pause_step_and_time_scale_control_animation_playback | src/engine/mode.rs |         if self.paused { // sim_pause_gate |         if false {
 # sim.step 多推 1 帧注入（别名 _dt 让判据明确变红）
@@ -341,10 +341,12 @@ npc_state_lives_in_world_and_engine_core_imports_it_from_there | src/engine/anim
 # ── 2026-12-29 第 41 批（E4：街道常量/ground_zone 提到 engine::world）──
 procedural_reads_city_layout_from_world_not_city | src/engine/procedural.rs |             let fx = (x / crate::engine::world::STREET_EVERY).round(); |             let fx = (x / crate::game::city::STREET_EVERY).round();
 # ── 2026-12-29 第 42 批（E4：city 迁到 crate::game）──
-city_lives_in_game_layer_and_session_loads_it_by_new_path | src/engine/game/session.rs |                 self.map = crate::game::city::generate_city(); |                 self.map = crate::game::city::generate_city_with_set(crate::engine::props::PropSet::default());
+city_lives_in_game_layer_and_session_loads_it_by_new_path | src/game/game/session.rs |                 self.map = crate::game::city::generate_city(); |                 self.map = crate::game::city::generate_city_with_set(crate::engine::props::PropSet::default());
 # ── 2026-12-29 第 43 批（E4：ai + ai_command 迁到 crate::game）──
 ai_lives_in_game_layer_and_team_state_work_from_new_path | src/game/ai.rs |             Team::Red => Team::Blue, |             Team::Red => Team::Red,
 # ── 2026-12-29 第 44 批（E4：weapons + weapon_data 迁到 crate::game）──
 weapons_and_weapon_data_live_in_game_and_fields_work_from_new_path | src/game/weapons.rs | pub const GRENADE_FUSE_MIN: f32 = 1.5; | pub const GRENADE_FUSE_MIN: f32 = 1.4;
 # ── 2026-12-29 第 45 批（E4：map 迁到 crate::game）──
 map_lives_in_game_layer_and_parses_toml_from_new_path | src/game/map.rs |         self.current.sun |         None
+# ── 2026-12-29 第 46 批（E4 收尾：game 运行时迁到 crate::game::game）──
+game_runtime_lives_in_game_layer_and_grid_roundtrip_works | src/game/game/map_util.rs |     let x = (g.x as f32 + 0.5) * GRID_CELL - GRID_HALF; |     let x = 0.0;

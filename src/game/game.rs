@@ -14,24 +14,24 @@ use crate::net::{
     Client, NetworkMessage, NetInput, NpcSnapshot, PlayerState, Server, CLIENT_TIMEOUT,
     SERVER_TIMEOUT,
 };
-use super::camera::{Camera, CameraMode};
+use crate::engine::camera::{Camera, CameraMode};
 use crate::game::ai::{
     ambush_goal, angle_diff, find_cover_points, find_cover_shielding, find_path, flank_goal,
     pick_tactic, role_for, should_charge, wave_profile, yaw_to_target, zigzag_offset, GridMap,
     GridPos, NpcPerception, NpcState, NpcStateMachine, TacticalRole, Tactic, Team, WaveKind,
 };
-use super::physics::{self, Body, CollisionEvent, CollisionListener, PlayerBody, Vec3 as Pv};
-use super::geom::Shape;
-use super::renderer::terrain_height_at;
+use crate::engine::physics::{self, Body, CollisionEvent, CollisionListener, PlayerBody, Vec3 as Pv};
+use crate::engine::geom::Shape;
+use crate::engine::renderer::terrain_height_at;
 // 子模块里写的是 `super::lighting::…`（这段代码原来就在 game.rs，`super` 指 engine）；
 // 下沉一层后 `super` 变成 game ⇒ 这里再导出一份，让**搬走的字节保持原样**
 // （判据 tools/refactor_move_check.py 因此不需要为它加归一化；renderer.rs 有同款说明）。
-pub(crate) use super::lighting;
+pub(crate) use crate::engine::lighting;
 // 自由函数搬进子模块后，外部路径靠这条再导出维持不变（renderer.rs 同款做法）。
 pub(crate) use ai_util::*;
 pub(crate) use map_util::*;
 pub(crate) use diag::*;
-use super::window::{WINDOW_HEIGHT, WINDOW_WIDTH};
+use crate::engine::window::{WINDOW_HEIGHT, WINDOW_WIDTH};
 use crate::game::weapon_data::{build_firearm, ALL_WEAPONS};
 use crate::game::weapons::{Grenade, Projectile, WeaponRack, GRENADE_FUSE_MAX, GRENADE_FUSE_MIN, GRENADE_SPEED};
 use crate::ui::HudState;
@@ -392,7 +392,7 @@ const CELL_BLOCK_LONG_EXTENT_M: f32 = GRID_CELL * 2.0;
 
 
 // 世界几何的类型已提到 `engine::world`（引擎化 P1a）。这里只是**再导出**，
-// 让既有的 `crate::engine::game::{MapObstacle, ObstacleKind}` 路径继续可用。
+// 让既有的 `crate::game::game::{MapObstacle, ObstacleKind}` 路径继续可用。
 pub use crate::engine::world::{MapObstacle, ObstacleKind};
 
 /// 程序化关卡布局：确定性（种子 = 关卡号），障碍全部位于中央安全环带之外

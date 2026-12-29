@@ -31,7 +31,7 @@ impl GameApp {
     }
 
     fn snapshot_npc_anim_inputs(
-        game: &crate::engine::game::Game,
+        game: &crate::game::game::Game,
     ) -> (Vec<(usize, crate::game::ai::NpcState)>, Vec<String>) {
         let npc_states = game
             .npcs
@@ -899,7 +899,7 @@ impl GameApp {
         let dir = self.camera.forward();
         let mut fired = 0u32;
         match self.game.fire_mode() {
-            crate::engine::game::FireMode::Semi => {
+            crate::game::game::FireMode::Semi => {
                 if self.fire_edge {
                     let ok = self
                         .game
@@ -910,7 +910,7 @@ impl GameApp {
                     }
                 }
             }
-            crate::engine::game::FireMode::Burst2 | crate::engine::game::FireMode::Burst3 => {
+            crate::game::game::FireMode::Burst2 | crate::game::game::FireMode::Burst3 => {
                 if self.fire_edge {
                     // 发数由档位决定（双发=2 / 三连发=3），共用同一条连打路径
                     fired = self.game.fire_burst_player(
@@ -923,7 +923,7 @@ impl GameApp {
                     }
                 }
             }
-            crate::engine::game::FireMode::Auto => {
+            crate::game::game::FireMode::Auto => {
                 if self.fire_requested {
                     let ok = self
                         .game
@@ -1035,7 +1035,7 @@ impl GameApp {
         // 再算误差），1 Hz 的回报让每轮 0.5s 的闭环经常读到同一行 ⇒ 重复注入 ⇒ 过冲/假收敛。
         // 同频到 10 Hz 之后，闭环才真的闭合。判据见 `game::diagnostic_period_secs` 的文档。
         if self.last_cam_log.elapsed().as_secs_f32()
-            >= crate::engine::game::diagnostic_period_secs()
+            >= crate::game::game::diagnostic_period_secs()
         {
             let (yaw, pitch, dist) = self.camera.orbit_params();
             // `spread` = 腰射准星扩散（第⑤条）。打在这里是为了**能脱离截图做验收** ——
@@ -1118,7 +1118,7 @@ impl GameApp {
     }
 
     /// 挑一个沿相机→NPC 线段全程可站立且无遮挡的正交观察偏置 `(dx, dz, yaw_deg)`。
-    fn best_npc_vantage(game: &crate::engine::game::Game, pos: [f32; 3]) -> (f32, f32, f32) {
+    fn best_npc_vantage(game: &crate::game::game::Game, pos: [f32; 3]) -> (f32, f32, f32) {
         const DIRS: [(f32, f32, f32); 4] = [
             (0.0, 4.0, 0.0),
             (0.0, -4.0, 180.0),

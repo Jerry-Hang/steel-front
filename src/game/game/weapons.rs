@@ -803,7 +803,7 @@ impl Game {
             if i == idx {
                 continue;
             }
-            crate::engine::game::map_util::block_obstacle_cells(&mut self.grid, other);
+            crate::game::game::map_util::block_obstacle_cells(&mut self.grid, other);
         }
         log::info!(
             "obstacle: #{} {:?} destroyed at ({:.1}, {:.1})",

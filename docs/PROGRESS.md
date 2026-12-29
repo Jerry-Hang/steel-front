@@ -8975,3 +8975,29 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   注入 `src/game/map.rs` 里 `self.current.sun` → `None` 实跑 RED 已登记。
 - 门禁：build 0 警告；test 1214 lib + 1 rdv；claim 290/292；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,499 B。
+
+### 2026-12-29 第 46 批：E4 分层收尾完成——`game` 运行时迁到 `crate::game::game`
+
+- **迁移**：`git mv src/engine/game.rs src/game/game.rs`、`git mv src/engine/game src/game/game`（14 个子模块
+  含 `session/net/npc_ai/view/waves/diag/ai_util/collisions/player/tests...`）；`src/game/mod.rs` 加
+  `pub mod game;`（6 个玩法模块全部就位）；`src/engine/mod.rs` 去掉 `pub mod game;`。
+- **引用改道**：
+  - `crate::engine::game` → `crate::game::game`（17 个文件、27 处）；`app_render.rs` 的 `engine::game::`
+    4 处改 `crate::game::game::`；`lib.rs` 的 `use engine::game::{Game, GameState}` 改 `crate::game::game`；
+  - `src/game/game.rs` 顶部 `use super::{camera, physics, geom, renderer, window}` 与 `pub(crate) use
+    super::lighting` → `crate::engine::*`（子模块里的 `super::lighting` 靠 game.rs 的再导出继续可用）；
+  - `src/engine/world.rs` 注释里的历史路径改写，避免触发 `crate::game::` 守门；
+  - `tools/injections.txt` 26 条 `src/engine/game` 路径改 `src/game/game`。
+- **相对路径修复**：`procedural.rs` 的 3 处 `include_str!("game/view.rs")` → `../game/game/view.rs`；
+  `src/game/mod.rs` 的 `../engine/game/session.rs` → `game/session.rs`；`audio_out.rs` 的
+  `engine/game/session.rs` → `game/game/session.rs`。
+- **守门升级**：`engine_core_does_not_reference_game_layer` 删除 `legacy_gameplay` 排除表，改为**全 engine
+  生产代码硬零**（仍截掉 `#[cfg(test)]\nmod` 之前的测试段，测试可构造 Game 夹具）；迁移事实断言扩到
+  8 个模块声明（objective/city/ai/ai_command/weapons/weapon_data/map/game 都不得回 engine）。
+- **判据** `game_runtime_lives_in_game_layer_and_grid_roundtrip_works`：新旧文件/目录位置、模块声明、
+  `world_to_grid(0,0)==(64,64)`、越界夹到 `(0,127)`、`grid_to_world(64,64)==(2,2)`、`GameState::Playing`；
+  注入 `map_util.rs` 的 `let x = (g.x as f32 + 0.5) * GRID_CELL - GRID_HALF;` → `let x = 0.0;` 实跑 RED 已登记。
+- **结果**：`src/engine/` 里不再有玩法模块；分层 `core ← engine ← {editor, game} ← app / aipc` 达成，
+  engine 生产代码对 `crate::game::` 引用 = 0（硬零，无排除表）。
+- 门禁：build 0 警告；test 1215 lib + 1 rdv；claim 291/293；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,4xx B。

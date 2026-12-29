@@ -100,7 +100,7 @@ use winit::{
 };
 
 use engine::camera::{Camera, CameraMode, KeyState};
-use engine::game::{Game, GameState};
+use crate::game::game::{Game, GameState};
 use engine::renderer::Renderer;
 use engine::window;
 use net::{Client, Server};

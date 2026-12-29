@@ -9,7 +9,10 @@
 //! - ✅ `ai` + `ai_command`（第 43 批）：寻路 / 状态机 / 战术 / 连排班指挥（`NpcState` 在 `engine::world`）；
 //! - ✅ `weapons` + `weapon_data`（第 44 批）：武器状态机 / 投射物 / 手榴弹 / 枪械规格表；
 //! - ✅ `map`（第 45 批）：手写 TOML 关卡解析 / `MapManager` 加载（`assets/maps/*.toml`）；
-//! - 待迁：`game`（运行时中枢，`engine/game.rs` + `engine/game/**`）。
+//! - ✅ `game`（第 46 批）：运行时中枢（`crate::game::game`，原 `engine/game.rs` + `engine/game/**`）。
+//!
+//! E4 迁出完毕：engine 目录不再有任何玩法模块；守门 `engine_core_does_not_reference_game_layer`
+//! 已改为**全 engine 生产代码硬零**（不再有排除表）。
 //!
 //! ⚠️ 迁出前先解掉 engine 核心对它们的引用（当前已知：`procedural` → `city` 的街道常量 /
 //! 地面分区，`anim` / `plugin` → `ai::NpcState`）—— 那些共享类型要先提到 engine 的中性模块
@@ -18,6 +21,7 @@
 pub mod ai;
 pub mod ai_command;
 pub mod city;
+pub mod game;
 pub mod map;
 pub mod objective;
 pub mod weapon_data;
@@ -25,10 +29,9 @@ pub mod weapons;
 
 #[cfg(test)]
 mod layering_tests {
-    /// E4 分层守门：engine 核心（**排除尚未迁出的玩法文件**）的**生产代码**不许引用 `crate::game::`。
+    /// E4 分层守门：engine 的**生产代码**不许引用 `crate::game::`（E4 迁出完毕后**无排除表**，硬零）。
     ///
-    /// 为什么要"排除"：`engine/game.rs` 等还在 engine 目录里，它们引用 `crate::game::objective`
-    /// 是迁移过渡期的合法现状；等它们也搬走，排除表逐项变空，这条最终变成全 engine 的硬零。
+    /// 单测模块允许依赖玩法层（例如 plugin 的 AIPC 测试构造 Game 夹具），故只扫生产代码。
     ///
     /// 反向验证：把 `src/engine/scene.rs` 里 `use glam::{Mat4, Quat, Vec3};` 改成
     /// `use crate::game::objective;` ⇒ 本判据红。
@@ -48,10 +51,6 @@ mod layering_tests {
                 }
             }
         }
-        // 尚未迁出的只剩 `game` 运行时本身（engine/game.rs + engine/game/**）。
-        fn legacy_gameplay(rel: &str) -> bool {
-            rel == "game.rs" || rel.starts_with("game/")
-        }
         let root = std::path::Path::new("src/engine");
         let mut files = Vec::new();
         walk(root, root, &mut files);
@@ -59,9 +58,6 @@ mod layering_tests {
         let mut scanned = 0usize;
         let mut hits = Vec::new();
         for rel in &files {
-            if legacy_gameplay(rel) {
-                continue;
-            }
             let Ok(text) = std::fs::read_to_string(root.join(rel)) else {
                 continue;
             };
@@ -83,12 +79,23 @@ mod layering_tests {
              或在 engine 侧定义中性类型（方向只能是 game → engine）"
         );
 
-        // 迁移事实：objective 已不在 engine 声明
+        // 迁移事实：玩法模块都已不在 engine 声明
         let em = include_str!("../engine/mod.rs");
-        assert!(
-            !em.contains("pub mod objective;"),
-            "objective 又回到 engine 模块树了（应只在 src/game/mod.rs 声明）"
-        );
+        for decl in [
+            "pub mod objective;",
+            "pub mod city;",
+            "pub mod ai;",
+            "pub mod ai_command;",
+            "pub mod weapons;",
+            "pub mod weapon_data;",
+            "pub mod map;",
+            "pub mod game;",
+        ] {
+            assert!(
+                !em.contains(decl),
+                "{decl} 又回到 engine 模块树了（应只在 src/game/mod.rs 声明）"
+            );
+        }
     }
 
     /// 第 40 批（E4）：`NpcState` 唯一声明在 `engine::world`，`ai` 只是再导出；engine 核心的
@@ -186,7 +193,7 @@ mod layering_tests {
         assert!(!em.contains("pub mod city;"), "engine 模块树又声明了 city");
         let gm = std::fs::read_to_string("src/game/mod.rs").expect("读不到 src/game/mod.rs");
         assert!(gm.contains("pub mod city;"), "game/mod.rs 没有声明 city");
-        let sess = include_str!("../engine/game/session.rs");
+        let sess = include_str!("game/session.rs");
         assert!(
             sess.contains("self.map = crate::game::city::generate_city();"),
             "session.rs 加载关卡时没有走 crate::game::city::generate_city()"
@@ -322,5 +329,45 @@ mod layering_tests {
             list.iter().any(|p| p.ends_with("street_fight.toml")),
             "关卡列表里没有 street_fight.toml：{list:?}"
         );
+    }
+
+    /// 第 46 批（E4 收尾）：`game` 运行时已迁到 `crate::game::game`（engine 不再声明任何玩法模块）；
+    /// 新路径下的 `world_to_grid` / `grid_to_world` 网格换算照常工作。
+    ///
+    /// 反向验证：把 `src/game/game/map_util.rs` 里 grid_to_world 的
+    /// `let x = (g.x as f32 + 0.5) * GRID_CELL - GRID_HALF;` 改成 `let x = 0.0;` ⇒ 换算断言红。
+    #[test]
+    fn game_runtime_lives_in_game_layer_and_grid_roundtrip_works() {
+        use crate::game::game::{grid_to_world, world_to_grid, GameState};
+        assert!(
+            std::path::Path::new("src/game/game.rs").is_file(),
+            "src/game/game.rs 不存在"
+        );
+        assert!(
+            std::path::Path::new("src/game/game/session.rs").is_file(),
+            "src/game/game/session.rs 不存在"
+        );
+        assert!(
+            !std::path::Path::new("src/engine/game.rs").exists(),
+            "src/engine/game.rs 还在"
+        );
+        assert!(
+            !std::path::Path::new("src/engine/game").exists(),
+            "src/engine/game/ 目录还在"
+        );
+        let em = include_str!("../engine/mod.rs");
+        assert!(!em.contains("pub mod game;"), "engine 模块树又声明了 game");
+        let gm = std::fs::read_to_string("src/game/mod.rs").expect("读不到 src/game/mod.rs");
+        assert!(gm.contains("pub mod game;"), "game/mod.rs 没有声明 game 子模块");
+        let g = world_to_grid(0.0, 0.0);
+        assert_eq!((g.x, g.y), (64, 64), "原点应落网格 (64,64)");
+        let far = world_to_grid(-1000.0, 1000.0);
+        assert_eq!((far.x, far.y), (0, 127), "越界坐标应夹到网格边缘");
+        let (x, z) = grid_to_world(g);
+        assert!(
+            (x - 2.0).abs() < 1e-3 && (z - 2.0).abs() < 1e-3,
+            "格 (64,64) 中心应为 (2,2)，实际 ({x},{z})"
+        );
+        let _ = GameState::Playing;
     }
 }

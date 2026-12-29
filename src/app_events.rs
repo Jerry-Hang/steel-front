@@ -11,7 +11,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window};
 
 use crate::engine::camera::CameraMode;
-use crate::engine::game::GameState;
+use crate::game::game::GameState;
 use crate::engine::renderer::Renderer;
 use crate::ui::{BindingAction, KeyBindings, RESOLUTIONS};
 use crate::{

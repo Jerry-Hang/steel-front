@@ -292,7 +292,7 @@ impl Army {
     /// 指挥节拍：每 0.5s 重新评估军情并下发命令（由 game.rs 在 update_ai 内调用）
     pub fn update(
         &mut self,
-        npcs: &[crate::engine::game::Npc],
+        npcs: &[crate::game::game::Npc],
         _grid: &GridMap,
         dt: f32,
         own_dead: u32,
@@ -500,7 +500,7 @@ impl Army {
     }
 }
 
-fn npc_state(npcs: &[crate::engine::game::Npc], id: usize) -> StateKind {
+fn npc_state(npcs: &[crate::game::game::Npc], id: usize) -> StateKind {
     match npcs.iter().find(|n| n.id == id).map(|n| n.state_machine.state()) {
         Some(crate::game::ai::NpcState::Attack) | Some(crate::game::ai::NpcState::Chase) => {
             StateKind::Combat

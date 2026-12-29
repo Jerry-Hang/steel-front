@@ -311,7 +311,7 @@ impl GameApp {
         let sprint = self.gun_sway.sprint;
         anchor.y -= GUN_SPRINT_DROP_M * sprint * screen_gain;
         // ⑥ 换弹动作（2026-09-26 补）：包络中点最大、两端为 0（见 `reload_envelope` 的测试）
-        let reload = crate::engine::game::reload_envelope(
+        let reload = crate::game::game::reload_envelope(
             1.0 - self.game.hud.reload_progress,
         );
         anchor.y -= GUN_RELOAD_DROP_M * reload * screen_gain;

@@ -3,7 +3,7 @@
 // 原样保留 `#[cfg(target_os = "android")]` 门控 —— 桌面构建里这个 impl 整块不参与编译，
 // 所以 `touch_move`/`touch_fire` 这些字段在桌面上本来就不存在（漏掉 cfg 会报 no field）。
 #[cfg(target_os = "android")]
-use crate::engine::game::GameState;
+use crate::game::game::GameState;
 #[cfg(target_os = "android")]
 use crate::GameApp;
 

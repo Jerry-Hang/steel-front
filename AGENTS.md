@@ -71,11 +71,11 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   （每帧系统与编辑器行走注册表 `add_system`/`add_editor_row`，引擎真的在调）。清单读取用 `std::fs` 并已进
   `ALLOWED_STD_FS_READS`（不在 `assets/**`；Android 无此目录 ⇒ 空清单 = 默认启用）。
 - **分层**：`core ← engine ← {editor, game} ← app / aipc`；判据
-  `engine_layer_does_not_grow_game_dependencies`（renderer→玩法 = 0）、`engine_core_does_not_reference_game_layer`（`objective`/`city`/`ai`/`weapons`/`map`→`game`；`NpcState`/街道→`world`）。
+  `engine_layer_does_not_grow_game_dependencies`（renderer→玩法 = 0）、`engine_core_does_not_reference_game_layer`（E4 ✅：engine 生产代码对 `crate::game::` 硬零，无排除表）。
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 290 / 共 292**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 291 / 共 293**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -86,7 +86,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 | 文件 | 行数 | 职责 |
 |---|---|---|
 | `engine/renderer.rs` + `renderer/*.rs` | 1405 + 22 子模块 | 模块根 = `Renderer` + 类型/常量 + 子模块声明（`pub(crate) use …::*;` 再导出）。**改 pipeline/shader/swapchain 先跑冒烟验 VUID** |
-| `engine/game.rs` + `game/*.rs` | 1141 + 14 子模块 | 模块根同上；renderer/game 两树共 36 文件，非测试文件最大 1707 行（`tests_geom.rs` 4339 行为测试）。细分见 `docs/refactor-plan.md`；`tests_support.rs` 是「扫子树」判据入口 |
+| `game/game.rs` + `game/game/*.rs` | 1141 + 14 子模块 | 模块根同上；renderer/game 两树共 36 文件，非测试文件最大 1707 行（`tests_geom.rs` 4339 行为测试）。细分见 `docs/refactor-plan.md`；`tests_support.rs` 是「扫子树」判据入口 |
 | `lib.rs` | 1062 | GameApp + 事件循环 + 输入 + 枪模姿态。🔴 Android 的 `android_main` 在这里（`main.rs` 只剩 6 行）⇒ **改事件循环找 `lib.rs`** |
 | `audio.rs` / `ui.rs` | 3463 / 3631 | 合成音效与音乐（`audio_out.rs` = 输出层）/ HUD·菜单·设置·键位表 |
 | `game/city.rs` / `game/ai.rs` / `net.rs` | 3753 / 2275 / 5869 | 程序化城市（40+ 几何契约测试）/ A*·状态机·掩体 / UDP 联机·S2 握手·会话恢复（魔数 'S'） |

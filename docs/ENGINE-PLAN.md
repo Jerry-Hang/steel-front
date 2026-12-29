@@ -198,6 +198,7 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     `weapons_and_weapon_data_live_in_game_and_fields_work_from_new_path`。
   - ✅ 45 `map` → `crate::game::map`（4 个文件改道、注入路径同步；守门排除表只剩 `game.rs` + `game/**`）；
     判据 `map_lives_in_game_layer_and_parses_toml_from_new_path`。
-  - 46+ 迁 `game` 运行时（`engine/game.rs` + `engine/game/**`，最大一块：内部 `use super::` 改指
-    `crate::engine::*`、`engine::game::{...}` 引用改 `crate::game::game::{...}`），排除表清空后
-    冻结「engine 不含 `crate::engine::game`」（守门改为硬零、不再有排除项）；最终 renderer 只吃 Scene/SceneView。
+  - ✅ 46 `game` 运行时 → `crate::game::game`（`engine/mod.rs` 已无任何玩法模块）；守门改为全 engine
+    生产代码硬零（排除表删除）；`include_str!` 断言路径与 26 条注入路径同步；判据
+    `game_runtime_lives_in_game_layer_and_grid_roundtrip_works`。**E4 分层收尾完成**
+    （分层：`core ← engine ← {editor, game} ← app / aipc`，engine 生产代码不引用 `crate::game::`）。

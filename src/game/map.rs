@@ -14,7 +14,7 @@
 //! TOML 障碍是 `position{x,y,z}` + `size{x,y,z}`；映射到物理侧 `MapObstacle`（盒中心 + x/z 半尺寸）
 //! 时用 `position.x/z`，贴地高度由物理侧（game.rs `MAP_BLOCK_HEIGHT` 常量）统一补，见 `obstacle_to_map_obstacle`。
 
-use crate::engine::game::ObstacleKind;
+use crate::game::game::ObstacleKind;
 use std::cell::Cell;
 
 // ============================================================

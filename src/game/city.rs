@@ -24,7 +24,7 @@
 //!   3. 任何落地件底面留 `UNDER_GROUND`（5cm）在地下，不与地形平面共面。
 //!   三条都有对应单元测试兜着（`city_layout_tests`）。
 
-use crate::engine::game::{LevelMap, MapObstacle, ObstacleKind};
+use crate::game::game::{LevelMap, MapObstacle, ObstacleKind};
 use crate::engine::geom::Shape;
 use crate::engine::props::{PropPlacement, PropSet};
 // 第 41 批（E4）：街道网格常量 / 地面分区已提到 engine::world（procedural 也要用）。
@@ -3251,7 +3251,7 @@ mod city_layout_tests {
     #[test]
     fn dump_spawn_ring_blocking() {
         use crate::game::ai::{GridMap, GridPos};
-        use crate::engine::game::world_to_grid;
+        use crate::game::game::world_to_grid;
 
         let map = generate_city();
         const GRID_N: usize = 128; // == game.rs::GRID_SIZE（私有，测试里按同值复刻）

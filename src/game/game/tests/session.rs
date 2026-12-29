@@ -1403,7 +1403,7 @@ mod segment_t_ordering_tests {
     fn net_player_in_front_of_a_wall_still_takes_the_hit() {
         let mut game = fresh_game();
         put_wall(&mut game);
-        game.net_players.push(crate::engine::game::NetPlayer {
+        game.net_players.push(crate::game::game::NetPlayer {
             id: 1,
             pos: [0.0, 0.0, -5.0],
             yaw: 0.0,
