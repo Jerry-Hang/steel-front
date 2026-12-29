@@ -9104,4 +9104,4 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   仍 `selected=3`（证明是同一份实时列表而非重扫）；`asset.step 0 0 m00` → 过滤后 `path=None`；日志 0 错。
 - **字模**：`页`(U+9875)、`思`(U+601D) 缺字模 ⇒ 改「屏号」「同一做法」。
 - 门禁：build 0 警告；test 1221 lib + 1 rdv；claim 297/299；cjk / commit_guard / judge_audit(+self-test) /
-  spv_check 通过；AGENTS 64,4xx B。
+  spv_check 通过；AGENTS 64,470 B。
