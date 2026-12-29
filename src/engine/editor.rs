@@ -554,6 +554,19 @@ pub fn reveal_tree_selection(
     }
 }
 
+/// 光标是否落在资产面板矩形内（滚轮在资产面板上翻屏用；与点击/绘制共用 `asset_panel_rect`）。
+pub fn cursor_in_asset_panel(
+    screen_w: f32,
+    screen_h: f32,
+    line_count: usize,
+    ui_scale: f32,
+    px: f32,
+    py: f32,
+) -> bool {
+    let r = asset_panel_rect(screen_w, screen_h, line_count, ui_scale);
+    px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h
+}
+
 /// 资产面板翻屏（编辑态 `PageUp` / `PageDown` 路由到这里；`delta < 0` 上一屏，否则下一屏）。
 ///
 /// 返回翻完后的屏号。循环/空表语义在 `AssetBrowser` 里（末屏下一屏回第一屏、空表停在 0 屏）。
@@ -2735,6 +2748,50 @@ mod tests {
                 .count()
                 >= 3,
             "三条写回路径都必须接上滚动跟随"
+        );
+    }
+
+    /// 第 54 批（E3）：资产面板滚轮命中与点击/绘制共用同一份矩形；编辑态滚轮在资产面板上翻屏
+    /// （与 PgUp/PgDn 同一 `step_asset_page`），不再落到相机推拉。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `cursor_in_asset_panel` 的返回表达式
+    /// `px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h` 改成 `false`
+    /// ⇒ 面板中心点断言红。
+    #[test]
+    fn asset_panel_wheel_hit_test_shares_the_click_layout() {
+        let (sw, sh, sc) = (1280.0, 720.0, 1.0);
+        let lines = 5usize;
+        let r = asset_panel_rect(sw, sh, lines, sc);
+        let cx = r.x + r.w * 0.5;
+        let cy = r.y + r.h * 0.5;
+        assert!(
+            cursor_in_asset_panel(sw, sh, lines, sc, cx, cy),
+            "面板中心点必须命中"
+        );
+        assert!(
+            !cursor_in_asset_panel(sw, sh, lines, sc, r.x - 4.0, cy),
+            "面板左侧外不算"
+        );
+        assert!(
+            !cursor_in_asset_panel(sw, sh, lines, sc, cx, r.y - 4.0),
+            "面板上方外不算"
+        );
+        assert!(
+            !cursor_in_asset_panel(sw, sh, lines, sc, cx, r.y + r.h + 4.0),
+            "面板下方外不算"
+        );
+        assert!(
+            !cursor_in_asset_panel(sw, sh, lines, sc, sw - 160.0, cy),
+            "右侧场景树区域不是资产面板"
+        );
+        let ev = include_str!("../app_events.rs");
+        assert!(
+            ev.contains("cursor_in_asset_panel("),
+            "滚轮路径没有接资产面板命中"
+        );
+        assert!(
+            ev.contains("step_asset_page(b, page_delta)"),
+            "滚轮路径没有真调翻屏"
         );
     }
 

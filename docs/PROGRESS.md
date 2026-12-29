@@ -9142,3 +9142,19 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   注入 `Some(pos) => scroll_to_row(...)` → `Some(_pos) => offset` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1223 lib + 1 rdv；claim 299/301；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,489 B。
+
+### 2026-12-29 第 54 批：E3 工具化——资产面板滚轮翻屏
+
+- **缺口**：编辑态滚轮只认右侧场景树（`cursor_in_panel`），光标在左下资产面板上滚轮会落到相机
+  推拉/武器切换；资产面板只能用键盘 PgUp/PgDn 翻屏。
+- **改法**：
+  - `editor::cursor_in_asset_panel(screen_w, screen_h, line_count, ui_scale, px, py) -> bool`：
+    与点击/绘制共用 `asset_panel_rect`（同一份布局）；
+  - `app_events.rs` 编辑态滚轮分支重排：先算 `(sw, sh, sc)` 与 `steps`；若光标在资产面板内 →
+    滚轮方向映射为 ±1 调 `step_asset_page(b, page_delta)` 并 `return`（与 PgUp/PgDn 同一实现），
+    否则维持原场景树滚动逻辑（语义不变）。
+- **判据** `asset_panel_wheel_hit_test_shares_the_click_layout`：面板中心命中、左/上/下外侧不命中、
+  右侧场景树区域不命中；并扫描 `app_events.rs` 断言滚轮分支有 `cursor_in_asset_panel(` 与
+  `step_asset_page(b, page_delta)`。注入把命中表达式改成 `false` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1224 lib + 1 rdv；claim 300/302；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,4xx B。

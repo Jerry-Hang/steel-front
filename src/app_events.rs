@@ -1269,16 +1269,36 @@ impl GameApp {
                 // 🔴 **编辑态 + 光标在右侧面板**：滚轮滚场景树，不推拉相机。
                 // 不加这一条的话，在三维视图里滚一下就会把树滚走，谁也想不到。
                 if self.mode == crate::engine::mode::Mode::Edit {
-                    let (px, _) = self.last_cursor;
-                    if crate::engine::editor::cursor_in_panel(
-                          self.game.hud.screen_w,
-                          self.game.hud.ui_scale(),
-                          px as f32,
-                      ) {
-                        let steps = match delta {
-                            MouseScrollDelta::LineDelta(_, y) => y.round() as i32,
-                            MouseScrollDelta::PixelDelta(p) => (p.y / 40.0).round() as i32,
-                        };
+                    let (px, py) = self.last_cursor;
+                    let (px, py) = (px as f32, py as f32);
+                    let (sw, sh, sc) = (
+                        self.game.hud.screen_w,
+                        self.game.hud.screen_h,
+                        self.game.hud.ui_scale(),
+                    );
+                    let steps = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y.round() as i32,
+                        MouseScrollDelta::PixelDelta(p) => (p.y / 40.0).round() as i32,
+                    };
+                    // 第 54 批（E3）：光标在资产面板上 → 滚轮翻屏（与 PgUp/PgDn 同一 step_asset_page）。
+                    if let Some(b) = self.asset_browser.as_mut() {
+                        let line_count = b.panel_lines().len();
+                        if crate::engine::editor::cursor_in_asset_panel(
+                            sw, sh, line_count, sc, px, py,
+                        ) {
+                            let page_delta: isize = match steps.cmp(&0) {
+                                std::cmp::Ordering::Greater => 1,
+                                std::cmp::Ordering::Less => -1,
+                                std::cmp::Ordering::Equal => 0,
+                            };
+                            if page_delta != 0 {
+                                let now = crate::engine::editor::step_asset_page(b, page_delta);
+                                log::info!("编辑器: 资产面板滚轮翻屏 → {now}");
+                            }
+                            return;
+                        }
+                    }
+                    if crate::engine::editor::cursor_in_panel(sw, sc, px) {
                         let rows = crate::engine::editor::tree_rows(self.game.scene(), self.tree_filter).len();
                         let next = if steps >= 0 {
                             self.tree_scroll.saturating_add(steps as usize)

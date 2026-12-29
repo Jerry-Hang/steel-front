@@ -365,3 +365,5 @@ asset_step_drives_the_live_editor_browser_when_attached | src/engine/plugin.rs |
 browser_select_index_moves_marker_and_page_for_clicks | src/engine/asset_browser.rs |         self.page = idx / self.per_page; |         self.page = 0;
 # ── 2026-12-29 第 53 批（E3：AIPC 改选中后场景树滚动跟随）──
 reveal_tree_selection_scrolls_window_to_the_selected_row | src/engine/editor.rs |         Some(pos) => scroll_to_row(offset, pos, rows.len()), |         Some(_pos) => offset,
+# ── 2026-12-29 第 54 批（E3：资产面板滚轮翻屏）──
+asset_panel_wheel_hit_test_shares_the_click_layout | src/engine/editor.rs |     px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h |     false
