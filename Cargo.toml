@@ -1,7 +1,7 @@
 [package]
 name = "steel-front"
 version = "0.3.0"
-description = "钢铁前线 (Steel Front) - 21 世纪架空世界观大战场 FPS 引擎"
+description = "Steel Front Engine — 自研 Vulkan 1.3 游戏引擎 + 旗舰大战场 FPS《钢铁前线》"
 edition = "2021"
 # 双许可：自由软件路径 = AGPL-3.0-or-later（全文见 LICENSE）；另一条是可选的商业许可
 # （LICENSE-COMMERCIAL.md）。这里声明的是**默认/自由软件**那一条，别写 SPDX 组合符。

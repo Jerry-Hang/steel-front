@@ -26,9 +26,9 @@
 
 ## 项目
 
-**21 世纪架空世界观的大战场 FPS**（⚠ 旧版曾误写为「二战题材」；
-装备是现代系，默认武器 **AK-12 风暴 7.62×39mm**）。
-美术基调按 **2020s 当代东欧/中东战乱城镇**走（混凝土板楼 + 抹灰老城 + 破损，冷灰色调）。
+**Steel Front Engine —— 完整的自研 Vulkan 1.3 游戏引擎**，旗舰作品是 **21 世纪架空世界观大战场 FPS《钢铁前线》**
+（默认武器 **AK-12 风暴 7.62×39mm**；美术 2020s 当代东欧/中东战乱城镇：混凝土板楼 + 抹灰老城 + 破损，冷灰色调）。
+引擎含渲染器（mesh/PT 分屏/GPU 蒙皮）、编辑器、AI 控制面、插件、场景与资产管线、质量闸门；游戏是最大使用者。对外介绍见 `README.md`。
 
 Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 个**（`Cargo.toml`）：
 `ash` 0.38 / `ash-window` 0.13 / `winit` 0.30(rwh_06) / `glam` 0.29 / `raw-window-handle` 0.6 /
@@ -56,7 +56,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   `tel.frame fps=.. frame_us=.. t=.. mode=edit|play sim=paused|running scale=..` +
   `tel.scene entities=.. sel=.. primary=#i|- undo=可撤/可重 world=(..)` + 可选 `tel.pick hit=#i t=..|none`
   （最近一次 `pick.at`；随包重发）。一包 = 当前状态快照；仍整包最新值覆盖（seq 版本化广播给所有客户端）。自省 `help [前缀]` 单行列出 `name = help`（编辑器与 AIPC 同路径，需 `ctx.registry`）。
-  长计划 = `docs/ENGINE-PLAN.md` §6（E1 上报 ✅ → E2 渲染器审查收尾 ✅ → **E3 工具化主线**：编辑器/资产管线/AIPC → E4 分层收尾；用户 2026-12-24：工具化优先，玩法功能与美术排后）。
+  长计划 = `docs/ENGINE-PLAN.md` §6（E1–E4 全部 ✅；后续深化工具化与玩法/美术）。
   🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **77** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **82**，扣去 1 条 `fn add_command` 定义与 4 条测试桩；旧正则曾误计为 37）。
 - **插件扩展点（P7b/P7c，2026-12-18）**：`PluginRegistry::add_importer(ext, fn)` → `asset.import` 按扩展名分派
   （内置 `glb`；`plugin.list` 自描述含 `importers=[...] editor_rows=[...]`）；`add_editor_row(fn)` → 检视面板
@@ -75,7 +75,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 306 / 共 308**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 307 / 共 309**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -123,11 +123,11 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
   `docs/PROGRESS.md`）。UDP 回环测试在沙箱内 bind 会 PermissionDenied ⇒ 需提权跑。
 - **GPU 能力（Windows 实测，勿回退）**：`VK_EXT_mesh_shader=true`、光追 RT pipeline/AS/ray_query=true、
   DLSS VK_NVX=true、`present_us 101–373µs`。
-- **分辨率**：默认 2560x1600（`C:\Users\Jerry-Huang\.steel_front.cfg`）。
+- **分辨率**：默认 2560x1600（`%USERPROFILE%\.steel_front.cfg`）。
 - **功率**：Windows = 奥创中心手动模式解锁 111.92W（默认 55W）；Linux = `asusctl` + `nvidia-powerd`，
   🔴 **基础 TGP 抬不动**（见 `docs/linux-native.md` §7）。
 - **git**：`origin = https://github.com/Jerry-Hang/steel-front.git`，分支 `master`，
-  作者 `Evernight <3520143257@qq.com>`，push 走 GitHub 令牌。🔴 Linux 钩子须可执行：
+  作者 Evernight（GitHub @Jerry-Hang），push 走 GitHub 令牌。🔴 Linux 钩子须可执行：
   `scripts/install_git_hooks.sh`（100644 ⇒ git **静默跳过**闸门）。
 
 ---
@@ -411,7 +411,7 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
 ## 铁律 D — 建模与资产
 
 - 建模一律 **headless** `--background --python`，**不要自动化 Blender GUI**（抢焦点/鼠标，违反鼠标安全协议）。
-  Blender = `D:\3D_Work\blender\blender-5.2.1-windows-x64\blender.exe`（5.2.1 LTS，自带 Python 3.13；
+  Blender = `blender.exe`（5.2.1 LTS，自带 Python 3.13；
   系统另有 python 3.11.9）。探针 `tools/glb_survey.py` / `tools/glb_probe.py`。
 - **单位约定（勿改）**：1 单位 = 1 米；原点在**底面中心**（z=0，其余 z≥0）；Blender +Z 上；
   导出 `export_yup=True`；单 mesh / 单 primitive / 节点不带变换。
@@ -442,7 +442,7 @@ blender --background --python tools/blender/survey_props.py -- assets/props "*.g
 blender --background --python tools/blender/build_city_kit.py -- <out_dir> [name...]  # 生成
 blender --background --python tools/blender/preview_glb.py -- <in.glb> <prefix> [n]   # 4 视图
 ```
-（Windows = `D:\3D_Work\blender\blender-5.2.1-windows-x64\blender.exe`；Linux = `~/opt/blender-5.2.1-linux-x64/blender`，
+（Windows = `blender.exe`；Linux = `~/opt/blender-5.2.1-linux-x64/blender`，
 **生成到临时目录、肉眼看过 4 视图再入库**。）
 
 - **视觉杠杆（2026-10-22）**：GLB 不导出法线（引擎按位置平均）⇒ 曲面可平滑、硬边靠真几何；AO/明暗必须烘进顶点色；道具外观全来自顶点色。
@@ -486,7 +486,7 @@ blender --background --python tools/blender/preview_glb.py -- <in.glb> <prefix> 
 - **并行分身**：文件集两两不相交；**分身禁止 cargo**（12GB 只允许一个）**与 git**；
   上万行的模块树**禁止整文件重写**，只许精确 edit；开工前先把在飞改动 commit 成干净基线。
 - 🔴 **双轨同步（每个项目必做）**：代码进 GitHub 的同时写进 ACDM 记忆库（`acdm-record <项目> "<摘要>"
-  <仓库内相对文件...>` + `acdm-sync`，store=`~/acdm-store`，规范见 `Jerry-Hang/acdm`）。
+  <仓库内相对文件...>` + `acdm-sync`，规范见 `Jerry-Hang/acdm`）。
 - **上下文节约**：不读编译产物（`target/`、`Cargo.lock`、`*.spv`、`*.rlib`）、不反汇编（先 `spirv-dis`
   到临时文件）；**大文件先 rg 定位再限定行号读**；`git diff` 一律 `--stat`（教训 8）。
 - 🔴 **`cargo check` 不能替代 0 警告闸门**：它**会重放缓存下来的旧诊断**（实测报 28 条
@@ -548,11 +548,11 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
 
 - **真实密钥/令牌一律不进仓库**（含「先提交、回头再删」：历史 blob 清不掉，公网爬虫会收割 ——
   2026-08-21 的真实事故见 `docs/PROGRESS.md`）。**只从环境变量或仓库外文件读**，文档写 `<YOUR_KEY>`。
-- 🔴 **凭据只从 `~/.dsh/.credentials.yaml`（600）或环境变量读**，运行时读取、不落盘；
+- 🔴 **凭据只从环境变量或仓库外的本地凭据文件（权限 600）读**，运行时读取、不落盘；
   **判断某个 key 是否仍有效 = 直接打一次只读接口看 401**（2026-10-24 实测：历史泄露的 DeepSeek key
   已 401 失效）。**清历史不等于止损，轮换才是**。
 - **提交侧闸门**：`core.hooksPath` → `.githooks`（`scripts/install_git_hooks.ps1` 安装，
-  **链式保留** `~/.dsh/gates/hooks` 的 pre-push 密钥门 —— 直接改指会把它**静默**关掉）。
+  **链式保留**既有外部 hooks 目录的 pre-push 密钥门 —— 直接改指会把它**静默**关掉）。
   规则 = 路径白名单 + 路径拒绝表 + 内容扫描，**默认拒绝**；放行要改 `tools/commit_guard.py` 的白名单（改动即留痕）。
   手动巡检 `python tools/commit_guard.py --scan`；历史审计 `python tools/history_secret_audit.py`。
 - **`scripts/*.ps1` 的每一行都不许以非 ASCII 字节结尾**（测试
