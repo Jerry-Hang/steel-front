@@ -8,9 +8,42 @@ use crate::engine::camera::CameraMode;
 use crate::{env_f32, env_truthy, last_fg_pid, my_pid, GameApp, GameState, Particle};
 
 impl GameApp {
+    /// 第 56 批（E3 布局）：场景树当前可见行数（与绘制同源的 `editor::tree_visible_rows`：
+    /// 检视块行数含插件扩展行，与 `app_render` 取法一致；可编辑选中时底部 18 按钮还会压高度）。
+    pub(crate) fn editor_tree_visible_rows(&mut self) -> usize {
+        let (time, dt) = (self.game.time, self.game.last_dt.max(1e-4));
+        let (sh, sc) = (self.game.hud.screen_h, self.game.hud.ui_scale());
+        let mut pctx = crate::engine::plugin::PluginCtx::new(
+            &mut self.game.scene,
+            &mut self.undo,
+            time,
+            dt,
+        );
+        pctx.sim = self.sim;
+        let plugin_rows = self.plugins.editor_rows(&mut pctx);
+        let lines = crate::engine::editor::inspector_lines_with_edit_and_extra(
+            pctx.scene,
+            self.selection,
+            Some(&self.inspector_edit),
+            &plugin_rows,
+        )
+        .len();
+        let can_edit_mat = self
+            .selection
+            .is_some_and(|id| pctx.scene.is_alive(id) && !pctx.scene.is_readonly(id));
+        drop(pctx);
+        crate::engine::editor::tree_visible_rows(
+            sh,
+            sc,
+            lines + 2,
+            self.selection.is_some(),
+            can_edit_mat,
+        )
+    }
+
     /// 第 53 批（E3）：选中项变化后让场景树滚到它（AIPC 选中命令不经过编辑器按键分支，
     /// 旧实现 `tree_scroll` 只在↑/↓与滚轮里更新 ⇒ 选中窗口外的实体像没选中）。
-    /// 只在 `selection` 变化时动作，不抢用户手动滚轮。
+    /// 只在 `selection` 变化时动作，不抢用户手动滚轮。第 56 批：窗口行数按动态可见行数算。
     pub(crate) fn reveal_tree_selection(&mut self, prev_selection: Option<crate::engine::scene::EntityId>) {
         if self.selection == prev_selection {
             return;
@@ -18,9 +51,11 @@ impl GameApp {
         let Some(id) = self.selection else {
             return;
         };
+        let max_rows = self.editor_tree_visible_rows();
         let rows = crate::engine::editor::tree_rows(self.game.scene(), self.tree_filter);
-        self.tree_scroll =
-            crate::engine::editor::reveal_tree_selection(self.tree_scroll, &rows, Some(id));
+        self.tree_scroll = crate::engine::editor::reveal_tree_selection(
+            self.tree_scroll, &rows, Some(id), max_rows,
+        );
     }
 
     /// `RV3D_EDIT_PROOF=1`：每 60 帧对 `dump_lines` 求 FNV-1a 哈希，验证冻结或推进态。

@@ -49,7 +49,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 
 - **编辑器**（`RV3D_EDIT=1`）：场景树 / 检视面板 / 资产列表 / 平移旋转缩放 gizmo / 撤销重做 /
   `Home` 对准选中；全部复用 `ui.rs` 的 quad + 点阵字，**没引 egui**。检视数值直填 X/Y/Z/YAW/SX/SY/SZ
-  （缩放经 `scene.set_transform <id> x y z yaw sx sy sz` 8 参数写回，非正/NaN 拒绝；`scale` 行在检视行末，旧索引不动）；多选批量：`scene.despawn` / `visible` / `set_emissive`（连带 `nudge` / `duplicate` / `copy` / `set_tint_many`）作用于全部选中，只读成员原子拒绝；场景树 ↑/↓ 在可见行内回绕移动选中并滚动跟随（按键/AIPC 同跟随）；Ctrl+S / Ctrl+O 按记忆路径存盘/重读（无参复用 `Scene::project_file`；`project.new` 清空）；标题行提示（TAB/F/Del）；资产面板 PgUp/PgDn/滚轮翻屏、点击回写选中。
+  （缩放经 `scene.set_transform <id> x y z yaw sx sy sz` 8 参数写回，非正/NaN 拒绝；`scale` 行在检视行末，旧索引不动）；多选批量：`scene.despawn` / `visible` / `set_emissive`（连带 `nudge` / `duplicate` / `copy` / `set_tint_many`）作用于全部选中，只读成员原子拒绝；场景树 ↑/↓ 在可见行内回绕移动选中并滚动跟随（按键/AIPC）；树行数随检视块收缩；Ctrl+S / Ctrl+O 按记忆路径存盘/重读（无参复用 `Scene::project_file`；`project.new` 清空）；标题行提示（TAB/F/Del）；资产面板 PgUp/PgDn/滚轮翻屏、点击回写选中。
 - **AI 控制面**（`RV3D_AIPC=<端口>`）：TCP 行文本协议，命令表**只有一张**
   （`src/engine/plugin.rs`）——编辑器点出来与 AI 发过来走同一条路径。`pick.at <ndc_x> <ndc_y>`
   就注册在 `:403`（按 NDC 点选，**存在**，别照旧结论说它被删了）。遥测：`SUB` 后每周期一包（多行 `TEL`）=
@@ -57,7 +57,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   `tel.scene entities=.. sel=.. primary=#i|- undo=可撤/可重 world=(..)` + 可选 `tel.pick hit=#i t=..|none`
   （最近一次 `pick.at`；随包重发）。一包 = 当前状态快照；仍整包最新值覆盖（seq 版本化广播给所有客户端）。自省 `help [前缀]` 单行列出 `name = help`（编辑器与 AIPC 同路径，需 `ctx.registry`）。
   长计划 = `docs/ENGINE-PLAN.md` §6（E1 上报 ✅ → E2 渲染器审查收尾 ✅ → **E3 工具化主线**：编辑器/资产管线/AIPC → E4 分层收尾；用户 2026-12-24：工具化优先，玩法功能与美术排后）。
-  🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **77** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **82**，扣去 1 条 `fn add_command` 定义与 4 条测试桩；旧正则漏掉单行写法曾误计为 37）。
+  🔴 **统计口径（别再数出第三个值）**：`src/engine/plugin.rs` 实际 **77** 条生产命令（`grep -c add_command src/engine/plugin.rs` = **82**，扣去 1 条 `fn add_command` 定义与 4 条测试桩；旧正则曾误计为 37）。
 - **插件扩展点（P7b/P7c，2026-12-18）**：`PluginRegistry::add_importer(ext, fn)` → `asset.import` 按扩展名分派
   （内置 `glb`；`plugin.list` 自描述含 `importers=[...] editor_rows=[...]`）；`add_editor_row(fn)` → 检视面板
   追加插件行（内置 `debug.sim`）。`PluginCtx.registry` 为空时 `asset.import` 显式报错（**不回退内置**）；
@@ -75,7 +75,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 301 / 共 303**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 302 / 共 304**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），

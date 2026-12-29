@@ -369,3 +369,5 @@ reveal_tree_selection_scrolls_window_to_the_selected_row | src/engine/editor.rs 
 asset_panel_wheel_hit_test_shares_the_click_layout | src/engine/editor.rs |     px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h |     false
 # ── 2026-12-29 第 55 批（E3：编辑器按键命令也滚动跟随）──
 editor_key_commands_reveal_their_new_selection | src/app_events.rs |         self.reveal_tree_selection(prev_selection); |         // reveal removed
+# ── 2026-12-29 第 56 批（E3 布局：场景树可见行数随检视块动态收缩）──
+tree_visible_rows_leave_room_for_the_inspector_block | src/engine/editor.rs |     let usable = (fit.max(1.0) as usize).saturating_sub(1).max(1); |     let usable = MAX_ROWS;

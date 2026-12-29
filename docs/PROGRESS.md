@@ -9173,3 +9173,26 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   注入把该调用改成 `// reveal removed` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1225 lib + 1 rdv；claim 301/303；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,502 B。
+
+### 2026-12-29 第 56 批：E3 布局——场景树可见行数随检视块动态收缩
+
+- **缺陷（布局重叠）**：检视块固定 16 行（+1 插件行 +2 统计，16px 行距）且在可编辑选中时底部 18 个按钮
+  再占 144px；720p 下检视块顶 y=261，而场景树仍画满 16 行（y 58..346）⇒ 树末尾约 4~5 行 + 「下面还有」
+  提示与检视块文字重叠。固定 `MAX_ROWS` 的窗口/夹取/命中/滚动全部跟着错。
+- **改法**：
+  - `editor.rs`：`inspector_block_base_y()`（绘制与可见行数同源）、`tree_visible_rows()`（从树顶到检视块顶
+    能放几行，再让出 1 行给「↓ 下面还有」，夹到 1..MAX_ROWS）；`clamp_scroll_n` / `tree_window_n` /
+    `scroll_to_row_n` 带显式窗口，旧三签名保留为 `#[cfg(test)]` 的 MAX_ROWS 包装；
+    `reveal_tree_selection(..., max_rows)`、`tree_row_at(..., max_rows, ...)`；
+  - `panel_quads_with_stats_and_rows`：先算检视行/统计/顶端 → `max_rows = tree_visible_rows(...)` →
+    窗口 `tree_window_n(scroll, total, max_rows)`；
+  - App：`GameApp::editor_tree_visible_rows()`（插件扩展行取法同 `app_render`，内置行 +2 统计，
+    可编辑选中判定），接进 `app_update` 的滚动跟随、`app_events` 的 ↑/↓ 与滚轮、
+    `app_window` 的树点击（命中与全局行偏移同一份 max_rows）。
+- **判据** `tree_visible_rows_leave_room_for_the_inspector_block`：720p 可编辑选中（19 行）→ 10 行 < 16 且
+  树顶 + (行数+1)×18 ≤ 检视块顶；无选中 / 只读选中仍 16 行；2560x1600、scale 2 同样留余量；并扫描
+  `editor.rs` / `app_window.rs` / `app_update.rs` 的生产接线。注入 `let usable = … → let usable = MAX_ROWS;`
+  实跑 **RED** 已登记。
+- **字模**：`尤`(U+5C24) 缺字模 ⇒ 「尤其明显」改「最明显」。
+- 门禁：build 0 警告；test 1226 lib + 1 rdv；claim 302/304；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,504 B。

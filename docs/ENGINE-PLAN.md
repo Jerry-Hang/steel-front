@@ -196,6 +196,9 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     `asset_panel_rect`；编辑态滚轮在面板上翻屏，不再落到相机推拉）。
   - ✅ 55（2026-12-29）：编辑器按键命令（`run_editor_command`：Ctrl+D/Ctrl+V/资产面板点击实例化）
     也接场景树滚动跟随（`GameApp::reveal_tree_selection` 提为 pub(crate)，与 AIPC 三条路径一致）。
+  - ✅ 56（2026-12-29）：场景树可见行数动态收缩（`editor::tree_visible_rows` /
+    `inspector_block_base_y`；`*_n` 版窗口/夹取/滚动；App 的 `editor_tree_visible_rows` 与命中/滚动同源），
+    720p 可编辑选中时 10 行（原 16 行会盖到检视块）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

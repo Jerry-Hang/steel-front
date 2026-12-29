@@ -604,10 +604,13 @@ impl GameApp {
         let (px, py) = (px as f32, py as f32);
         // 🔴 行序来自 `tree_rows`（与绘制、命中判定同一份）
         let rows = crate::engine::editor::tree_rows(self.game.scene(), self.tree_filter);
+        // 第 56 批：可见行数随检视块高度变化（与绘制同一份 `tree_visible_rows`）
+        let max_rows = self.editor_tree_visible_rows();
         let Some(row) = crate::engine::editor::tree_row_at(
             self.game.hud.screen_w,
             self.game.hud.screen_h,
             rows.len(),
+            max_rows,
             self.game.hud.ui_scale(),
             px,
             py,
@@ -616,7 +619,7 @@ impl GameApp {
         };
         // 🔴 视觉行号 → 全局行号要加滚动偏移；偏移必须**夹紧**（与绘制同一函数），
         // 否则滚到底再点会点空。
-        let global = crate::engine::editor::clamp_scroll(self.tree_scroll, rows.len()) + row;
+        let global = crate::engine::editor::clamp_scroll_n(self.tree_scroll, rows.len(), max_rows) + row;
         let Some(&id) = rows.get(global) else {
             return false;
         };

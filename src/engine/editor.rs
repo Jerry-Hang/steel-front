@@ -187,6 +187,18 @@ pub fn panel_quads_with_stats_and_rows(
     let w = PANEL_W * s;
     let x = (screen_w - w).max(0.0);
     let h = screen_h;
+    // 第 56 批（E3 布局）：检视块先算出来（行数 / 顶端）⇒ 树窗口只画它上面的部分，
+    // 否则 16 行树会盖到检视块上（选中可编辑实体 + 底部 18 按钮时最明显）。
+    let lines = inspector_lines_with_edit_and_extra(scene, primary, num_edit, extra_rows);
+    let stats_val = stats
+        .copied()
+        .unwrap_or_else(|| crate::engine::scene::SceneStats::from_scene(scene));
+    let stat_lines = inspector_stats_lines(&stats_val);
+    let can_edit_mat = primary
+        .is_some_and(|id| scene.is_alive(id) && !scene.is_readonly(id));
+    let total_lines = lines.len() + stat_lines.len();
+    let base_y = inspector_block_base_y(h, s, total_lines, primary.is_some(), can_edit_mat);
+    let max_rows = tree_visible_rows(h, s, total_lines, primary.is_some(), can_edit_mat);
     q.push(Quad::new(Rect::new(x, 0.0, w, h), BG));
     // 顶部标题
     let mut y = PAD * s;
@@ -223,7 +235,7 @@ pub fn panel_quads_with_stats_and_rows(
     // 🔴 行序来自 `tree_rows`（与命中判定同一份）
     let rows = tree_rows(scene, filter);
     let total = rows.len();
-    let win = tree_window(scroll, total);
+    let win = tree_window_n(scroll, total, max_rows);
     let first = win.start;
     let (wstart, wend) = (win.start, win.end);
     for id in rows[wstart..wend].iter().copied() {
@@ -277,23 +289,8 @@ pub fn panel_quads_with_stats_and_rows(
             &mut q,
         );
     }
-    // 底部：检视块（选中实体的坐标 / 层级 / 可见性 / 材质 / 变换 + 2 行场景统计 + 层级按钮）
-    let lines = inspector_lines_with_edit_and_extra(scene, primary, num_edit, extra_rows);
-    let stats_val = stats
-        .copied()
-        .unwrap_or_else(|| crate::engine::scene::SceneStats::from_scene(scene));
-    let stat_lines = inspector_stats_lines(&stats_val);
-    let can_edit_mat = primary
-        .is_some_and(|id| scene.is_alive(id) && !scene.is_readonly(id));
-    let btn_reserve = if can_edit_mat {
-        (ROW_H * 6.0 + 36.0) * s
-    } else {
-        0.0
-    };
+    // 底部：检视块（行 / 统计 / 顶端已在上方与 `tree_visible_rows` 同源算好）
     let line_step = if primary.is_some() { 16.0 * s } else { ROW_H * s };
-    let total_lines = lines.len() + stat_lines.len();
-    let bottom_y = h - ROW_H * 1.5 * s - btn_reserve;
-    let base_y = bottom_y - total_lines.saturating_sub(1) as f32 * line_step;
     for (i, line) in lines.iter().enumerate() {
         crate::ui::render_text(
             line,
@@ -418,15 +415,28 @@ impl TreeFilter {
 ///
 /// 🔴 夹紧是必须的：过滤口径一变（比如从 257 条切到 2 条），旧的起始行会指向虚空，
 /// 面板会**空着**，而用户以为"实体都没了"。窗口函数自己负责夹，不靠调用方记得。
+#[cfg(test)]
 pub fn clamp_scroll(offset: usize, rows: usize) -> usize {
-    let max_off = rows.saturating_sub(MAX_ROWS);
+    clamp_scroll_n(offset, rows, MAX_ROWS)
+}
+
+/// 带显式窗口行数的夹取（第 56 批：可见行数要随检视块高度变化，不能再固定 `MAX_ROWS`）。
+pub fn clamp_scroll_n(offset: usize, rows: usize, max_rows: usize) -> usize {
+    let max_off = rows.saturating_sub(max_rows.max(1));
     offset.min(max_off)
 }
 
 /// 当前可见的行区间（半开区间）。
+#[cfg(test)]
 pub fn tree_window(offset: usize, rows: usize) -> std::ops::Range<usize> {
-    let off = clamp_scroll(offset, rows);
-    let end = (off + MAX_ROWS).min(rows);
+    tree_window_n(offset, rows, MAX_ROWS)
+}
+
+/// 带显式窗口行数的滚动窗口（与 `clamp_scroll_n` 同一份夹取）。
+pub fn tree_window_n(offset: usize, rows: usize, max_rows: usize) -> std::ops::Range<usize> {
+    let max_rows = max_rows.max(1);
+    let off = clamp_scroll_n(offset, rows, max_rows);
+    let end = (off + max_rows).min(rows);
     off..end
 }
 
@@ -474,13 +484,20 @@ pub fn step_tree_selection(
 }
 
 /// 键盘导航后让选中行滚进视窗：返回**夹紧后**的新滚动起点（`clamp_scroll` 同一份夹紧）。
+#[cfg(test)]
 pub fn scroll_to_row(offset: usize, row: usize, rows: usize) -> usize {
+    scroll_to_row_n(offset, row, rows, MAX_ROWS)
+}
+
+/// 带显式窗口行数的滚动跟随（第 56 批；与 `scroll_to_row` 同一语义）。
+pub fn scroll_to_row_n(offset: usize, row: usize, rows: usize, max_rows: usize) -> usize {
+    let max_rows = max_rows.max(1);
     if row < offset {
-        clamp_scroll(row, rows)
-    } else if row >= offset + MAX_ROWS {
-        clamp_scroll(row + 1 - MAX_ROWS, rows)
+        clamp_scroll_n(row, rows, max_rows)
+    } else if row >= offset + max_rows {
+        clamp_scroll_n(row + 1 - max_rows, rows, max_rows)
     } else {
-        clamp_scroll(offset, rows)
+        clamp_scroll_n(offset, rows, max_rows)
     }
 }
 
@@ -510,6 +527,7 @@ pub fn tree_row_at(
     screen_w: f32,
     screen_h: f32,
     rows: usize,
+    max_rows: usize,
     ui_scale: f32,
     px: f32,
     py: f32,
@@ -529,7 +547,7 @@ pub fn tree_row_at(
         return None;
     }
     let row = row as usize;
-    if row >= rows.min(MAX_ROWS) {
+    if row >= rows.min(max_rows.max(1)) {
         return None;
     }
     Some(row)
@@ -544,14 +562,55 @@ pub fn reveal_tree_selection(
     offset: usize,
     rows: &[EntityId],
     selection: Option<EntityId>,
+    max_rows: usize,
 ) -> usize {
     let Some(id) = selection else {
-        return clamp_scroll(offset, rows.len());
+        return clamp_scroll_n(offset, rows.len(), max_rows);
     };
     match rows.iter().position(|&r| r == id) {
-        Some(pos) => scroll_to_row(offset, pos, rows.len()),
-        None => clamp_scroll(offset, rows.len()),
+        Some(pos) => scroll_to_row_n(offset, pos, rows.len(), max_rows),
+        None => clamp_scroll_n(offset, rows.len(), max_rows),
     }
+}
+
+/// 检视块顶端 y（与绘制同源）：`total_lines` = 检视行 + 2 行场景统计。
+///
+/// 第 56 批（E3 布局）：可编辑选中时底部 18 个按钮占 6 行（`btn_reserve`），
+/// 检视行用 16px 行距 ⇒ 检视块会往上长；场景树可见行数必须从它顶上方算，不能再写死 `MAX_ROWS`。
+pub fn inspector_block_base_y(
+    screen_h: f32,
+    ui_scale: f32,
+    total_lines: usize,
+    has_selection: bool,
+    can_edit_mat: bool,
+) -> f32 {
+    let s = ui_scale;
+    let btn_reserve = if can_edit_mat {
+        (ROW_H * 6.0 + 36.0) * s
+    } else {
+        0.0
+    };
+    let line_step = if has_selection { 16.0 * s } else { ROW_H * s };
+    let bottom_y = screen_h - ROW_H * 1.5 * s - btn_reserve;
+    bottom_y - total_lines.saturating_sub(1) as f32 * line_step
+}
+
+/// 场景树可见行数（第 56 批）：树顶到检视块顶之间能放下的行数，再让出 1 行给
+/// 「↓ 下面还有」提示；上限 `MAX_ROWS`，下限 1。绘制、命中、滚动都吃这一份。
+pub fn tree_visible_rows(
+    screen_h: f32,
+    ui_scale: f32,
+    total_inspector_lines: usize,
+    has_selection: bool,
+    can_edit_mat: bool,
+) -> usize {
+    let s = ui_scale;
+    let top = tree_rows_top(s);
+    let base_y =
+        inspector_block_base_y(screen_h, s, total_inspector_lines, has_selection, can_edit_mat);
+    let fit = ((base_y - top) / (ROW_H * s)).floor();
+    let usable = (fit.max(1.0) as usize).saturating_sub(1).max(1);
+    usable.min(MAX_ROWS)
 }
 
 /// 光标是否落在资产面板矩形内（滚轮在资产面板上翻屏用；与点击/绘制共用 `asset_panel_rect`）。
@@ -1867,21 +1926,21 @@ mod tests {
         let cx = x + w * 0.5;
         let top = tree_rows_top(s);
         // 标题区（行起点之上）不许命中
-        assert_eq!(tree_row_at(sw, sh, rows, s, cx, top - 1.0), None);
+        assert_eq!(tree_row_at(sw, sh, rows, MAX_ROWS, s, cx, top - 1.0), None);
         // 逐行命中
         for row in 0..rows {
             let cy = top + row as f32 * ROW_H * s + 2.0;
             assert_eq!(
-                tree_row_at(sw, sh, rows, s, cx, cy),
+                tree_row_at(sw, sh, rows, MAX_ROWS, s, cx, cy),
                 Some(row),
                 "第 {row} 行应命中自己"
             );
         }
         // 超出行数（面板空白处）不许命中
         let beyond = top + rows as f32 * ROW_H * s + 2.0;
-        assert_eq!(tree_row_at(sw, sh, rows, s, cx, beyond), None);
+        assert_eq!(tree_row_at(sw, sh, rows, MAX_ROWS, s, cx, beyond), None);
         // 面板左侧（场景区域）不许命中
-        assert_eq!(tree_row_at(sw, sh, rows, s, x - 10.0, top + 2.0), None);
+        assert_eq!(tree_row_at(sw, sh, rows, MAX_ROWS, s, x - 10.0, top + 2.0), None);
     }
 
 
@@ -2722,23 +2781,23 @@ mod tests {
         assert!(rows.len() >= 40, "夹具应有 40 行以上");
         let far = rows[25];
         assert_eq!(
-            reveal_tree_selection(0, &rows, Some(far)),
+            reveal_tree_selection(0, &rows, Some(far), MAX_ROWS),
             10,
             "第 26 行应滚到窗口底部（26 - 16 = 10）"
         );
         assert_eq!(
-            reveal_tree_selection(10, &rows, Some(far)),
+            reveal_tree_selection(10, &rows, Some(far), MAX_ROWS),
             10,
             "已在窗口内不滚"
         );
         assert_eq!(
-            reveal_tree_selection(10, &rows, Some(rows[2])),
+            reveal_tree_selection(10, &rows, Some(rows[2]), MAX_ROWS),
             2,
             "上方选中要滚回去"
         );
-        assert_eq!(reveal_tree_selection(5, &rows, None), 5, "无选中不滚");
+        assert_eq!(reveal_tree_selection(5, &rows, None, MAX_ROWS), 5, "无选中不滚");
         assert_eq!(
-            reveal_tree_selection(5, &rows[..20], Some(far)),
+            reveal_tree_selection(5, &rows[..20], Some(far), MAX_ROWS),
             4,
             "选中的行不在可见行里时只按行数夹住 offset"
         );
@@ -2811,6 +2870,51 @@ mod tests {
             ev.contains("let prev_selection = self.selection;"),
             "run_editor_command 没记下改前的选中"
         );
+    }
+
+    /// 第 56 批（E3 布局）：树可见行数随检视块（含插件行 + 底部 18 按钮）动态收缩 ⇒
+    /// 树行 + 「↓ 下面还有」提示不再盖到检视块上；绘制/命中/滚动都吃同一份 `tree_visible_rows`。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `tree_visible_rows` 的
+    /// `let usable = (fit.max(1.0) as usize).saturating_sub(1).max(1);` 改成
+    /// `let usable = MAX_ROWS;` ⇒ 720p 可编辑选中时断言红（16 行压到检视块上）。
+    #[test]
+    fn tree_visible_rows_leave_room_for_the_inspector_block() {
+        // 可编辑选中 + 1 条插件行（内置 debug.sim）+ 16 条检视行 + 2 条统计 = 19
+        let total = 19usize;
+        let max_rows = tree_visible_rows(720.0, 1.0, total, true, true);
+        assert!(
+            max_rows < MAX_ROWS,
+            "720p 可编辑选中时不能还是 16 行：{max_rows}"
+        );
+        let top = tree_rows_top(1.0);
+        let base_y = inspector_block_base_y(720.0, 1.0, total, true, true);
+        let bottom = top + (max_rows as f32 + 1.0) * ROW_H; // +1 = 「↓ 下面还有」提示行
+        assert!(
+            bottom <= base_y,
+            "树 {max_rows} 行 + 提示行底 {bottom} 盖到检视块顶 {base_y}"
+        );
+        // 无选中：检视块只剩“未选中”+2 统计 → 16 行仍放得下
+        assert_eq!(tree_visible_rows(720.0, 1.0, 3, false, false), MAX_ROWS);
+        // 只读选中：按钮不占位 → 16 行仍放得下
+        assert_eq!(tree_visible_rows(720.0, 1.0, total, true, false), MAX_ROWS);
+        // 2560x1600 / ui_scale=2 也要留出同样余量
+        let big = tree_visible_rows(1600.0, 2.0, total, true, true);
+        let base_big = inspector_block_base_y(1600.0, 2.0, total, true, true);
+        assert!(
+            tree_rows_top(2.0) + (big as f32 + 1.0) * ROW_H * 2.0 <= base_big,
+            "高分辨率同样不许盖到检视块"
+        );
+        // 接线：绘制用动态窗口；App 命中/滚动用同一份 helper
+        let me = include_str!("editor.rs");
+        assert!(me.contains(
+            "let max_rows = tree_visible_rows(h, s, total_lines, primary.is_some(), can_edit_mat);"
+        ));
+        assert!(me.contains("let win = tree_window_n(scroll, total, max_rows);"));
+        let win = include_str!("../app_window.rs");
+        assert!(win.contains("let max_rows = self.editor_tree_visible_rows();"));
+        let upd = include_str!("../app_update.rs");
+        assert!(upd.contains("let max_rows = self.editor_tree_visible_rows();"));
     }
 
 }

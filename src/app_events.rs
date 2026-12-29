@@ -824,8 +824,10 @@ impl GameApp {
                                 self.selection = Some(id);
                                 self.selections = vec![id];
                                 if let Some(pos) = rows.iter().position(|&r| r == id) {
-                                    self.tree_scroll =
-                                        crate::engine::editor::scroll_to_row(self.tree_scroll, pos, rows.len());
+                                    let max_rows = self.editor_tree_visible_rows();
+                                    self.tree_scroll = crate::engine::editor::scroll_to_row_n(
+                                        self.tree_scroll, pos, rows.len(), max_rows,
+                                    );
                                 }
                                 log::info!("编辑器: 场景树选中 #{}（上下键）", self.game.scene().index_of(id));
                             }
@@ -1309,7 +1311,8 @@ impl GameApp {
                         } else {
                             self.tree_scroll.saturating_sub((-steps) as usize)
                         };
-                        self.tree_scroll = crate::engine::editor::clamp_scroll(next, rows);
+                        let max_rows = self.editor_tree_visible_rows();
+                        self.tree_scroll = crate::engine::editor::clamp_scroll_n(next, rows, max_rows);
                         return;
                     }
                 }
