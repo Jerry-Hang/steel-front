@@ -8821,3 +8821,26 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   - `RV3D_PT_BENCH=1`：`RT-BENCH: 2亿射线 ... 54275.5 Mrays/s`，0 错。
 - 门禁：build 0 警告；test 1205 lib + 1 rdv；claim 281/283；cjk / commit_guard / judge_audit(+self-test) /
   spv_check / inject_check self-test 通过；AGENTS 64,410 B。**E2 渲染器审查收尾全部结案。**
+
+### 2026-12-29 第 38 批：E3 工具化——多选 Rotate / Scale（组枢轴）
+
+- **缺口**：第 32 批多选拖动只支持 Translate；Rotate / Scale 仍只动主项。
+- **改法**（`editor.rs`）：
+  - `DragExtra` 增 `parent_rot`；`begin_drag` 对三种模式都收集 `top_level_drag_targets`，并算组枢轴
+    = 主项与 extras 起拖时**世界位置的平均值**；`DragKind::RotateY` 增 `start_world`/`pivot`，
+    `DragKind::Scale` 增 `start_world`/`pivot`（角度映射固定用起拖世界位置，主项移动不漂移）。
+  - `update_drag`：Scale —— 主项与 extras 的位置绕组枢轴按 f 缩放、各自 scale 同乘 f；
+    RotateY —— 主项已吸附本地旋转换算成**世界**增量，extras 用同一世界增量旋转 + 绕枢轴公转
+    （各自 `parent_rot` 换算回本地，translation 经 `parent_inv`）。
+    单选中 pivot == 自身位置 ⇒ 位置不动，与旧行为一致。
+- **判据**（2 条，均注入 RED 已登记）：
+  - `multi_selection_rotate_drag_orbits_extras_around_group_pivot`：注入
+    `let nw = pivot + world_delta * (ex.start_world - pivot);` → `let nw = ex.start_world;`；
+    断 a/b 同转 90°、中点守恒 (2,0,-6)、两件都离开原位（公转）。
+  - `multi_selection_scale_drag_scales_extras_around_group_pivot`：注入
+    `let nw = pivot + (ex.start_world - pivot) * f;` → `let nw = ex.start_world;`；
+    断 f=2 时 a→(-1,0,0)、b→(3,0,0) 且 scale 都 ×2。
+  - 旧判据 `multi_selection_translate_drag_moves_top_level_extras_by_same_delta` 同步：Rotate 现收集 extras，
+    并把旋转拖动目标改成水平偏移（原目标与起拖点同角度 ⇒ 角度增量 0，断言恒真）。
+- 门禁：build 0 警告；test 1207 lib + 1 rdv；claim 283/285；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,476 B；ENGINE-PLAN §6 已按事实更新（E2 ✅）。

@@ -602,8 +602,8 @@ pub struct EditorDrag {
     /// 这一拖在做的事。**两种模式共用同一个字段名**，因为它们在编辑器里是同一个手势，
     /// 只是 `gizmo_mode` 不同。
     pub kind: DragKind,
-    /// 多选拖动（第 32 批）：除主项外还要**同量平移**的其它顶层选中项。
-    /// 只有 Translate 模式填充（旋转/缩放多选的枢轴语义未定，仍只作用于主项）。
+    /// 多选拖动：除主项外一起动的其它顶层选中项（第 32 批仅 Translate 同量平移；
+    /// 第 38 批起 Rotate / Scale 也填充 —— 绕组枢轴（主项与 extras 世界位置平均）旋转/缩放）。
     pub extras: Vec<DragExtra>,
 }
 
@@ -618,6 +618,8 @@ pub struct DragExtra {
     pub start_world: glam::Vec3,
     /// 该项上层世界矩阵的逆（拖动期间上层不变）。
     pub parent_inv: glam::Mat4,
+    /// 该项上层世界变换的旋转（第 38 批；旋转多选时把主项的世界旋转增量换算回该项的局部空间）。
+    pub parent_rot: glam::Quat,
 }
 
 /// 多选拖动要一起平移的"顶层其它项"（第 32 批）：
@@ -664,15 +666,21 @@ pub fn top_level_drag_targets(
 pub enum DragKind {
     /// 沿轴平移（起点参数 + 起点平移）。
     Translate(crate::engine::gizmo::TranslateDrag),
-    /// 绕 Y 旋转：记住起点光标 NDC 与起点四元数，之后从起点重算（与平移同一纪律）。
+    /// 绕 Y 旋转：记住起点光标 NDC、起点四元数、起点世界位置与组枢轴（第 38 批），
+    /// 之后每帧都从起点重算（与平移同一纪律）；`start_world` 固定，角度映射不随主项移动漂移。
     RotateY {
         start_ndc: (f32, f32),
         start_rotation: glam::Quat,
+        start_world: glam::Vec3,
+        pivot: glam::Vec3,
     },
-    /// 沿轴等比缩放：记住起点缩放与"这次拖的是哪根轴"，之后从起点重算。
+    /// 沿轴等比缩放：记住起点缩放、起点世界位置、组枢轴与"这次拖的是哪根轴"，
+    /// 之后从起点重算（单选中 pivot == 自身位置 ⇒ 位置不动）。
     Scale {
         drag: crate::engine::gizmo::TranslateDrag,
         start_scale: glam::Vec3,
+        start_world: glam::Vec3,
+        pivot: glam::Vec3,
     },
 }
 
@@ -1386,31 +1394,39 @@ pub fn begin_drag(
     let Ok(local) = scene.local(id) else {
         return (Some(id), None);
     };
-    // 多选拖动（第 32 批）：Translate 模式把其它顶层选中项记下来，update 时同量平移。
-    let extra_items: Vec<DragExtra> = if mode == crate::engine::gizmo::Mode::Translate {
-        top_level_drag_targets(scene, id, extras)
-            .into_iter()
-            .filter_map(|e| {
-                let l = scene.local(e).ok()?;
-                let pw = match scene.parent(e) {
-                    Ok(Some(p)) => scene.world_matrix(p).unwrap_or(glam::Mat4::IDENTITY),
-                    _ => glam::Mat4::IDENTITY,
-                };
-                Some(DragExtra {
-                    entity: e,
-                    start_local: l,
-                    start_world: pw.transform_point3(l.translation),
-                    parent_inv: pw.inverse(),
-                })
+    // 多选拖动（第 32 批 Translate；第 38 批起 Rotate / Scale 也收）：把其它顶层选中项记下来。
+    // Translate 同量平移；Rotate / Scale 绕组枢轴（见下面的 pivot）一起转/一起缩。
+    let extra_items: Vec<DragExtra> = top_level_drag_targets(scene, id, extras)
+        .into_iter()
+        .filter_map(|e| {
+            let l = scene.local(e).ok()?;
+            let pw = match scene.parent(e) {
+                Ok(Some(p)) => scene.world_matrix(p).unwrap_or(glam::Mat4::IDENTITY),
+                _ => glam::Mat4::IDENTITY,
+            };
+            let (_, rot, _) = pw.to_scale_rotation_translation();
+            Some(DragExtra {
+                entity: e,
+                start_local: l,
+                start_world: pw.transform_point3(l.translation),
+                parent_inv: pw.inverse(),
+                parent_rot: rot,
             })
-            .collect()
-    } else {
-        Vec::new()
-    };
+        })
+        .collect();
     let world_pos = scene
         .world_matrix(id)
         .map(|m| m.w_axis.truncate())
         .unwrap_or(local.translation);
+    // 第 38 批：组枢轴 = 主项与其余顶层选中项**世界位置的平均值**（起拖时算一次）。
+    // 单选中 pivot == 自身位置 ⇒ 绕自身旋转 / 缩放，位置不动（与旧行为一致）。
+    let pivot = {
+        let mut acc = world_pos;
+        for ex in &extra_items {
+            acc += ex.start_world;
+        }
+        acc / ((extra_items.len() + 1) as f32)
+    };
     // 旋转模式：只要点在物体上就开始转
     if mode == crate::engine::gizmo::Mode::Rotate {
         return (
@@ -1420,8 +1436,10 @@ pub fn begin_drag(
                 kind: DragKind::RotateY {
                     start_ndc: ndc,
                     start_rotation: local.rotation,
+                    start_world: world_pos,
+                    pivot,
                 },
-                extras: Vec::new(),
+                extras: extra_items,
             }),
         );
     }
@@ -1452,8 +1470,10 @@ pub fn begin_drag(
                 kind: DragKind::Scale {
                     drag,
                     start_scale: local.scale,
+                    start_world: world_pos,
+                    pivot,
                 },
-                extras: Vec::new(),
+                extras: extra_items,
             }),
         );
     }
@@ -1535,7 +1555,7 @@ pub fn update_drag(
             }
             ok
         }
-        DragKind::Scale { drag, start_scale } => {
+        DragKind::Scale { drag, start_scale, start_world, pivot } => {
             let (o, dd) = crate::engine::gizmo::screen_ray(
                 view.eye,
                 view.forward,
@@ -1551,26 +1571,42 @@ pub fn update_drag(
             };
             let delta = (moved - drag.start_translation()).dot(drag.axis().dir());
             let f = crate::engine::gizmo::scale_factor_from_drag(delta);
-            scene
+            // 第 38 批：多选缩放 —— 主项与其余顶层项都**绕组枢轴**按 f 缩放位置，各自 scale 同乘 f。
+            // 单选中 pivot == 自身位置 ⇒ 位置不动（与旧行为一致）。
+            let main_local = parent_world
+                .inverse()
+                .transform_point3(pivot + (start_world - pivot) * f);
+            let mut ok = scene
                 .set_local(
                     ed.entity,
                     crate::engine::scene::Transform {
+                        translation: main_local,
                         scale: start_scale * f,
                         ..local
                     },
                 )
-                .is_ok()
+                .is_ok();
+            for ex in &ed.extras {
+                let mut tr = ex.start_local;
+                tr.scale = ex.start_local.scale * f;
+                let nw = pivot + (ex.start_world - pivot) * f;
+                tr.translation = ex.parent_inv.transform_point3(nw);
+                if scene.set_local(ex.entity, tr).is_err() {
+                    ok = false;
+                }
+            }
+            ok
         }
         DragKind::RotateY {
             start_ndc,
             start_rotation,
+            start_world,
+            pivot,
         } => {
-            let world_pos = scene
-                .world_matrix(ed.entity)
-                .map(|m| m.w_axis.truncate())
-                .unwrap_or(local.translation);
+            // 角度映射用**起拖时的世界位置**（第 38 批）：多选绕枢轴转时主项自己会移动，
+            // 若每帧都用当前世界位置，拖动中的 NDC→角度会漂移。单选中两者相同，行为不变。
             let Some(d) =
-                crate::engine::gizmo::rotate_delta_y(world_pos, view, start_ndc, ndc)
+                crate::engine::gizmo::rotate_delta_y(start_world, view, start_ndc, ndc)
             else {
                 return false;
             };
@@ -1587,15 +1623,33 @@ pub fn update_drag(
                 * start_rotation)
                 .normalize();
             let rot = crate::engine::gizmo::snap_rotation_y(rot_raw, scene.snap_angle());
-            scene
+            // 主项的**已吸附世界旋转增量**：由本地增量换算（parents 各不相同时 extras 用同一个世界增量）。
+            let local_delta = start_rotation.inverse() * rot;
+            let world_delta = (parent_rot * local_delta * parent_rot.inverse()).normalize();
+            let main_local = parent_world
+                .inverse()
+                .transform_point3(pivot + world_delta * (start_world - pivot));
+            let mut ok = scene
                 .set_local(
                     ed.entity,
                     crate::engine::scene::Transform {
+                        translation: main_local,
                         rotation: rot,
                         ..local
                     },
                 )
-                .is_ok()
+                .is_ok();
+            for ex in &ed.extras {
+                let mut tr = ex.start_local;
+                let local_d = ex.parent_rot.inverse() * world_delta * ex.parent_rot;
+                tr.rotation = (local_d * ex.start_local.rotation).normalize();
+                let nw = pivot + world_delta * (ex.start_world - pivot);
+                tr.translation = ex.parent_inv.transform_point3(nw);
+                if scene.set_local(ex.entity, tr).is_err() {
+                    ok = false;
+                }
+            }
+            ok
         }
     }
 }
@@ -2276,7 +2330,8 @@ mod tests {
 
     /// 🔴 第 32 批（E3 工具化：编辑器多选拖动）：Translate 拖动时其余顶层选中项同量平移
     /// （用主项**吸附后**世界位移、其余项不各自吸附 ⇒ 相对位置保持）；子项不重复平移；
-    /// Rotate 模式不带 extras；`top_level_drag_targets` 排除主项 / 子项 / 只读 / 嵌套。
+    /// 第 38 批起 Rotate 也收集 extras（组枢轴旋转见下面专属判据）；`top_level_drag_targets`
+    /// 排除主项 / 子项 / 只读 / 嵌套。
     ///
     /// 反向验证：把 `editor.rs` 里 `if true { // multi_drag_extras` 改成 `if false {`
     /// ⇒ extras 一个都不动，本判据红。
@@ -2339,7 +2394,7 @@ mod tests {
             (s.local(b).unwrap().translation.y - ta.y).abs() < 1e-5,
             "重复 update 不得累积"
         );
-        // Rotate 模式不带 extras（只转主项）
+        // 第 38 批起 Rotate 也带 extras（组枢轴旋转）
         let pos_a = s.world_matrix(a).unwrap().w_axis.truncate();
         let from2 = crate::engine::gizmo::project_to_ndc(
             &view,
@@ -2357,13 +2412,138 @@ mod tests {
         );
         assert_eq!(sel2, Some(a));
         let drag2 = drag2.expect("点物体即开始旋转");
-        assert!(drag2.extras.is_empty(), "Rotate 不带 extras");
-        assert!(update_drag(&mut s, &view, &drag2, (from2.0, from2.1 + 0.2)));
-        assert_eq!(
+        assert_eq!(drag2.extras.len(), 1, "第 38 批起 Rotate 也带 extras");
+        // 起拖点在 a 正上方（角度 90°），目标点要**水平偏一点**才有角度增量。
+        assert!(update_drag(&mut s, &view, &drag2, (from2.0 + 0.2, from2.1)));
+        let yaw_a = s.local(a).unwrap().rotation.to_euler(glam::EulerRot::YXZ).0;
+        let yaw_b = s.local(b).unwrap().rotation.to_euler(glam::EulerRot::YXZ).0;
+        assert!(
+            (yaw_a - yaw_b).abs() < 1e-3,
+            "多选旋转两件应同步：a={yaw_a} b={yaw_b}"
+        );
+        assert_ne!(
             s.local(b).unwrap().translation,
             before_b,
-            "旋转不得带走 b 的位置"
+            "组旋转应让 b 绕枢轴公转（不再是原地不动）"
         );
     }
 
+
+    /// 🔴 第 38 批（E3 工具化：多选 Rotate 组枢轴）：Rotate 拖动时其余顶层选中项绕**组枢轴**
+    /// （主项与 extras 起拖时世界位置的平均值）同步旋转 —— 不是各自原地转。
+    ///
+    /// 反向验证：把 `editor.rs` 里 extras 公转那行
+    /// `let nw = pivot + world_delta * (ex.start_world - pivot)`（源码行尾带分号）改成
+    /// `let nw = ex.start_world;` ⇒ extras 只原地转、不绕枢轴公转，本判据红。
+    #[test]
+    fn multi_selection_rotate_drag_orbits_extras_around_group_pivot() {
+        let view = crate::engine::gizmo::ViewInfo {
+            eye: Vec3::ZERO,
+            forward: Vec3::new(0.0, 0.0, -1.0),
+            right: Vec3::X,
+            up: Vec3::Y,
+            half_fov_y: std::f32::consts::FRAC_PI_4,
+            aspect: 1.0,
+        };
+        let mut s = Scene::new();
+        let a = s.spawn(None, Transform::from_translation(Vec3::new(0.0, 0.0, -3.0)));
+        let b = s.spawn(None, Transform::from_translation(Vec3::new(2.0, 0.0, -3.0)));
+        let (cx, cy) = crate::engine::gizmo::project_to_ndc(&view, Vec3::new(0.0, 0.0, -3.0))
+            .expect("投影");
+        let (sel, drag) = begin_drag(
+            &s,
+            &view,
+            (cx + 0.2, cy),
+            0.9,
+            crate::engine::gizmo::Mode::Rotate,
+            &[a, b],
+        );
+        assert_eq!(sel, Some(a));
+        let drag = drag.expect("旋转模式点中物体就该起拖");
+        assert_eq!(drag.extras.len(), 1, "多选 Rotate 应带上 b");
+        assert!(update_drag(&mut s, &view, &drag, (cx, cy + 0.2)), "必须写回");
+        let la = s.local(a).unwrap();
+        let lb = s.local(b).unwrap();
+        let ya = la.rotation.to_euler(glam::EulerRot::YXZ).0;
+        let yb = lb.rotation.to_euler(glam::EulerRot::YXZ).0;
+        assert!(
+            (ya - yb).abs() < 1e-3,
+            "a/b 必须转同一角度：{ya} vs {yb}"
+        );
+        assert!(
+            (ya.abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+            "应转 90°，实际 {}°",
+            ya.to_degrees()
+        );
+        // 枢轴 = (1,0,-3)：90° 后 a → (1,0,-2)、b → (1,0,-4)（方向由旋转符号定，这里判中点与公转）
+        assert!(
+            (la.translation + lb.translation - Vec3::new(2.0, 0.0, -6.0)).length() < 1e-3,
+            "两件中点必须仍在枢轴 (1,0,-3)：a={:?} b={:?}",
+            la.translation,
+            lb.translation
+        );
+        assert!(
+            (la.translation - Vec3::new(0.0, 0.0, -3.0)).length() > 0.5
+                && (lb.translation - Vec3::new(2.0, 0.0, -3.0)).length() > 0.5,
+            "a/b 都应绕枢轴公转，不是原地：a={:?} b={:?}",
+            la.translation,
+            lb.translation
+        );
+    }
+
+    /// 🔴 第 38 批（E3 工具化：多选 Scale 组枢轴）：Scale 拖动时其余顶层选中项绕组枢轴按同一
+    /// 倍率缩放位置，且各自 scale 同乘该倍率。
+    ///
+    /// 反向验证：把 `editor.rs` 里 extras 缩放位置那行
+    /// `let nw = pivot + (ex.start_world - pivot) * f`（源码行尾带分号）改成
+    /// `let nw = ex.start_world;` ⇒ extras 只变大、位置不绕枢轴缩放，本判据红。
+    #[test]
+    fn multi_selection_scale_drag_scales_extras_around_group_pivot() {
+        let view = crate::engine::gizmo::ViewInfo {
+            eye: Vec3::new(0.0, 0.0, 5.0),
+            forward: Vec3::new(0.0, 0.0, -1.0),
+            right: Vec3::X,
+            up: Vec3::Y,
+            half_fov_y: std::f32::consts::FRAC_PI_4,
+            aspect: 1.0,
+        };
+        let mut s = Scene::new();
+        let a = s.spawn(None, Transform::from_translation(Vec3::ZERO));
+        let b = s.spawn(None, Transform::from_translation(Vec3::new(2.0, 0.0, 0.0)));
+        let grip = Vec3::new(0.5, 0.0, 0.0);
+        let (gx, gy) = crate::engine::gizmo::project_to_ndc(&view, grip).expect("投影");
+        let (sel, drag) = begin_drag(
+            &s,
+            &view,
+            (gx, gy),
+            0.9,
+            crate::engine::gizmo::Mode::Scale,
+            &[a, b],
+        );
+        assert_eq!(sel, Some(a));
+        let drag = drag.expect("抓中把手就该起拖");
+        assert_eq!(drag.extras.len(), 1, "多选 Scale 应带上 b");
+        let (tx, ty) = crate::engine::gizmo::project_to_ndc(&view, Vec3::new(1.5, 0.0, 0.0))
+            .expect("投影");
+        assert!(update_drag(&mut s, &view, &drag, (tx, ty)), "必须写回");
+        let la = s.local(a).unwrap();
+        let lb = s.local(b).unwrap();
+        assert!(
+            (la.scale.x - 2.0).abs() < 1e-2 && (lb.scale.x - 2.0).abs() < 1e-2,
+            "两件都应缩放 2 倍：a={:?} b={:?}",
+            la.scale,
+            lb.scale
+        );
+        // 枢轴 = (1,0,0)，f=2 ⇒ a → (-1,0,0)、b → (3,0,0)
+        assert!(
+            (la.translation - Vec3::new(-1.0, 0.0, 0.0)).length() < 1e-2,
+            "a 绕枢轴缩放位置错：{:?}",
+            la.translation
+        );
+        assert!(
+            (lb.translation - Vec3::new(3.0, 0.0, 0.0)).length() < 1e-2,
+            "b 绕枢轴缩放位置错：{:?}",
+            lb.translation
+        );
+    }
 }

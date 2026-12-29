@@ -75,7 +75,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 281 / 共 283**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 283 / 共 285**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -607,7 +607,7 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
 ### 已结案（一行一条，别再照旧条目找；细节见 `docs/PROGRESS.md`）
 
 - **GLB `byteStride`（第 27 批）**：`accessor_span` 唯一布局校验：stride ∈ [4,252] 4 倍数且 ≥ 元素、accessor ≤ view.byteLength 与 BIN；判据 `glb_hostile_byte_stride_rejected_and_interleaved_layout_exact`。
-- **多选拖动（第 32 批）**：Translate 同量平移其余顶层选中项（`top_level_drag_targets`；Rotate/Scale 只主项）；`gizmo.mouse_drag` 同语义。
+- **多选拖动（第 32/38 批）**：Translate 同量平移；Rotate/Scale 绕组枢轴（主项+extras 世界位置平均）旋转/缩放位置；`top_level_drag_targets` 排除主项/子项/只读；`gizmo.mouse_drag` 同语义。
 - **资产列表过滤（第 31 批）**：`AssetBrowser::filtered(needle)`（路径子串，忽略大小写；空表区分无匹配/空目录）；`asset.browse/count/step` 第三参数可带子串。
 - **`config.rs` `pt_enable` 持久化**：`load_from` / `save_to` 均已接线并有单测。
 

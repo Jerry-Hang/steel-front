@@ -172,16 +172,13 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
 
 - **E1 AIPC 上报（P5 收尾）**
   - ✅ 23（2026-12-24）多行 `TEL` 包：`tel.frame` / `tel.scene` / `tel.pick`——一包 = 一份当前状态快照。
-- **E2 渲染器审查漏项（小步收尾；本机无 VVL，静态判据 + 出图）**
-  - ✅ 24（2026-12-24）UR-14 + UR-15：截图配对/命令缓冲守卫；chunk / prop_lods 真销毁与配对失败清理。
-  - 25 UR-12 + UR-18：PT init/重建 与 pipeline 初始化错误路径资源泄漏。
-  - 26 UR-16 + UR-19 + UR-04 + UR-13 + UR-21：CHUNK 槽位不变量、PT 道具 key 含内容、Drop 顺序、
-    textures 长度等式检查、`bytemuck_bytes` 收窄。
+- **E2 渲染器审查漏项（✅ 已清空；2026-12-29）**
+  - ✅ 24 UR-14 + UR-15；34 UR-18；35 UR-16；36 UR-19；37 UR-12（UR-04/10/13 已在更早批次收尾）。
 - **E3 工具化主线（优先；编辑器 + 资产管线 + AI 控制面）**
-  - 27 编辑器能力盘点 + 补齐：场景树 / 检视面板字段与操作（重命名、删除键、多选变换、撤销覆盖）。
-  - 28 资产管线工具：GLB `byteStride` 红测；import / prefab / 工程导出 原子性与清单；资产浏览器（目录/搜索）。
-  - 29 AIPC 协议/命令面深化：编辑器能做的都走同一命令表；查询/自述/批量回执。
-  - 30 编辑器 UI 细节：树过滤/搜索、快捷键、面板提示与布局。
+  - ✅ 27–33（2026-12-24~29）：GLB `byteStride`、存盘原子性、场景树 ↑↓、资产列表过滤、多选批量与 Translate 组拖动、
+    工程路径记忆 + Ctrl+S/Ctrl+O。
+  - ✅ 38（2026-12-29）：多选 Rotate / Scale 绕组枢轴（主项 + extras 世界位置平均）旋转/缩放。
+  - 续：AIPC 批量回执 / 编辑器面板提示与布局等细节。
 - **E4 分层收尾（大件，末期）**
-  - 31+ 玩法模块自 `engine/` 迁到 `game/`（`engine/game`、map、weapons、ai、city、objective），
+  - 39+ 玩法模块自 `engine/` 迁到 `game/`（`engine/game`、map、weapons、ai、city、objective），
     棘轮冻结为「engine 不含 `crate::engine::game`」；renderer 只吃 Scene/SceneView。
