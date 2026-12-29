@@ -9123,3 +9123,22 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **字模**：`盯`(U+76EF) 缺字模 ⇒ 改「校验」。
 - 门禁：build 0 警告；test 1222 lib + 1 rdv；claim 298/300；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,491 B。
+
+### 2026-12-29 第 53 批：E3 工具化——AIPC 改选中后场景树滚动跟随
+
+- **缺口**：`tree_scroll` 只在编辑器的 ↑/↓（`app_events.rs`）和滚轮里更新；AIPC 的
+  `scene.spawn` / `scene.select_step` / `scene.select_many` / `asset.step` 等改了 `selection`
+  后写回 `App`，但面板不滚 ⇒ 选中窗口外的实体时树里看不到它，像"没选中"。
+- **改法**：
+  - `editor::reveal_tree_selection(offset, rows, selection) -> usize`：选中在 `rows` 里 →
+    `scroll_to_row`（与 ↑/↓ 同一实现）；无选中 / 选中被过滤掉 → `clamp_scroll`；
+  - `app_update.rs` 新增 `GameApp::reveal_tree_selection(prev)`：只在 `selection` 变化时动作
+    （不抢滚轮），取 `tree_rows(scene, tree_filter)` 后调 editor 版；
+  - 三条 `PluginCtx` 写回路径接线：插件帧、AIPC 帧（在 `aipc` 借用结束后调用）、
+    `RV3D_PLUGIN_CMD` 一次性命令块（`drop(ctx)` 之后）。
+- **判据** `reveal_tree_selection_scrolls_window_to_the_selected_row`：40 行夹具中 row 25
+  从 offset 0 滚到 10（26-16）、窗口内不滚、上方选中滚回 2、无选中不滚、选中不在可见行只夹住；
+  并 `include_str!("../app_update.rs")` 断言三条写回路径都有 `self.reveal_tree_selection(prev_selection);`。
+  注入 `Some(pos) => scroll_to_row(...)` → `Some(_pos) => offset` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1223 lib + 1 rdv；claim 299/301；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,489 B。

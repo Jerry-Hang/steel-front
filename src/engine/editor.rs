@@ -535,6 +535,25 @@ pub fn tree_row_at(
     Some(row)
 }
 
+/// 场景树滚动跟随：选中项在窗口外时把 `tree_scroll` 挪到能看见它的位置
+/// （选中行不在 `rows` 里 = 只按 `rows` 长度夹住 offset，保持原位）。
+///
+/// 第 53 批（E3）：AIPC 选中命令不经过编辑器按键分支，旧实现 `tree_scroll` 只在
+/// ↑/↓ 与滚轮里更新 ⇒ 选中窗口外的实体时面板不动，看起来像没选中。
+pub fn reveal_tree_selection(
+    offset: usize,
+    rows: &[EntityId],
+    selection: Option<EntityId>,
+) -> usize {
+    let Some(id) = selection else {
+        return clamp_scroll(offset, rows.len());
+    };
+    match rows.iter().position(|&r| r == id) {
+        Some(pos) => scroll_to_row(offset, pos, rows.len()),
+        None => clamp_scroll(offset, rows.len()),
+    }
+}
+
 /// 资产面板翻屏（编辑态 `PageUp` / `PageDown` 路由到这里；`delta < 0` 上一屏，否则下一屏）。
 ///
 /// 返回翻完后的屏号。循环/空表语义在 `AssetBrowser` 里（末屏下一屏回第一屏、空表停在 0 屏）。
@@ -2673,6 +2692,50 @@ mod tests {
         assert!(ev.contains("KeyCode::PageUp => KeyKind::PageUp"));
         assert!(ev.contains("KeyCode::PageDown => KeyKind::PageDown"));
         assert!(ev.contains("step_asset_page("), "按键分支必须真调翻屏");
+    }
+
+    /// 第 53 批（E3）：`reveal_tree_selection` 让选中项落进可见窗口（AIPC 改选中后场景树跟随）。
+    ///
+    /// 反向验证：把 `src/engine/editor.rs` 里 `reveal_tree_selection` 的
+    /// `Some(pos) => scroll_to_row(offset, pos, rows.len()),` 改成 `Some(_pos) => offset,`
+    /// ⇒ 选中窗口外时断言红。
+    #[test]
+    fn reveal_tree_selection_scrolls_window_to_the_selected_row() {
+        let mut scene = crate::engine::scene::Scene::new();
+        for _ in 0..40 {
+            scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        }
+        let rows = tree_rows(&scene, TreeFilter::All);
+        assert!(rows.len() >= 40, "夹具应有 40 行以上");
+        let far = rows[25];
+        assert_eq!(
+            reveal_tree_selection(0, &rows, Some(far)),
+            10,
+            "第 26 行应滚到窗口底部（26 - 16 = 10）"
+        );
+        assert_eq!(
+            reveal_tree_selection(10, &rows, Some(far)),
+            10,
+            "已在窗口内不滚"
+        );
+        assert_eq!(
+            reveal_tree_selection(10, &rows, Some(rows[2])),
+            2,
+            "上方选中要滚回去"
+        );
+        assert_eq!(reveal_tree_selection(5, &rows, None), 5, "无选中不滚");
+        assert_eq!(
+            reveal_tree_selection(5, &rows[..20], Some(far)),
+            4,
+            "选中的行不在可见行里时只按行数夹住 offset"
+        );
+        let upd = include_str!("../app_update.rs");
+        assert!(
+            upd.matches("self.reveal_tree_selection(prev_selection);")
+                .count()
+                >= 3,
+            "三条写回路径都必须接上滚动跟随"
+        );
     }
 
 }

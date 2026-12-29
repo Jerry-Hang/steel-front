@@ -363,3 +363,5 @@ browser_panel_header_keeps_page_hint_inside_the_panel | src/engine/asset_browser
 asset_step_drives_the_live_editor_browser_when_attached | src/engine/plugin.rs |             b.move_selection(shift); |             if false { b.move_selection(shift); }
 # ── 2026-12-29 第 52 批（E3：资产面板点击写回选中下标）──
 browser_select_index_moves_marker_and_page_for_clicks | src/engine/asset_browser.rs |         self.page = idx / self.per_page; |         self.page = 0;
+# ── 2026-12-29 第 53 批（E3：AIPC 改选中后场景树滚动跟随）──
+reveal_tree_selection_scrolls_window_to_the_selected_row | src/engine/editor.rs |         Some(pos) => scroll_to_row(offset, pos, rows.len()), |         Some(_pos) => offset,

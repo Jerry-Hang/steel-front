@@ -8,6 +8,21 @@ use crate::engine::camera::CameraMode;
 use crate::{env_f32, env_truthy, last_fg_pid, my_pid, GameApp, GameState, Particle};
 
 impl GameApp {
+    /// 第 53 批（E3）：选中项变化后让场景树滚到它（AIPC 选中命令不经过编辑器按键分支，
+    /// 旧实现 `tree_scroll` 只在↑/↓与滚轮里更新 ⇒ 选中窗口外的实体像没选中）。
+    /// 只在 `selection` 变化时动作，不抢用户手动滚轮。
+    fn reveal_tree_selection(&mut self, prev_selection: Option<crate::engine::scene::EntityId>) {
+        if self.selection == prev_selection {
+            return;
+        }
+        let Some(id) = self.selection else {
+            return;
+        };
+        let rows = crate::engine::editor::tree_rows(self.game.scene(), self.tree_filter);
+        self.tree_scroll =
+            crate::engine::editor::reveal_tree_selection(self.tree_scroll, &rows, Some(id));
+    }
+
     /// `RV3D_EDIT_PROOF=1`：每 60 帧对 `dump_lines` 求 FNV-1a 哈希，验证冻结或推进态。
     pub(crate) fn maybe_log_edit_proof(&mut self) {
         if crate::syscfg::flag("RV3D_EDIT_PROOF") {
@@ -86,6 +101,7 @@ impl GameApp {
             let wave_now = self.game.wave_info();
             let active_map = self.game.map_path().map(str::to_string);
             let selections = self.selections.clone();
+            let prev_selection = self.selection;
             let mut ctx =
                 crate::engine::plugin::PluginCtx::new(&mut self.game.scene, &mut self.undo, time, dt);
             ctx.selection = self.selection;
@@ -119,6 +135,7 @@ impl GameApp {
                 self.game.custom_project_active = true;
                 self.prop_map_gen = u64::MAX;
             }
+            self.reveal_tree_selection(prev_selection);
             self.apply_bake_requests(bakes);
             self.apply_reload_requests(reloads);
             self.apply_focus(focus);
@@ -139,6 +156,7 @@ impl GameApp {
         let mut pending_npc_state = None;
         let mut pending_shot = None;
         let mut pending_wave = None;
+        let prev_selection = self.selection;
         if let Some(aipc) = self.aipc.as_mut() {
             // 先把要用的标量取出来（都是 Copy），避免同时借 `game` 的两块。
             let time = self.game.time;
@@ -252,6 +270,7 @@ impl GameApp {
             }
             aipc.push_telemetry(payload);
         }
+        self.reveal_tree_selection(prev_selection);
         self.apply_bake_requests(pending_bakes);
         self.apply_reload_requests(pending_reloads);
         self.apply_focus(pending_focus);
@@ -277,6 +296,7 @@ impl GameApp {
                 let wave_now = self.game.wave_info();
                 let active_map = self.game.map_path().map(str::to_string);
                 let selections = self.selections.clone();
+                let prev_selection = self.selection;
                 let (npc_states, soldier_clips) = Self::snapshot_npc_anim_inputs(&self.game);
                 let anim_clock = self.anim_clock;
                 let mut ctx =
@@ -326,6 +346,7 @@ impl GameApp {
                     self.game.custom_project_active = true;
                     self.prop_map_gen = u64::MAX;
                 }
+                self.reveal_tree_selection(prev_selection);
                 self.apply_bake_requests(bakes);
                 self.apply_reload_requests(reloads);
                 self.apply_focus(focus);
