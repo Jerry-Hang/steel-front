@@ -13,10 +13,10 @@ use super::*;
 /// ⚠️ 用了守卫之后**不能再留显式 `free_command_buffers`**，否则释放两次
 /// （`VkCommandBuffer` 重复释放是未定义行为，而且这种"双份释放"正是本仓
 /// `set_shadow_props` 那个二次释放的同形）。
-struct CmdBufferGuard<'a> {
+pub(crate) struct CmdBufferGuard<'a> {
     device: &'a ash::Device,
     pool: vk::CommandPool,
-    cmd_buffer: vk::CommandBuffer,
+    pub(crate) cmd_buffer: vk::CommandBuffer,
 }
 
 impl Drop for CmdBufferGuard<'_> {
@@ -79,6 +79,89 @@ impl Drop for PipelineLayoutGuard<'_> {
             // SAFETY: layout 由同一 device 创建；keep=false 时所有权仍在本守卫。
             unsafe {
                 self.device.destroy_pipeline_layout(self.layout, None);
+            }
+        }
+    }
+}
+
+/// 第 37 批（UR-12）：一次性命令缓冲的分配 + 守卫。PT 的初始化 / 重建 / 调试入口
+/// 在此前都自己 `allocate_command_buffers` 再在函数尾 `free_command_buffers` ——
+/// 分配之后的任一 `?` 早退（begin / record / end / submit / wait）都会漏掉它。
+pub(crate) fn allocate_guarded_command_buffer<'a>(
+    device: &'a ash::Device,
+    pool: vk::CommandPool,
+) -> Result<CmdBufferGuard<'a>, String> {
+    let alloc = vk::CommandBufferAllocateInfo::default()
+        .command_pool(pool)
+        .level(vk::CommandBufferLevel::PRIMARY)
+        .command_buffer_count(1);
+    let cb = unsafe { device.allocate_command_buffers(&alloc) }
+        .map_err(|e| format!("分配一次性命令缓冲失败: {e}"))?[0];
+    Ok(CmdBufferGuard {
+        device,
+        pool,
+        cmd_buffer: cb,
+    })
+}
+
+/// 第 37 批（UR-12）：一对 `(buffer, memory)` 的 RAII 守卫（host-visible 回读/暂存用）。
+///
+/// `map` 会记住映射长度：任一 `?` 早退时 Drop 先 `unmap_memory` 再销毁 buffer / 释放 memory
+/// （释放仍在映射中的内存是非法用法）。正常路径调用方可以显式 `unmap()`，重复调用无副作用。
+pub(crate) struct HostBufferGuard<'a> {
+    device: &'a ash::Device,
+    pub(crate) buffer: vk::Buffer,
+    pub(crate) memory: vk::DeviceMemory,
+    mapped_bytes: u64,
+}
+
+impl<'a> HostBufferGuard<'a> {
+    pub(crate) fn new(
+        device: &'a ash::Device,
+        buffer: vk::Buffer,
+        memory: vk::DeviceMemory,
+    ) -> Self {
+        Self {
+            device,
+            buffer,
+            memory,
+            mapped_bytes: 0,
+        }
+    }
+
+    /// 映射整段（只接受一次；重复映射会覆盖长度，但所有权仍在本守卫）。
+    pub(crate) fn map(&mut self, size: u64) -> Result<*mut std::ffi::c_void, String> {
+        let p = unsafe {
+            self.device
+                .map_memory(self.memory, 0, size, vk::MemoryMapFlags::empty())
+        }
+        .map_err(|e| format!("映射 host buffer 失败: {e}"))?;
+        self.mapped_bytes = size;
+        Ok(p)
+    }
+
+    /// 取消映射（幂等）。之后仍由 Drop 负责销毁句柄。
+    pub(crate) fn unmap(&mut self) {
+        if self.mapped_bytes > 0 {
+            // SAFETY: 只有 `map` 成功后才置位 mapped_bytes，且本守卫是这段映射的唯一持有者。
+            unsafe {
+                self.device.unmap_memory(self.memory);
+            }
+            self.mapped_bytes = 0;
+        }
+    }
+}
+
+impl Drop for HostBufferGuard<'_> {
+    fn drop(&mut self) {
+        self.unmap();
+        // SAFETY: buffer / memory 由同一 device 创建；字段私有 ⇒ 只会释放一次。
+        unsafe {
+            if self.buffer != vk::Buffer::null() {
+                self.device.destroy_buffer(self.buffer, None);
+            }
+            if self.memory != vk::DeviceMemory::null() {
+                self.device.free_memory(self.memory, None);
             }
         }
     }

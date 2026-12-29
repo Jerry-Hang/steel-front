@@ -329,3 +329,5 @@ marker_slots_leave_last_slot_to_chunk_and_upload_is_capped | src/engine/renderer
 
 # ── 2026-12-29 第 36 批（UR-19：PT 道具缓存键带 generation）──
 pt_prop_cache_key_includes_generation_so_overwritten_geometry_rebuilds | src/engine/renderer/pt_render.rs |     let gen_field = if true { // pt_prop_key_generation |     let gen_field = if false { // pt_prop_key_generation
+# ── 2026-12-29 第 37 批（UR-12：PT 初始化/一次性路径 Drop 守卫）──
+pt_init_and_one_shot_paths_are_drop_guarded | src/engine/renderer/pt_assets.rs |             pt_destroy_assets_raw(self.instance, self.device, &self.assets); |             let _ = &self.assets;

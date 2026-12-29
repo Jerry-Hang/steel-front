@@ -284,6 +284,34 @@ pub struct PtAssets {
     pub prop_tris: u32,
 }
 
+impl PtAssets {
+    /// 全 null 的占位值（第 37 批，UR-12）：RAII 守卫在构建中途持有它，失败时
+    /// `pt_destroy_assets_raw` 只销毁非 null 句柄；`take()` 之后守卫里也留一份，
+    /// Drop 就成了空操作。
+    pub fn null() -> Self {
+        Self {
+            tlas: ash::vk::AccelerationStructureKHR::null(),
+            blas: ash::vk::AccelerationStructureKHR::null(),
+            tlas_buf: ash::vk::Buffer::null(),
+            tlas_mem: ash::vk::DeviceMemory::null(),
+            blas_buf: ash::vk::Buffer::null(),
+            blas_mem: ash::vk::DeviceMemory::null(),
+            verts_buf: ash::vk::Buffer::null(),
+            verts_mem: ash::vk::DeviceMemory::null(),
+            idx_buf: ash::vk::Buffer::null(),
+            idx_mem: ash::vk::DeviceMemory::null(),
+            inst_buf: ash::vk::Buffer::null(),
+            inst_mem: ash::vk::DeviceMemory::null(),
+            mat_buf: ash::vk::Buffer::null(),
+            mat_mem: ash::vk::DeviceMemory::null(),
+            scratch_buf: ash::vk::Buffer::null(),
+            scratch_mem: ash::vk::DeviceMemory::null(),
+            scratch_blas: 0,
+            prop_tris: 0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2,6 +2,7 @@
 // 本模块是 `renderer` 的后代 ⇒ 照旧看得见 Renderer 的私有字段、私有方法与文件作用域私有项；
 // `use super::*;` 把上一层的名字（含它的 use 绑定）转发进来。
 use super::*;
+use super::pt_assets::{PtAssetsGuard, PtOneShotGuard};
 
 /// PT 道具缓存键（第 36 批，UR-19）：`(generation, 主 VB raw, 属性表 raw, 索引数)`。
 ///
@@ -177,10 +178,15 @@ impl Renderer {
         boxes: &[crate::engine::ray_tracer::PtBox],
         size: u32,
     ) -> Result<(), String> {
-        let assets = self.build_pt_as(boxes)?;
+        // 第 37 批（UR-12）：资源全部交给守卫 —— 任一 `?` 早退都会逆序销毁。
+        let built = self.build_pt_as(boxes)?;
+        let assets_guard = PtAssetsGuard::from_assets(&self.instance, &self.device, built);
+        let assets = &assets_guard.assets;
+        let mut g = PtOneShotGuard::new(&self.device);
         let vs_module = self
             .create_shader_module(&crate::shaders::PT_FRAME_SPV.to_vec())
             .map_err(|e| format!("PT_FRAME module: {e}"))?;
+        g.module = vs_module;
         let as_layout = vk::DescriptorSetLayoutBinding::default()
             .binding(0)
             .descriptor_type(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR)
@@ -224,6 +230,7 @@ impl Renderer {
         let set_create = vk::DescriptorSetLayoutCreateInfo::default().bindings(&set_bindings);
         let set_layout_handle = unsafe { self.device.create_descriptor_set_layout(&set_create, None) }
             .map_err(|e| format!("PT set: {e}"))?;
+        g.setl = set_layout_handle;
         let pipe_layouts = [set_layout_handle];
         let pc_ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
@@ -232,6 +239,7 @@ impl Renderer {
         let pipe_create = vk::PipelineLayoutCreateInfo::default().set_layouts(&pipe_layouts).push_constant_ranges(&pc_ranges);
         let pipe_layout = unsafe { self.device.create_pipeline_layout(&pipe_create, None) }
             .map_err(|e| format!("PT layout: {e}"))?;
+        g.layout = pipe_layout;
         let stage_info = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::COMPUTE).module(vs_module).name(c"main");
         let compute_info = vk::ComputePipelineCreateInfo::default().stage(stage_info).layout(pipe_layout);
@@ -240,6 +248,7 @@ impl Renderer {
                 .map_err(|e| format!("PT pipe: {:?}", e.1))?
         };
         let compute_pipeline = pipelines[0];
+        g.pipeline = compute_pipeline;
         // 输出存储图像（rgba8, size×size）
         let img_info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -253,11 +262,13 @@ impl Renderer {
             .initial_layout(vk::ImageLayout::UNDEFINED);
         let image = unsafe { self.device.create_image(&img_info, None) }
             .map_err(|e| format!("PT img: {e}"))?;
+        g.img = image;
         let img_reqs = unsafe { self.device.get_image_memory_requirements(image) };
         let img_type = self.pick_memory_type(img_reqs, true)?;
         let img_alloc = vk::MemoryAllocateInfo::default().allocation_size(img_reqs.size).memory_type_index(img_type);
         let img_mem = unsafe { self.device.allocate_memory(&img_alloc, None) }
             .map_err(|e| format!("PT img mem: {e}"))?;
+        g.img_mem = img_mem;
         unsafe { self.device.bind_image_memory(image, img_mem, 0) }
             .map_err(|e| format!("PT img bind: {e}"))?;
         let img_view_info = vk::ImageViewCreateInfo::default()
@@ -267,6 +278,7 @@ impl Renderer {
             .subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
         let view = unsafe { self.device.create_image_view(&img_view_info, None) }
             .map_err(|e| format!("PT view: {e}"))?;
+        g.view = view;
         // 累积图像（RGBA32F）：参考帧一次派发多帧 spp，输出收敛结果而非 1 spp 噪声图
         let acc_info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -278,11 +290,13 @@ impl Renderer {
             .initial_layout(vk::ImageLayout::UNDEFINED);
         let acc_image = unsafe { self.device.create_image(&acc_info, None) }
             .map_err(|e| format!("PT acc: {e}"))?;
+        g.acc = acc_image;
         let acc_reqs = unsafe { self.device.get_image_memory_requirements(acc_image) };
         let acc_type = self.pick_memory_type(acc_reqs, true)?;
         let acc_alloc = vk::MemoryAllocateInfo::default().allocation_size(acc_reqs.size).memory_type_index(acc_type);
         let acc_mem = unsafe { self.device.allocate_memory(&acc_alloc, None) }
             .map_err(|e| format!("PT acc mem: {e}"))?;
+        g.acc_mem = acc_mem;
         unsafe { self.device.bind_image_memory(acc_image, acc_mem, 0) }
             .map_err(|e| format!("PT acc bind: {e}"))?;
         let acc_view_info = vk::ImageViewCreateInfo::default()
@@ -290,6 +304,7 @@ impl Renderer {
             .subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
         let acc_view = unsafe { self.device.create_image_view(&acc_view_info, None) }
             .map_err(|e| format!("PT acc view: {e}"))?;
+        g.acc_view = acc_view;
         // 描述符
         let pool_sizes = [
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR).descriptor_count(1),
@@ -302,6 +317,7 @@ impl Renderer {
         let pool_info = vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&pool_sizes);
         let dpool = unsafe { self.device.create_descriptor_pool(&pool_info, None) }
             .map_err(|e| format!("PT pool: {e}"))?;
+        g.pool = dpool;
         let dset_layouts = [set_layout_handle];
         let dset_alloc = vk::DescriptorSetAllocateInfo::default().descriptor_pool(dpool).set_layouts(&dset_layouts);
         let dset = unsafe { self.device.allocate_descriptor_sets(&dset_alloc) }
@@ -411,13 +427,12 @@ impl Renderer {
         ];
         unsafe { self.device.update_descriptor_sets(&writes, &[]) };
         // 命令：AS 构建 + dispatch + 拷贝回读
-        let alloc = vk::CommandBufferAllocateInfo::default().command_pool(self.command_pool)
-            .level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1);
-        let cb = unsafe { self.device.allocate_command_buffers(&alloc) }.map_err(|e| format!("PT cb: {e}"))?[0];
+        let cb_guard = super::device::allocate_guarded_command_buffer(&self.device, self.command_pool)?;
+        let cb = cb_guard.cmd_buffer;
         let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         unsafe {
             self.device.begin_command_buffer(cb, &begin_info).map_err(|e| format!("PT cb begin: {e}"))?;
-            self.record_pt_build(cb, &assets, boxes.len())?;
+            self.record_pt_build(cb, assets, boxes.len())?;
             let img_bar = vk::ImageMemoryBarrier::default()
                 .src_access_mask(vk::AccessFlags::NONE)
                 .dst_access_mask(vk::AccessFlags::SHADER_WRITE)
@@ -468,7 +483,11 @@ impl Renderer {
             }
             log::info!("PT-VIEW: spp={}", spp);
             // 回读缓冲
-            let (read_buf, read_mem) = self.create_host_buffer(vk::BufferUsageFlags::TRANSFER_DST, (size * size * 4) as u64)?;
+            let (read_buf_raw, read_mem_raw) =
+                self.create_host_buffer(vk::BufferUsageFlags::TRANSFER_DST, (size * size * 4) as u64)?;
+            let mut read_guard =
+                super::device::HostBufferGuard::new(&self.device, read_buf_raw, read_mem_raw);
+            let read_buf = read_guard.buffer;
             let img_bar2 = vk::ImageMemoryBarrier::default()
                 .src_access_mask(vk::AccessFlags::SHADER_WRITE)
                 .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
@@ -494,9 +513,11 @@ impl Renderer {
             // 2026-08-29 修复：AS 构建必须在 dispatch 前完成（wait 保障 TLAS 可见）
             self.device.queue_wait_idle(self.graphics_queue).map_err(|e| format!("PT wait: {e}"))?;
             // 读回 + PNG
-            let m = self.device.map_memory(read_mem, 0, (size * size * 4) as u64, vk::MemoryMapFlags::empty()).map_err(|e| format!("PT map: {e}"))?;
+            let m = read_guard
+                .map((size * size * 4) as u64)
+                .map_err(|e| format!("PT map: {e}"))?;
             let px: Vec<u8> = std::slice::from_raw_parts(m as *const u8, (size * size * 4) as usize).to_vec();
-            self.device.unmap_memory(read_mem);
+            read_guard.unmap();
             log::info!("PT-VIEW px: [{},{},{}] [{},{},{}] [{},{},{}]", px[0], px[1], px[2], px[64*4], px[64*4+1], px[64*4+2], px[10*64*4+20*4], px[10*64*4+20*4+1], px[10*64*4+20*4+2]);
             // BMP 落盘（24bit，程序化写出，无依赖）
             {
@@ -526,38 +547,10 @@ impl Renderer {
                 }
                 std::fs::write("screenshots/pt_ref.bmp", &bmp).map_err(|e| format!("PT bmp: {e}"))?;
             }
-            // 🔴 **回读缓冲必须在这里释放**（2026-10-15，外部复核指出 A5，已确认）：
-            // `read_buf`/`read_mem` 上一版**从头到尾没有一句销毁** —— 每次调用本函数
-            // 就永久泄漏 `size*size*4` 字节的显存 + 一份 host-visible 内存。
-            // ⚠️ 必须写在**它所属的这个块里**（它的作用域到这里就结束了），
-            // 挪到下面的"清理"块会编译不过（那已经是外层作用域）。
-            self.device.destroy_buffer(read_buf, None);
-            self.device.free_memory(read_mem, None);
+            // 回读缓冲（read_guard）离开这个块就销毁 —— 释放交给 Drop，不在这里手写。
         }
-        // 清理
-        unsafe {
-            self.device.destroy_pipeline(compute_pipeline, None);
-            self.device.destroy_pipeline_layout(pipe_layout, None);
-            self.device.destroy_descriptor_set_layout(set_layout_handle, None);
-            self.device.destroy_descriptor_pool(dpool, None);
-            self.device.destroy_shader_module(vs_module, None);
-            self.device.free_command_buffers(self.command_pool, &[cb]);
-            self.device.destroy_image_view(view, None);
-            self.device.destroy_image(image, None);
-            self.device.free_memory(img_mem, None);
-            self.device.destroy_image_view(acc_view, None);
-            self.device.destroy_image(acc_image, None);
-            self.device.free_memory(acc_mem, None);
-            // 🔴 **销毁 PT 资产要走 `pt_destroy_assets`，不能只手写两句销毁 AS**
-            // （2026-10-15，外部复核指出 A5，已确认）。
-            //
-            // 原写法只销毁 `tlas`/`blas` 两个**加速结构对象**，而 `PtAssets` 还持有
-            // **7 组 buffer + device memory**（verts / idx / inst / mat / scratch / tlas_buf /
-            // blas_buf）—— 那些**一句都没释放** ⇒ 每次调用本函数都永久泄漏一批显存。
-            // `pt_destroy_assets` 本来就是为这件事写的（`pt_assets.rs`），
-            // `pt_set_scene_markers` 一直在正确使用它，只有这两个调试入口漏了。
-            self.pt_destroy_assets(&assets);
-        }
+        // 第 37 批（UR-12）：管线 / 图像 / 池 / 资产 / 命令缓冲 / 回读缓冲全部由守卫在
+        // 离开作用域时销毁 —— 成功路径与所有 `?` 早退走同一条清理（见文件顶守卫定义）。
         Ok(())
     }
     /// RT 核心 纯求交吞吐基准（2026-08-29）：RT_BENCH_SPV 全遍历 × iterations
@@ -569,11 +562,16 @@ impl Renderer {
         iterations: u32,
     ) -> Result<(f64, u32), String> {
         // 1) AS
-        let assets = self.build_pt_as(boxes)?;
+        // 第 37 批（UR-12）：资源全部交给守卫 —— 任一 `?` 早退都会逆序销毁。
+        let built = self.build_pt_as(boxes)?;
+        let assets_guard = PtAssetsGuard::from_assets(&self.instance, &self.device, built);
+        let assets = &assets_guard.assets;
+        let mut g = PtOneShotGuard::new(&self.device);
         // 2) compute 管线：RT_BENCH_SPV（内嵌!）
         let vs_module = self
             .create_shader_module(&crate::shaders::RT_BENCH_SPV.to_vec())
             .map_err(|e| format!("RT_BENCH module: {e}"))?;
+        g.module = vs_module;
         let set_layout = vk::DescriptorSetLayoutBinding::default()
             .binding(0)
             .descriptor_type(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR)
@@ -587,6 +585,7 @@ impl Renderer {
             .bindings(&set_bindings);
         let set_layout_handle = unsafe { self.device.create_descriptor_set_layout(&set_create, None) }
             .map_err(|e| format!("RT set layout: {e}"))?;
+        g.setl = set_layout_handle;
         let pipe_layouts = [set_layout_handle];
         let pc_ranges: [vk::PushConstantRange; 0] = [];
         let pipe_create = vk::PipelineLayoutCreateInfo::default()
@@ -594,6 +593,7 @@ impl Renderer {
             .push_constant_ranges(&pc_ranges);
         let pipe_layout = unsafe { self.device.create_pipeline_layout(&pipe_create, None) }
             .map_err(|e| format!("RT pipe layout: {e}"))?;
+        g.layout = pipe_layout;
         let stage_info = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::COMPUTE)
             .module(vs_module)
@@ -606,16 +606,18 @@ impl Renderer {
                 .map_err(|e| format!("RT compute pipeline: {:?}", e.1))?
         };
         let compute_pipeline = pipelines[0];
+        g.pipeline = compute_pipeline;
         // 3) hits 缓冲（N u32，host 可见回读）
         let n = rays as usize;
-        let (hits_buf, hits_mem) = self
+        let (hits_buf_raw, hits_mem_raw) = self
             .create_host_buffer(vk::BufferUsageFlags::STORAGE_BUFFER, (n * 4) as u64)
             .map_err(|e| format!("hits: {e}"))?;
-        let hits_mapped = unsafe {
-            self.device
-                .map_memory(hits_mem, 0, (n * 4) as u64, vk::MemoryMapFlags::empty())
-                .map_err(|e| format!("hits map: {e}"))?
-        };
+        let mut hits_guard =
+            super::device::HostBufferGuard::new(&self.device, hits_buf_raw, hits_mem_raw);
+        let hits_buf = hits_guard.buffer;
+        let hits_mapped = hits_guard
+            .map((n * 4) as u64)
+            .map_err(|e| format!("hits map: {e}"))?;
         unsafe {
             std::ptr::write_bytes(hits_mapped, 0, n * 4);
         }
@@ -632,6 +634,7 @@ impl Renderer {
             .pool_sizes(&pool_sizes);
         let dpool = unsafe { self.device.create_descriptor_pool(&pool_info, None) }
             .map_err(|e| format!("RT pool: {e}"))?;
+        g.pool = dpool;
         let dset_layouts = [set_layout_handle];
         let dset_alloc = vk::DescriptorSetAllocateInfo::default()
             .descriptor_pool(dpool)
@@ -678,16 +681,12 @@ impl Renderer {
         };
         unsafe { self.device.update_descriptor_sets(&[write0, write1], &[]) };
         // 5) 一次性构建命令（AS 构建）
-        let alloc = vk::CommandBufferAllocateInfo::default()
-            .command_pool(self.command_pool)
-            .level(vk::CommandBufferLevel::PRIMARY)
-            .command_buffer_count(1);
-        // 使用帧命令池外的一个独立分配
-        let cb = unsafe { self.device.allocate_command_buffers(&alloc) }.map_err(|e| format!("pt cb: {e}"))?[0];
+        let cb_guard = super::device::allocate_guarded_command_buffer(&self.device, self.command_pool)?;
+        let cb = cb_guard.cmd_buffer;
         unsafe {
             let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             self.device.begin_command_buffer(cb, &begin_info).map_err(|e| format!("pt cb begin: {e}"))?;
-            self.record_pt_build(cb, &assets, boxes.len())?;
+            self.record_pt_build(cb, assets, boxes.len())?;
             self.device.end_command_buffer(cb).map_err(|e| format!("pt cb end: {e}"))?;
         }
         let cbs = [cb];
@@ -720,21 +719,8 @@ impl Renderer {
         }
         let total_rays = (rays as f64) * (iterations as f64);
         let mrays = total_rays / elapsed / 1_000_000.0;
-        // 清理（基准一次性：简单释放）
-        unsafe {
-            self.device.unmap_memory(hits_mem);
-            self.device.destroy_buffer(hits_buf, None);
-            self.device.free_memory(hits_mem, None);
-            self.device.destroy_pipeline(compute_pipeline, None);
-            self.device.destroy_pipeline_layout(pipe_layout, None);
-            self.device.destroy_descriptor_set_layout(set_layout_handle, None);
-            self.device.destroy_descriptor_pool(dpool, None);
-            self.device.destroy_shader_module(vs_module, None);
-            self.device.free_command_buffers(self.command_pool, &[cb]);
-            // 🔴 同 `run_pt_view`：必须走 `pt_destroy_assets`，
-            // 只手写两句销毁 AS 会把 `PtAssets` 里那 7 组 buffer+memory 全漏掉。
-            self.pt_destroy_assets(&assets);
-        }
+        // 第 37 批（UR-12）：命中缓冲 / 管线 / 池 / 资产 / 命令缓冲全部由守卫在离开
+        // 作用域时销毁 —— 正常返回与 `?` 早退同一条清理。
         Ok((mrays, hits))
     }
     /// 记录 BLAS/TLAS 构建命令（一次性：命令缓冲执行）

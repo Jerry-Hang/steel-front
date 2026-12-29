@@ -3,6 +3,138 @@
 // `use super::*;` 把上一层的名字（含它的 use 绑定）转发进来。
 use super::*;
 
+// ---- 第 37 批（UR-12）：PT 初始化 / 一次性路径的 RAII 守卫 ------------------------
+// 这些路径把十几类句柄一路 `?` 到函数尾才显式销毁；任一 `?` 早退（begin / record /
+// submit / wait、layout / pipeline / 图像创建、map、fs::write）都会把已创建的对象全漏掉。
+// 守卫让「离开作用域即销毁」同时覆盖正常返回、`?` 早退与展开。
+
+/// `PtAssets` 的构建期所有权守卫：Drop 走与正常销毁同一份 `pt_destroy_assets_raw`
+/// （只清非 null 句柄）；成功时 `take()` 交接。
+pub(crate) struct PtAssetsGuard<'a> {
+    instance: &'a ash::Instance,
+    device: &'a ash::Device,
+    pub(crate) assets: crate::engine::ray_tracer::PtAssets,
+}
+
+impl<'a> PtAssetsGuard<'a> {
+    pub(crate) fn new(instance: &'a ash::Instance, device: &'a ash::Device) -> Self {
+        Self {
+            instance,
+            device,
+            assets: crate::engine::ray_tracer::PtAssets::null(),
+        }
+    }
+
+    /// 接管一份已建好的资产（`init_pt_resident` 的 `build_pt_as` 结果）。
+    pub(crate) fn from_assets(
+        instance: &'a ash::Instance,
+        device: &'a ash::Device,
+        assets: crate::engine::ray_tracer::PtAssets,
+    ) -> Self {
+        Self {
+            instance,
+            device,
+            assets,
+        }
+    }
+
+    /// 交给调用方：守卫里换成全 null，Drop 成空操作。
+    pub(crate) fn take(mut self) -> crate::engine::ray_tracer::PtAssets {
+        std::mem::replace(&mut self.assets, crate::engine::ray_tracer::PtAssets::null())
+    }
+}
+
+impl Drop for PtAssetsGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: 句柄都由本守卫借用的 instance / device 创建；take() 之后这里只剩 null。
+        unsafe {
+            pt_destroy_assets_raw(self.instance, self.device, &self.assets);
+        }
+    }
+}
+
+/// PT 初始化 / 一次性入口的「管线 + 图像 + 池」守卫。字段初始全 null，创建后逐个登记；
+/// 成功时 `keep = true` 再交接给 `self`（或给调用方读出后 drop）。
+pub(crate) struct PtOneShotGuard<'a> {
+    device: &'a ash::Device,
+    pub(crate) module: vk::ShaderModule,
+    pub(crate) setl: vk::DescriptorSetLayout,
+    pub(crate) layout: vk::PipelineLayout,
+    pub(crate) pipeline: vk::Pipeline,
+    pub(crate) pool: vk::DescriptorPool,
+    pub(crate) img: vk::Image,
+    pub(crate) img_mem: vk::DeviceMemory,
+    pub(crate) view: vk::ImageView,
+    pub(crate) acc: vk::Image,
+    pub(crate) acc_mem: vk::DeviceMemory,
+    pub(crate) acc_view: vk::ImageView,
+    pub(crate) keep: bool,
+}
+
+impl<'a> PtOneShotGuard<'a> {
+    pub(crate) fn new(device: &'a ash::Device) -> Self {
+        Self {
+            device,
+            module: vk::ShaderModule::null(),
+            setl: vk::DescriptorSetLayout::null(),
+            layout: vk::PipelineLayout::null(),
+            pipeline: vk::Pipeline::null(),
+            pool: vk::DescriptorPool::null(),
+            img: vk::Image::null(),
+            img_mem: vk::DeviceMemory::null(),
+            view: vk::ImageView::null(),
+            acc: vk::Image::null(),
+            acc_mem: vk::DeviceMemory::null(),
+            acc_view: vk::ImageView::null(),
+            keep: false,
+        }
+    }
+}
+
+impl Drop for PtOneShotGuard<'_> {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        // SAFETY: 句柄都由同一个 device 创建；keep=false 时所有权仍在本守卫，只销毁一次。
+        unsafe {
+            if self.pipeline != vk::Pipeline::null() {
+                self.device.destroy_pipeline(self.pipeline, None);
+            }
+            if self.layout != vk::PipelineLayout::null() {
+                self.device.destroy_pipeline_layout(self.layout, None);
+            }
+            if self.setl != vk::DescriptorSetLayout::null() {
+                self.device.destroy_descriptor_set_layout(self.setl, None);
+            }
+            if self.pool != vk::DescriptorPool::null() {
+                self.device.destroy_descriptor_pool(self.pool, None);
+            }
+            if self.module != vk::ShaderModule::null() {
+                self.device.destroy_shader_module(self.module, None);
+            }
+            if self.view != vk::ImageView::null() {
+                self.device.destroy_image_view(self.view, None);
+            }
+            if self.img != vk::Image::null() {
+                self.device.destroy_image(self.img, None);
+            }
+            if self.img_mem != vk::DeviceMemory::null() {
+                self.device.free_memory(self.img_mem, None);
+            }
+            if self.acc_view != vk::ImageView::null() {
+                self.device.destroy_image_view(self.acc_view, None);
+            }
+            if self.acc != vk::Image::null() {
+                self.device.destroy_image(self.acc, None);
+            }
+            if self.acc_mem != vk::DeviceMemory::null() {
+                self.device.free_memory(self.acc_mem, None);
+            }
+        }
+    }
+}
+
 /// PT 的 BLAS 里允许出现的**道具三角上限**（2026-11-01 黑屏事故立的红线）。
 ///
 /// 实测：167 万三角 ⇒ BLAS 105 MB + build scratch 86 MB，首帧把设备卡死
@@ -25,8 +157,12 @@ impl Renderer {
             crate::engine::ray_tracer::PtBox { center: [-4.0, 1.5, -2.0], half: [1.5, 1.5, 1.5], material: 2 },
             crate::engine::ray_tracer::PtBox { center: [0.5, 1.0, 5.0], half: [0.8, 0.8, 0.8], material: 3 },
         ];
-        let assets = self.build_pt_as(&boxes)?;
+        let built = self.build_pt_as(&boxes)?;
+        let assets_guard = PtAssetsGuard::from_assets(&self.instance, &self.device, built);
+        let assets = &assets_guard.assets;
+        let mut g = PtOneShotGuard::new(&self.device);
         let vs_module = self.create_shader_module(&crate::shaders::PT_FRAME_SPV.to_vec()).map_err(|e| format!("PT m: {e}"))?;
+        g.module = vs_module;
         let as_layout = vk::DescriptorSetLayoutBinding::default()
             .binding(0).descriptor_type(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR).descriptor_count(1).stage_flags(vk::ShaderStageFlags::COMPUTE);
         let img_layout = vk::DescriptorSetLayoutBinding::default()
@@ -49,6 +185,7 @@ impl Renderer {
         let set_bindings = [as_layout, img_layout, mat_layout, acc_layout, propv_layout, ground_layout, skin_layout];
         let set_create = vk::DescriptorSetLayoutCreateInfo::default().bindings(&set_bindings);
         let sl = unsafe { self.device.create_descriptor_set_layout(&set_create, None) }.map_err(|e| format!("PT sl: {e}"))?;
+        g.setl = sl;
         let pipe_layouts = [sl];
         // push constants：7×vec4 = 112B（pt_panorama.glsl 的 PC 块 a..g）
         let pc_ranges = [vk::PushConstantRange::default()
@@ -57,10 +194,12 @@ impl Renderer {
             .size(112)];
         let pipe_create = vk::PipelineLayoutCreateInfo::default().set_layouts(&pipe_layouts).push_constant_ranges(&pc_ranges);
         let pl = unsafe { self.device.create_pipeline_layout(&pipe_create, None) }.map_err(|e| format!("PT pl: {e}"))?;
+        g.layout = pl;
         let stage_info = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(vs_module).name(c"main");
         let compute_info = vk::ComputePipelineCreateInfo::default().stage(stage_info).layout(pl);
         let pipelines = unsafe { self.device.create_compute_pipelines(vk::PipelineCache::null(), &[compute_info], None).map_err(|e| format!("PT pipe {:?}", e.1))? };
         let pipeline = pipelines[0];
+        g.pipeline = pipeline;
         // 🔴 **图像格式必须与 GLSL 里声明的 `rgba8` 逐位一致**（2026-09-15 修正）。
         //
         // 原来这里是 `B8G8R8A8_UNORM`，而 `assets/rt/pt_panorama.glsl` 写的是
@@ -100,15 +239,18 @@ impl Renderer {
             .usage(vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC)
             .sharing_mode(vk::SharingMode::EXCLUSIVE).initial_layout(vk::ImageLayout::UNDEFINED);
         let image = unsafe { self.device.create_image(&img_info, None) }.map_err(|e| format!("PT i: {e}"))?;
+        g.img = image;
         let img_reqs = unsafe { self.device.get_image_memory_requirements(image) };
         let img_type = self.pick_memory_type(img_reqs, true).map_err(|e| format!("PT mt: {e}"))?;
         let img_alloc = vk::MemoryAllocateInfo::default().allocation_size(img_reqs.size).memory_type_index(img_type);
         let img_mem = unsafe { self.device.allocate_memory(&img_alloc, None) }.map_err(|e| format!("PT im: {e}"))?;
+        g.img_mem = img_mem;
         unsafe { self.device.bind_image_memory(image, img_mem, 0) }.map_err(|e| format!("PT ib: {e}"))?;
         let img_view_info = vk::ImageViewCreateInfo::default()
             .image(image).view_type(vk::ImageViewType::TYPE_2D).format(pt_img_format)
             .subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
         let view = unsafe { self.device.create_image_view(&img_view_info, None) }.map_err(|e| format!("PT iv: {e}"))?;
+        g.view = view;
         // 时域累积图像：RGBA32F（rgb=Σ线性样本，a=已累积 spp）。必须 STORAGE 且常驻，
         // 每帧只累加不丢弃 => 布局转换只在创建时做一次，逐帧 barrier 用 GENERAL->GENERAL。
         let acc_info = vk::ImageCreateInfo::default()
@@ -117,15 +259,18 @@ impl Renderer {
             .usage(vk::ImageUsageFlags::STORAGE)
             .sharing_mode(vk::SharingMode::EXCLUSIVE).initial_layout(vk::ImageLayout::UNDEFINED);
         let acc_image = unsafe { self.device.create_image(&acc_info, None) }.map_err(|e| format!("PT acc: {e}"))?;
+        g.acc = acc_image;
         let acc_reqs = unsafe { self.device.get_image_memory_requirements(acc_image) };
         let acc_type = self.pick_memory_type(acc_reqs, true).map_err(|e| format!("PT acc mt: {e}"))?;
         let acc_alloc = vk::MemoryAllocateInfo::default().allocation_size(acc_reqs.size).memory_type_index(acc_type);
         let acc_mem = unsafe { self.device.allocate_memory(&acc_alloc, None) }.map_err(|e| format!("PT acc mem: {e}"))?;
+        g.acc_mem = acc_mem;
         unsafe { self.device.bind_image_memory(acc_image, acc_mem, 0) }.map_err(|e| format!("PT acc bind: {e}"))?;
         let acc_view_info = vk::ImageViewCreateInfo::default()
             .image(acc_image).view_type(vk::ImageViewType::TYPE_2D).format(vk::Format::R32G32B32A32_SFLOAT)
             .subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
         let acc_view = unsafe { self.device.create_image_view(&acc_view_info, None) }.map_err(|e| format!("PT acc view: {e}"))?;
+        g.acc_view = acc_view;
         let pool_sizes = [
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR).descriptor_count(1),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_IMAGE).descriptor_count(2),
@@ -137,6 +282,7 @@ impl Renderer {
         ];
         let pool_info = vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&pool_sizes);
         let pool = unsafe { self.device.create_descriptor_pool(&pool_info, None) }.map_err(|e| format!("PT dp: {e}"))?;
+        g.pool = pool;
         let dset_layouts = [sl];
         let dset_alloc = vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&dset_layouts);
         let dset = unsafe { self.device.allocate_descriptor_sets(&dset_alloc) }.map_err(|e| format!("PT ds: {e}"))?[0];
@@ -232,9 +378,9 @@ impl Renderer {
         ];
         unsafe { self.device.update_descriptor_sets(&writes, &[]) };
         // AS 一次性构建 + 等待（与 run_pt_view 同款——已验证路径！）
-        let alloc = vk::CommandBufferAllocateInfo::default().command_pool(self.command_pool)
-            .level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1);
-        let cb = unsafe { self.device.allocate_command_buffers(&alloc) }.map_err(|e| format!("PT cb: {e}"))?[0];
+        // 第 37 批（UR-12）：一次性命令缓冲走守卫（任一 `?` 早退都会释放）。
+        let cb_guard = super::device::allocate_guarded_command_buffer(&self.device, self.command_pool)?;
+        let cb = cb_guard.cmd_buffer;
         unsafe {
             self.device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
                 .map_err(|e| format!("PT cb begin: {e}"))?;
@@ -248,25 +394,39 @@ impl Renderer {
                 .image(acc_image)
                 .subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
             self.device.cmd_pipeline_barrier(cb, vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::COMPUTE_SHADER, vk::DependencyFlags::empty(), &[], &[], &[acc_bar]);
-            self.record_pt_build(cb, &assets, boxes.len())?;
+            self.record_pt_build(cb, assets, boxes.len())?;
             self.device.end_command_buffer(cb).map_err(|e| format!("PT cb end: {e}"))?;
             let cbs = [cb];
             let submit = vk::SubmitInfo::default().command_buffers(&cbs);
             self.device.queue_submit(self.graphics_queue, &[submit], vk::Fence::null()).map_err(|e| format!("PT sc: {e}"))?;
             self.device.queue_wait_idle(self.graphics_queue).map_err(|e| format!("PT sw: {e}"))?;
-            self.device.free_command_buffers(self.command_pool, &[cb]);
         }
-        self.pt_resident = Some(Box::new(assets));
-        self.pt_img = image;
+        // 交接所有权：守卫不再销毁，句柄逐个转给 self。
+        g.keep = true;
+        let module = g.module;
+        let setl = g.setl;
+        let layout = g.layout;
+        let pipeline = g.pipeline;
+        let pool = g.pool;
+        let img = g.img;
+        let img_mem = g.img_mem;
+        let view = g.view;
+        let acc = g.acc;
+        let acc_mem = g.acc_mem;
+        let acc_view = g.acc_view;
+        drop(g);
+        drop(cb_guard);
+        self.pt_resident = Some(Box::new(assets_guard.take()));
+        self.pt_img = img;
         self.pt_img_mem = img_mem;
         self.pt_view = view;
         self.pt_pipeline = pipeline;
-        self.pt_layout = pl;
-        self.pt_setl = sl;
+        self.pt_layout = layout;
+        self.pt_setl = setl;
         self.pt_pool = pool;
         self.pt_dset = dset;
-        self.pt_module = vs_module;
-        self.pt_acc = acc_image;
+        self.pt_module = module;
+        self.pt_acc = acc;
         self.pt_acc_mem = acc_mem;
         self.pt_acc_view = acc_view;
         self.pt_size = (w, h);
@@ -376,37 +536,26 @@ impl Renderer {
         let vb_len = PT_MAX_BOXES * 24 * 32;
         let ib_len = PT_MAX_BOXES * 36 * 4;
         let mb_len = PT_MAX_BOXES * 16;
+        // 第 37 批（UR-12）：构建期所有权守卫 —— 后续任一 `?` 都会销毁已建句柄。
+        let mut guard = PtAssetsGuard::new(&self.instance, &self.device);
         let (vbuf, vmem) = self
             .create_host_buffer(vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR, vb_len as u64)
             .map_err(|e| format!("PT 顶点缓冲: {e}"))?;
+        guard.assets.verts_buf = vbuf;
+        guard.assets.verts_mem = vmem;
         let (ibuf, imem) = self
             .create_host_buffer(vk::BufferUsageFlags::INDEX_BUFFER | vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR, ib_len as u64)
             .map_err(|e| format!("PT 索引缓冲: {e}"))?;
+        guard.assets.idx_buf = ibuf;
+        guard.assets.idx_mem = imem;
         let (mbuf, mmem) = self
             .create_host_buffer(vk::BufferUsageFlags::STORAGE_BUFFER, mb_len as u64)
             .map_err(|e| format!("PT 材质缓冲: {e}"))?;
+        guard.assets.mat_buf = mbuf;
+        guard.assets.mat_mem = mmem;
         let albedos: Vec<[f32; 3]> = boxes.iter().take(n).map(|b| pt_albedo_of(b)).collect();
-        let mut assets = crate::engine::ray_tracer::PtAssets {
-            tlas: vk::AccelerationStructureKHR::null(),
-            blas: vk::AccelerationStructureKHR::null(),
-            tlas_buf: vk::Buffer::null(),
-            tlas_mem: vk::DeviceMemory::null(),
-            blas_buf: vk::Buffer::null(),
-            blas_mem: vk::DeviceMemory::null(),
-            verts_buf: vbuf,
-            verts_mem: vmem,
-            idx_buf: ibuf,
-            idx_mem: imem,
-            inst_buf: vk::Buffer::null(),
-            inst_mem: vk::DeviceMemory::null(),
-            mat_buf: mbuf,
-            mat_mem: mmem,
-            scratch_buf: vk::Buffer::null(),
-            scratch_mem: vk::DeviceMemory::null(),
-            scratch_blas: 0,
-            prop_tris: 0,
-        };
-        self.pt_fill_geom(&mut assets, &boxes[..n], &albedos)?;
+        let assets = &mut guard.assets;
+        self.pt_fill_geom(assets, &boxes[..n], &albedos)?;
         // 🏢 道具进 BLAS（2026-09-19，用户决策）：第二个三角形几何**零拷贝**引用道具主
         //   VB/IB——但**只在 BLAS 构建期被驱动读取**（烘进 BVH）。着色器命中时绝不读它们：
         //   那是 HOST_VISIBLE 内存，每命中随机读 = PCIe 风暴（pt3 实测 126fps→1.5fps）。
@@ -563,8 +712,9 @@ impl Renderer {
         assets.scratch_buf = sbuf;
         assets.scratch_mem = smem;
         assets.scratch_blas = b_scr;
+        let out = guard.take();
         self.pt_box_count = n;
-        Ok(assets)
+        Ok(out)
     }
     /// 把盒体几何/索引/材质写进已分配的容量缓冲（句柄不变，换场景只重写内容）
     pub(crate) fn pt_fill_geom(
@@ -637,9 +787,9 @@ impl Renderer {
     ) -> Result<(), String> {
         self.pt_fill_geom(assets, boxes, albedos)?;
         unsafe {
-            let alloc = vk::CommandBufferAllocateInfo::default().command_pool(self.command_pool)
-                .level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1);
-            let cb = self.device.allocate_command_buffers(&alloc).map_err(|e| format!("PT cb: {e}"))?[0];
+            // 第 37 批（UR-12）：一次性重建命令缓冲走守卫（begin/record/end/submit/wait 任一 `?` 都会释放）。
+            let cb_guard = super::device::allocate_guarded_command_buffer(&self.device, self.command_pool)?;
+            let cb = cb_guard.cmd_buffer;
             self.device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
                 .map_err(|e| format!("PT cb begin: {e}"))?;
             self.record_pt_build(cb, assets, n)?;
@@ -650,7 +800,6 @@ impl Renderer {
             // 必须排空**整设备**在飞工作：上一帧的 PT dispatch 仍在读同一批 TLAS/顶点缓冲，
             // 只等 graphics queue 不够（重写正在被读的 AS 输入 = device lost / TDR）
             self.device.device_wait_idle().map_err(|e| format!("PT scene wait: {e}"))?;
-            self.device.free_command_buffers(self.command_pool, &[cb]);
         }
         Ok(())
     }
@@ -737,29 +886,7 @@ impl Renderer {
     /// 只销毁 PtAssets 内部的 GPU 资源（管线/图像归渲染器所有，本函数不动）。
     /// 供道具几何变化触发的整体重建在**新资源就绪后**释放旧的一份。
     pub(crate) unsafe fn pt_destroy_assets(&self, a: &crate::engine::ray_tracer::PtAssets) {
-        let ext = ash::khr::acceleration_structure::Device::new(&self.instance, &self.device);
-        if a.tlas != vk::AccelerationStructureKHR::null() {
-            ext.destroy_acceleration_structure(a.tlas, None);
-        }
-        if a.blas != vk::AccelerationStructureKHR::null() {
-            ext.destroy_acceleration_structure(a.blas, None);
-        }
-        for (buf, mem) in [
-            (a.verts_buf, a.verts_mem),
-            (a.idx_buf, a.idx_mem),
-            (a.inst_buf, a.inst_mem),
-            (a.mat_buf, a.mat_mem),
-            (a.scratch_buf, a.scratch_mem),
-            (a.tlas_buf, a.tlas_mem),
-            (a.blas_buf, a.blas_mem),
-        ] {
-            if buf != vk::Buffer::null() {
-                self.device.destroy_buffer(buf, None);
-            }
-            if mem != vk::DeviceMemory::null() {
-                self.device.free_memory(mem, None);
-            }
-        }
+        pt_destroy_assets_raw(&self.instance, &self.device, a);
     }
     /// 每帧取景参数（相机 + 太阳 + 曝光）
     pub(crate) fn set_pt_params(&mut self, p: crate::engine::ray_tracer::PtParams) {
@@ -767,6 +894,41 @@ impl Renderer {
     }
 }
 
+
+/// 第 37 批（UR-12）：`PtAssets` 的实际清理（自由函数 —— `Renderer::pt_destroy_assets`
+/// 与 `PtAssetsGuard::drop` 共用同一份；守卫只借 `instance` / `device` 字段）。
+///
+/// SAFETY: `instance` / `device` 与 `a` 里的句柄必须同源；调用后 `a` 里的非 null 句柄
+/// 不得再被交给 Vulkan（守卫在 `take()` 之后已换成全 null，正常路径由调用方保证）。
+pub(crate) unsafe fn pt_destroy_assets_raw(
+    instance: &ash::Instance,
+    device: &ash::Device,
+    a: &crate::engine::ray_tracer::PtAssets,
+) {
+    let ext = ash::khr::acceleration_structure::Device::new(instance, device);
+    if a.tlas != vk::AccelerationStructureKHR::null() {
+        ext.destroy_acceleration_structure(a.tlas, None);
+    }
+    if a.blas != vk::AccelerationStructureKHR::null() {
+        ext.destroy_acceleration_structure(a.blas, None);
+    }
+    for (buf, mem) in [
+        (a.verts_buf, a.verts_mem),
+        (a.idx_buf, a.idx_mem),
+        (a.inst_buf, a.inst_mem),
+        (a.mat_buf, a.mat_mem),
+        (a.scratch_buf, a.scratch_mem),
+        (a.tlas_buf, a.tlas_mem),
+        (a.blas_buf, a.blas_mem),
+    ] {
+        if buf != vk::Buffer::null() {
+            device.destroy_buffer(buf, None);
+        }
+        if mem != vk::DeviceMemory::null() {
+            device.free_memory(mem, None);
+        }
+    }
+}
 
 /// PT 的 BLAS **是否接收道具几何**（纯函数，便于直接判）。
 ///

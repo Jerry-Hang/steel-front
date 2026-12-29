@@ -8787,3 +8787,37 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - 无头 640×360 普通截图：rc=0、326,434 B、0 `ERROR|panicked|VUID`。
 - 无头 PT（`RV3D_PT_LIVE=1`）：1280×720 与 **2560×1600（默认 PT 尺寸）** 都 rc=0、PT-BLAS 重建日志、0 错 ⇒
   此前「默认 PT 尺寸必 DEVICE_LOST」只在 610M 核显成立，独显不需 `RV3D_PT_SIZE`。
+
+### 2026-12-29 第 37 批：E2 清空——UR-12 PT 初始化/一次性路径的错误路径资源泄漏
+
+- **审查条目**（`docs/reviews/2026-12-15/unsafe-renderer.md`）：
+  - `init_pt_resident`：`build_pt_as` 拿到的 `PtAssets` + module/layout/pipeline/图像/池全部
+    在函数尾才销毁，中间任一 `?` 早退全漏；
+  - `build_pt_as`：3 个 host buffer 之后的 AS/实例/scratch 创建失败漏已建 buffer/AS；
+  - `pt_scene_rebuild`：命令缓冲 begin/record/end/submit/wait 失败漏 cb；
+  - `run_pt_view` / `run_pt_bench`：全部资源尾部清理，`?` 早退（含 `fs::write`）跳过；回读/命中缓冲同理。
+- **改法**：
+  - `device.rs`：`CmdBufferGuard` 改 `pub(crate)` 并抽 `allocate_guarded_command_buffer(device, pool)`；
+    新增 `HostBufferGuard`（Drop 先 `unmap_memory` 再 destroy/free，`map()` 记长度）。
+  - `ray_tracer.rs`：`PtAssets::null()`（守卫的占位/交接值）。
+  - `pt_assets.rs`：新增 `PtAssetsGuard`（Drop → `pt_destroy_assets_raw`，成功 `take()` 交接）、
+    `PtOneShotGuard`（module/setl/layout/pipeline/pool/两图两 mem 两 view；成功 `keep=true`）。
+    `init_pt_resident` 全程登记到守卫、末尾 `g.keep = true` + `assets_guard.take()` + `drop(cb_guard)` 交接；
+    `build_pt_as` 用 `PtAssetsGuard::new` 逐 buffer 登记（`let assets = &mut guard.assets`），末尾 `guard.take()`；
+    `pt_scene_rebuild` cb 改守卫、删显式 `free_command_buffers`；`pt_destroy_assets` 抽出自由函数
+    `pt_destroy_assets_raw(instance, device, a)`。
+  - `pt_render.rs`：`run_pt_view` / `run_pt_bench` 改持 `PtAssetsGuard` + `PtOneShotGuard` +
+    `CmdBufferGuard` + `HostBufferGuard`（回读/命中缓冲），删掉整段尾部手写清理与 `pt_destroy_assets` 调用；
+    两个 `record_pt_build` 改传 `assets` 引用。
+- **判据**：`pt_init_and_one_shot_paths_are_drop_guarded`（tests_geom.rs）—— 四项守卫存在、资产守卫 Drop 调
+  `pt_destroy_assets_raw`、init/build/rebuild/view/bench 五段各自扫「该有的守卫调用」与「禁止的裸销毁全扫」。
+  注入 `pt_assets.rs` 资产守卫 Drop 里 `pt_destroy_assets_raw(self.instance, self.device, &self.assets);`
+  → `let _ = &self.assets;` 实跑 RED 已登记（injections.txt / judge_claims_verified.txt）。
+  同步更新旧判据 `pt_debug_entries_...`：调试入口不再直调 `pt_destroy_assets`，改为要求
+  `PtAssetsGuard::from_assets` ≥2 + 场景重建分支仍走 `pt_destroy_assets`。
+- **dgpu 真机验证**（`RV3D_GPU=dgpu`，RTX 5060）：
+  - `RV3D_PT_LIVE=1` 常驻：`PT-RESIDENT: 2560x1560 累积目标 256 帧` + 两次 PT-BLAS 重建日志，0 错；
+  - `RV3D_PT_VIEW=1`：`PT-VIEW: spp=64` + `PT-VIEW px: [...]` + BMP 196,662 B，0 错；
+  - `RV3D_PT_BENCH=1`：`RT-BENCH: 2亿射线 ... 54275.5 Mrays/s`，0 错。
+- 门禁：build 0 警告；test 1205 lib + 1 rdv；claim 281/283；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check / inject_check self-test 通过；AGENTS 64,410 B。**E2 渲染器审查收尾全部结案。**

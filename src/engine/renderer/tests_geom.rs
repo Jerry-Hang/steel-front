@@ -2020,13 +2020,19 @@ fn pt_debug_entries_release_assets_and_use_the_passed_box_count() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    // ① 三处入口（`pt_set_scene_markers` + 两个调试入口）都要走它
+    // ① 三处入口都得释放资产：场景重建分支直接走 `pt_destroy_assets`；两个调试入口
+    //    第 37 批（UR-12）起改由 `PtAssetsGuard` 兜底（Drop → `pt_destroy_assets_raw`）。
     let n = code.matches("pt_destroy_assets(").count();
     assert!(
-        n >= 3,
-        "pt_render.rs 里只有 {n} 处 `pt_destroy_assets` 调用（应 ≥3：道具几何重建 + \
-         run_pt_view + run_pt_bench）—— 有人又只手写两句销毁 AS 了，那会漏掉 PtAssets 里 \
-         7 组 buffer+memory"
+        n >= 1,
+        "pt_render.rs 里找不到 `pt_destroy_assets` 调用（道具几何重建分支）—— \
+         有人又只手写两句销毁 AS 了，那会漏掉 PtAssets 里 7 组 buffer+memory"
+    );
+    let guarded = code.matches("PtAssetsGuard::from_assets(").count();
+    assert!(
+        guarded >= 2,
+        "pt_render.rs 里只有 {guarded} 处 `PtAssetsGuard::from_assets`（应 ≥2：run_pt_view + \
+         run_pt_bench）—— 调试入口的资产又没人兜错误路径了"
     );
 
     // ② 不许**读**场景的盒数当成本次的盒数（`record.rs` 那条不在此文件，不受影响）
@@ -4485,5 +4491,137 @@ mod pt_prop_key_tests {
             include_str!("../renderer.rs").contains("pt_prop_key: (u64, u64, u64, u32)"),
             "pt_prop_key 字段不是带 generation 的四元组"
         );
+    }
+}
+
+/// 🧹 第 37 批（UR-12）：PT 初始化 / 构建 / 一次性路径的错误路径资源生命周期。
+#[cfg(test)]
+mod pt_error_path_guard_tests {
+    /// 截取 `start`（含）到其后第一个 `end` 之前的源码。
+    fn region<'a>(src: &'a str, start: &str, end: &str) -> &'a str {
+        let i = src.find(start).unwrap_or_else(|| panic!("找不到 {start}"));
+        let rest = &src[i + 1..];
+        let j = rest
+            .find(end)
+            .unwrap_or_else(|| panic!("找不到结束标记 {end}"))
+            + i
+            + 1;
+        &src[i..j]
+    }
+
+    /// 🔴 UR-12（第 37 批）：PT 的初始化 / 构建 / 一次性入口一律用 Drop 守卫兜错误路径。
+    ///
+    /// 1) `device.rs`：可复用的 `CmdBufferGuard` 分配器（`allocate_guarded_command_buffer`）
+    ///    与 `HostBufferGuard`（Drop 先 unmap 再销毁 buffer/memory）；
+    /// 2) `pt_assets.rs`：`PtAssetsGuard` / `PtOneShotGuard` 都有 Drop；资产守卫 Drop 调
+    ///    `pt_destroy_assets_raw`；
+    /// 3) `init_pt_resident` 不再有裸 `free_command_buffers` / 裸 destroy，走两个守卫并
+    ///    `g.keep = true` + `assets_guard.take()` 交接；
+    /// 4) `build_pt_as` 用 `PtAssetsGuard::new` 逐步登记，末尾 `guard.take()`；
+    /// 5) `pt_scene_rebuild` 命令缓冲走守卫、无显式 `free_command_buffers`；
+    /// 6) `run_pt_view` / `run_pt_bench` 两个调试入口都持有两个守卫 + 命令缓冲守卫 +
+    ///    `HostBufferGuard`，函数体里不再有显式 destroy / pt_destroy_assets。
+    ///
+    /// 反向验证：把 `pt_assets.rs` 里 `PtAssetsGuard` Drop 的
+    /// `pt_destroy_assets_raw(self.instance, self.device, &self.assets);` 改成
+    /// `let _ = &self.assets;` ⇒ 守卫不再清理资产，本判据红。
+    #[test]
+    fn pt_init_and_one_shot_paths_are_drop_guarded() {
+        let dev = include_str!("device.rs");
+        for needle in [
+            "pub(crate) struct CmdBufferGuard",
+            "pub(crate) fn allocate_guarded_command_buffer",
+            "pub(crate) struct HostBufferGuard",
+            "impl Drop for HostBufferGuard",
+        ] {
+            assert!(dev.contains(needle), "device.rs 缺少 `{needle}`");
+        }
+
+        let pa = include_str!("pt_assets.rs");
+        for needle in [
+            "impl Drop for PtAssetsGuard",
+            "impl Drop for PtOneShotGuard",
+            "pt_destroy_assets_raw(self.instance, self.device, &self.assets)",
+        ] {
+            assert!(pa.contains(needle), "pt_assets.rs 缺少 `{needle}`");
+        }
+
+        let init = region(pa, "fn init_pt_resident(", "fn destroy_pt_resident(");
+        for needle in [
+            "PtAssetsGuard::from_assets",
+            "PtOneShotGuard::new",
+            "allocate_guarded_command_buffer",
+            "g.keep = true",
+            "assets_guard.take()",
+        ] {
+            assert!(init.contains(needle), "init_pt_resident 缺少 `{needle}`");
+        }
+        for banned in [
+            "free_command_buffers",
+            "destroy_shader_module",
+            "destroy_pipeline(",
+            "destroy_descriptor_pool(",
+            "destroy_image_view",
+        ] {
+            assert!(
+                !init.contains(banned),
+                "init_pt_resident 里还有显式 `{banned}` —— 与守卫叠加会二次销毁"
+            );
+        }
+
+        let build = region(pa, "fn build_pt_as(", "fn pt_fill_geom(");
+        for needle in [
+            "PtAssetsGuard::new",
+            "guard.assets.verts_buf = vbuf",
+            "guard.assets.idx_buf = ibuf",
+            "guard.assets.mat_buf = mbuf",
+            "guard.take()",
+        ] {
+            assert!(build.contains(needle), "build_pt_as 缺少 `{needle}`");
+        }
+        assert!(
+            !build.contains("Ok(assets)"),
+            "build_pt_as 又直接返回裸 assets（守卫的 take() 被绕过）"
+        );
+
+        let rebuild = region(pa, "fn pt_scene_rebuild(", "fn pt_refresh_dset(");
+        assert!(
+            rebuild.contains("allocate_guarded_command_buffer"),
+            "pt_scene_rebuild 的命令缓冲没走守卫"
+        );
+        assert!(
+            !rebuild.contains("free_command_buffers"),
+            "pt_scene_rebuild 里还有显式 free_command_buffers"
+        );
+
+        let pr = include_str!("pt_render.rs");
+        for (name, next) in [
+            ("fn run_pt_view(", "fn run_pt_bench("),
+            ("fn run_pt_bench(", "fn record_pt_build("),
+        ] {
+            let body = region(pr, name, next);
+            for needle in [
+                "PtAssetsGuard::from_assets",
+                "PtOneShotGuard::new",
+                "allocate_guarded_command_buffer",
+                "HostBufferGuard::new",
+            ] {
+                assert!(body.contains(needle), "{name} 缺少 `{needle}`");
+            }
+            for banned in [
+                "free_command_buffers",
+                "destroy_pipeline(",
+                "destroy_image(",
+                "destroy_image_view",
+                "destroy_shader_module",
+                "destroy_descriptor_pool",
+                "pt_destroy_assets(",
+            ] {
+                assert!(
+                    !body.contains(banned),
+                    "{name} 里还有显式 `{banned}` —— 清理应全部交给 Drop 守卫"
+                );
+            }
+        }
     }
 }
