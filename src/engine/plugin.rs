@@ -1337,7 +1337,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     // 面板显示的就是同一份 `panel_lines()`。
     reg.add_command(
         "asset.browse",
-        "列资产（分屏）：asset.browse <屏号> [每屏数]",
+        "列资产（分屏，可按路径子串过滤）：asset.browse <屏号> [每屏数] [过滤子串]",
         |_ctx, args| {
             let page: usize = args
                 .first()
@@ -1347,7 +1347,9 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .get(1)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(8);
-            let mut b = crate::engine::asset_browser::AssetBrowser::scan("assets/props", per)?;
+            let raw_filter = args.get(2).map(|s| s.trim()).unwrap_or("");
+            let mut b = crate::engine::asset_browser::AssetBrowser::scan("assets/props", per)?
+                .filtered(raw_filter);
             for _ in 0..page {
                 b.next_page();
             }
@@ -1355,16 +1357,26 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             if let Some(sel) = b.selected() {
                 out.push_str(&format!(" ; selected={}", sel.path));
             }
+            if !raw_filter.is_empty() {
+                out.push_str(&format!(" ; filter={raw_filter}"));
+            }
             Ok(out)
         },
     );
     reg.add_command(
         "asset.count",
-        "报告资产数量：asset.count",
-        |_ctx, _args| {
-            let b = crate::engine::asset_browser::AssetBrowser::scan("assets/props", 8)?;
+        "报告资产数量（可选路径子串过滤）：asset.count [过滤子串]",
+        |_ctx, args| {
+            let filter = args.first().map(|s| s.trim()).unwrap_or("");
+            let b = crate::engine::asset_browser::AssetBrowser::scan("assets/props", 8)?
+                .filtered(filter);
+            let suffix = if filter.is_empty() {
+                String::new()
+            } else {
+                format!(" filter={filter}")
+            };
             Ok(format!(
-                "assets={} pages={} empty={}",
+                "assets={} pages={} empty={}{suffix}",
                 b.len(),
                 b.page_count(),
                 b.is_empty()
@@ -1375,11 +1387,13 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     // —— 三个方法（prev_page / move_selection / page）都在这条路径上被真实调用。
     reg.add_command(
         "asset.step",
-        "翻屏并移动选中：asset.step <翻屏次数 ±> <选中位移 ±>",
+        "翻屏并移动选中（可先按路径子串过滤）：asset.step <翻屏次数 ±> <选中位移 ±> [过滤子串]",
         |_ctx, args| {
             let turn: isize = args.first().and_then(|s| s.parse().ok()).unwrap_or(0);
             let shift: isize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let mut b = crate::engine::asset_browser::AssetBrowser::scan("assets/props", 8)?;
+            let filter = args.get(2).map(|s| s.trim()).unwrap_or("");
+            let mut b = crate::engine::asset_browser::AssetBrowser::scan("assets/props", 8)?
+                .filtered(filter);
             for _ in 0..turn.abs() {
                 if turn > 0 {
                     b.next_page();
@@ -6564,6 +6578,86 @@ mod tests {
             body.contains("ctx.registry = Some(&self.plugins);"),
             "run_editor_command 未注入 ctx.registry（编辑器路径会缺注册表）"
         );
+    }
+
+
+    /// 🔴 第 31 批（E3 工具化：资产资产列表过滤）：`asset.browse` / `asset.count` / `asset.step`
+    /// 第三参数可选「路径子串」（大小写不敏感）；过滤后仍保留分屏/选中语义；
+    /// 过滤空表提示「无匹配（…）」与「空目录」区分（三态约定）。
+    /// 反向验证：把 `asset_browser.rs` 里 `if true { // asset_filter_match` 改成 `if false {`
+    /// ⇒ filtered 恒返回全部条目 ⇒ `asset.count barrier` 的数量断言红，本判据红。
+    #[test]
+    fn asset_browser_commands_filter_by_substring_and_preserve_paging() {
+        use crate::engine::asset_browser::AssetBrowser;
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(8);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+
+        // 期望值：直接按 scan 结果数（不硬编码资产数量）
+        let all = AssetBrowser::scan("assets/props", 8).expect("扫描 assets/props");
+        assert!(all.len() > 10, "仓库 props 应有多条 GLB");
+        let expect_barrier = (0..all.len())
+            .filter(|i| all.entry_at(*i).unwrap().path.contains("barrier"))
+            .count();
+        assert!(expect_barrier >= 2, "barrier 应匹配多条：{expect_barrier}");
+
+        // 1) count：无过滤 vs 过滤（大小写不敏感）
+        let c0 = reg.run_command("asset.count", &[], &mut ctx).unwrap();
+        assert!(c0.contains(&format!("assets={}", all.len())), "{c0}");
+        assert!(!c0.contains("filter="), "无过滤时不该出现 filter=：{c0}");
+        let c1 = reg.run_command("asset.count", &["barrier"], &mut ctx).unwrap();
+        assert!(
+            c1.contains(&format!("assets={expect_barrier}")) && c1.contains("filter=barrier"),
+            "{c1}"
+        );
+        let c2 = reg.run_command("asset.count", &["BARRIER"], &mut ctx).unwrap();
+        assert!(c2.contains(&format!("assets={expect_barrier}")), "大小写不敏感：{c2}");
+
+        // 2) browse：过滤后各行只含匹配项、带 filter 回显；未过滤时无 filter=
+        let b1 = reg
+            .run_command("asset.browse", &["0", "64", "barrier"], &mut ctx)
+            .unwrap();
+        assert!(b1.contains("filter=barrier") && b1.contains("barrier"), "{b1:.200}");
+        assert!(!b1.contains("crate") && !b1.contains("building"), "混入未匹配条目：{b1:.300}");
+        let b0 = reg.run_command("asset.browse", &["0", "64"], &mut ctx).unwrap();
+        assert!(!b0.contains("filter="), "{b0:.200}");
+        assert!(b0.contains("crate") || b0.contains("building"), "未过滤应含全部类：{b0:.200}");
+
+        // 3) 无匹配：与"空目录"区分
+        let z = reg.run_command("asset.count", &["zzz-no-such"], &mut ctx).unwrap();
+        assert!(z.contains("assets=0") && z.contains("empty=true"), "{z}");
+        let bz = reg
+            .run_command("asset.browse", &["0", "8", "zzz-no-such"], &mut ctx)
+            .unwrap();
+        assert!(bz.contains("无匹配（zzz-no-such）"), "{bz}");
+        assert!(!bz.contains("空目录"), "过滤空表不该说空目录：{bz}");
+
+        // 4) step：过滤后选中的路径仍属匹配集；空表 selected=None
+        let st = reg.run_command("asset.step", &["0", "1", "barrier"], &mut ctx).unwrap();
+        assert!(st.contains("selected=1") && st.contains("assets/props/barrier"), "{st}");
+        let stz = reg.run_command("asset.step", &["0", "0", "zzz-no-such"], &mut ctx).unwrap();
+        assert!(stz.contains("path=None"), "{stz}");
+
+        // 5) 纯函数：filtered 保持排序、空串=不过滤、分屏语义在新表上
+        let b = AssetBrowser::from_paths(
+            vec![
+                "assets/props/barrel_metal.glb".to_string(),
+                "assets/props/crate_wood.glb".to_string(),
+                "assets/props/barrel_red.glb".to_string(),
+            ],
+            2,
+        );
+        let f = b.filtered("BARREL");
+        assert_eq!(f.len(), 2);
+        assert_eq!(f.entry_at(0).unwrap().name, "barrel_metal.glb");
+        assert_eq!(f.entry_at(1).unwrap().name, "barrel_red.glb");
+        assert_eq!(b.filtered("").len(), 3, "空串不过滤");
+        let mut f2 = f.clone();
+        f2.move_selection(1);
+        assert_eq!(f2.selected_index(), 1);
+        assert_eq!(f2.page(), 0, "选中跟随到所在屏");
     }
 
 }

@@ -75,7 +75,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 274 / 共 276**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 275 / 共 277**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`（历史未验证）；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），
@@ -608,10 +608,8 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
 
 ### 已结案（一行一条，别再照旧条目找；细节见 `docs/PROGRESS.md`）
 
-- **GLB `byteStride`（第 27 批）**：`assets.rs::accessor_span` 是唯一布局校验（`read_acc` 与
-  `skin::read_acc_f32` 共用）：`byteStride ∈ [4,252]` 且 4 的倍数、≥ 元素大小；accessor 范围 ≤
-  `bufferViews[].byteLength` 且 ≤ BIN；`count` 验域 + 分配前上界；缺 `byteLength` 报错。判据
-  `glb_hostile_byte_stride_rejected_and_interleaved_layout_exact`（注入 `byte_stride_spec_range` 实跑 RED）。
+- **GLB `byteStride`（第 27 批）**：`accessor_span` 唯一布局校验（`read_acc` 与 skin 共用）：stride ∈ [4,252] 4 倍数且 ≥ 元素、accessor ≤ view.byteLength 与 BIN、count 验域；判据 `glb_hostile_byte_stride_rejected_and_interleaved_layout_exact`（注入 `byte_stride_spec_range`）。
+- **资产列表过滤（第 31 批）**：`AssetBrowser::filtered(needle)`（路径子串，大小写不敏感；空表区分「无匹配」与「空目录」）；`asset.browse/count/step` 第三参数可带子串；判据 `asset_browser_commands_filter_...`（注入 `asset_filter_match`）。
 - **`config.rs` `pt_enable` 持久化**：`load_from` / `save_to` 均已接线并有单测。
 
 - **道具焊接**：改道具 = 改生成器 → 重跑 → 再焊接，**绝不在已焊结果上补颜色**。
@@ -625,16 +623,11 @@ RV3D_SHOT_AT=<秒> RV3D_EXIT_AFTER=<秒> ./target/release/steel-front
   **且**战果 < 8；**红蓝阵营不对称**：噪声主导，结论撤回。
 - **PT 盒上限** 2048（一次分配 + 一次性告警）；**溢出**有 `warn_npc_cap_once`；**道具进阴影 pass** 已补
   （🔴 剔除用**光源**视锥）。
-- **UR-14 + UR-15（第 24 批）**：截图 staging buffer/memory 成对 push（null memory 占位）+ destroy 按
-  `screenshot_pair_count`（max 长度）遍历；`do_screenshot_readback` 分配后用 `ScreenshotCmdGuard`（Drop 释放，
-  等待超时 `keep=true` 留下 pending cb，不再函数体显式 free）。chunk/prop_lods：`destroy_chunk_geometry` /
-  `destroy_prop_lods` 真销毁；`set_city_chunks` 空清单与合并为空都清旧几何；`(vb, ib)` 配对失败经
-  `destroy_local_pair_result` 销毁已成功一侧；无 LOD2 时移除旧 LOD2。判据
-  `screenshot_error_paths_pair_resources_and_keep_pending_cmd_buffer` / `chunk_and_lod_cleanup_destroys_instead_of_dropping_handles`（均注入 RED）。
+- **UR-14 + UR-15（第 24 批）**：截图 buffer/memory 成对占位、destroy 按 max 长度、`ScreenshotCmdGuard`（超时 keep=true）；
+  chunk/prop_lods 真销毁 + 配对失败清理；判据 `screenshot_error_paths_pair_resources_and_keep_pending_cmd_buffer` / `chunk_and_lod_cleanup_destroys_instead_of_dropping_handles`。
 - **UR-10 布局收敛（第 20/22 批）**：`swapchain_final_layout(headless)` 是交换链终态布局唯一真源
   （`PRESENT_SRC_KHR` 只许出现在 helper 那一行）；判据 `present_src_only_comes_from_swapchain_final_layout`。
-- **存盘原子性（第 28 批）**：`scene_io::write_file_atomic`（tmp + rename + 失败清理）接进
-  `scene.save` / `project.save` / `asset.list --csv`；判据 `atomic_save_helper_...`（注入 `atomic_tmp_cleanup`）。
+- **存盘原子性（第 28 批）**：`write_file_atomic`（tmp+rename+失败清理）接进 scene.save / project.save / asset.list --csv；判据 `atomic_save_helper_...`。
 
 ## 教训清单（跨迭代去重合并）
 

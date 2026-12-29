@@ -311,3 +311,6 @@ tree_keyboard_navigation_steps_wraps_and_scrolls_selected_row | src/engine/edito
 
 # ── 2026-12-29 第 30 批（E3 工具化：help 自省命令 + 编辑器路径注册表注入）──
 help_command_lists_prefix_filtered_commands_and_editor_path_has_registry | src/engine/plugin.rs |     if true { // help_prefix_gate |     if false { // help_prefix_gate
+
+# ── 2026-12-29 第 31 批（E3 工具化：资产浏览器过滤）──
+asset_browser_commands_filter_by_substring_and_preserve_paging | src/engine/asset_browser.rs |         let entries: Vec<AssetEntry> = if true { // asset_filter_match |         let entries: Vec<AssetEntry> = if false { // asset_filter_match

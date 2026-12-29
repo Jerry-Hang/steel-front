@@ -27,6 +27,8 @@ pub struct AssetBrowser {
     page: usize,
     per_page: usize,
     selected: usize,
+    /// 过滤子串（第 31 批；`None` = 未过滤）。只影响面板"空表"时的提示文案。
+    filter: Option<String>,
 }
 
 impl AssetBrowser {
@@ -46,6 +48,35 @@ impl AssetBrowser {
             page: 0,
             per_page: per_page.max(1),
             selected: 0,
+            filter: None,
+        }
+    }
+
+    /// **按路径子串过滤**（第 31 批；大小写不敏感）。返回新的资产列表：命中项保持原排序，
+    /// 屏号/选中回到 0；空子串 = 原样克隆（末返回 `filter=None` 的副本，不把空串记成过滤条件）。
+    /// 过滤后为空时 `panel_lines` 输出「资产：无匹配（…）」—— 与"空目录"区分开（三态约定）。
+    pub fn filtered(&self, needle: &str) -> Self {
+        let needle_l = needle.trim().to_ascii_lowercase();
+        if needle_l.is_empty() {
+            let mut c = self.clone();
+            c.filter = None;
+            return c;
+        }
+        let entries: Vec<AssetEntry> = if true { // asset_filter_match
+            self.entries
+                .iter()
+                .filter(|e| e.path.to_ascii_lowercase().contains(&needle_l))
+                .cloned()
+                .collect()
+        } else {
+            self.entries.clone()
+        };
+        AssetBrowser {
+            entries,
+            page: 0,
+            per_page: self.per_page,
+            selected: 0,
+            filter: Some(needle.trim().to_string()),
         }
     }
 
@@ -133,7 +164,10 @@ impl AssetBrowser {
     /// 面板要显示的行（含表头与屏码）。纯函数 ⇒ 判据能逐字比。
     pub fn panel_lines(&self) -> Vec<String> {
         if self.entries.is_empty() {
-            return vec!["资产：空目录".to_string()];
+            return match &self.filter {
+                Some(f) => vec![format!("资产：无匹配（{f}）")],
+                None => vec!["资产：空目录".to_string()],
+            };
         }
         let mut out = vec![format!(
             "资产 {}/{} 屏（共 {}）",

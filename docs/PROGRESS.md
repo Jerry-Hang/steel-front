@@ -8660,3 +8660,24 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **真机无头 AIPC**：`CMD help` → `OK commands=75 prefix= | …`（单行 4531 字节）；`help scene.` → commands=32、
   无 asset.*；`help scene.set_transform` → commands=1；`help gizmo.` → commands=6；`help zzz.` → ERR；日志 0 错。
 - 门禁：build 0 警告；test 1197 lib + 1 rdv；claim 274/276；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS 64,4xx B。
+
+### 2026-12-29 第 31 批：E3 工具化——资产列表按子串过滤（asset.browse / count / step）
+
+- **盘点缺口**：`AssetBrowser` 只有扫描/分屏/选中；`asset.browse/count/step` 无法按名筛（53 个 props 只能翻 7 屏找）。
+- **改法**：
+  - `asset_browser.rs`：`AssetBrowser` 增 `filter: Option<String>` 字段；新 `filtered(&self, needle) -> Self`
+    （路径子串、大小写不敏感、保持原排序、屏/选中归 0、空串 = 原样且 `filter=None`）；
+    `panel_lines()` 空表时：有过滤 ⇒ `资产：无匹配（…）`，无过滤 ⇒ `资产：空目录`（三态约定）。
+  - `plugin.rs`：`asset.browse <屏号> [每屏数] [过滤子串]`（带 `filter=` 回显）；
+    `asset.count [过滤子串]`（可附带 `filter=`）；`asset.step <翻屏 ±> <选中位移 ±> [过滤子串]`
+    （先过滤再翻屏/选）。命令数仍 75，签名向后兼容（第三参数省略 = 旧行为）。
+- **判据**：`asset_browser_commands_filter_by_substring_and_preserve_paging`（注入 `asset_browser.rs`
+  `// asset_filter_match` if→if false，实跑 RED 已登记）：count 无过滤/过滤/大小写不敏感（期望值由 scan 现算，
+  不硬编码资产数）；browse 过滤后只含 barrier、无 crate/building、带 filter 回显；无过滤无 filter=；
+  无匹配 count=0 empty=true、browse 提示「无匹配」且不含「空目录」；step 过滤后选中属匹配集、空表 path=None；
+  纯函数 filtered 排序/空串/选中跟随屏。
+- **真机无头 AIPC**：`asset.count` → 53；`asset.count barrier` → 6（filter=barrier）；`asset.browse 0 32 barrier`
+  → 资产 1/1 屏（共 6）只 barrier*；`asset.browse 0 8 zzz-nosuch` → 无匹配（zzz-nosuch）；
+  `asset.step 0 1 barrier` → selected=1 path=Some(assets/props/barrier2.glb)；日志 0 错。
+- 字模闸门：「浏览器」「页码」「页」缺字模 ⇒ 改写「资产列表」「屏号」「分屏/所在屏」。
+- 门禁：build 0 警告；test 1198 lib + 1 rdv；claim 275/277；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS 精简后 ~64.3KB。
