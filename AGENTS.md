@@ -94,7 +94,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 | `engine/weapons.rs` / `cpu.rs` / `map.rs` / `procedural.rs` / `physics.rs` | 1723 / 2015 / 1570 / 1664 / 1598 | 武器 / CPU 亲和（🔴 只读）/ TOML 关卡 / 程序化贴图 + 烘焙 / 物理 |
 
 其余：`config.rs`（`$HOME/.steel_front.cfg`，原子写 + 容错加载，测试不写盘）、
-`game/objective.rs`（据点/胜负）、`engine/ai_command.rs`、`engine/ray_tracer.rs`（PT）、
+`game/objective.rs`（据点/胜负）、`game/ai_command.rs`、`engine/ray_tracer.rs`（PT）、
 `engine/lighting.rs`（纯运行时：方向光/点光源/阴影矩阵/镜面参数，**不含烘焙**）、
 `engine/assets.rs`、`engine/props.rs`（GLB）、`engine/meshgen.rs`、`engine/gpu_caps.rs`、`perf_log.rs`。
 
