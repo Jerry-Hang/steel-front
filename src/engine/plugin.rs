@@ -571,6 +571,22 @@ impl EnginePlugin for DebugPlugin {
     }
 }
 
+/// `help [前缀]` 的过滤与格式化（纯函数，第 30 批）：按命令名前缀筛选，输出 `name = help` 行。
+pub fn help_rows(entries: Vec<(&'static str, &'static str)>, prefix: &str) -> Vec<String> {
+    if true { // help_prefix_gate
+        entries
+            .into_iter()
+            .filter(|(n, _)| n.starts_with(prefix))
+            .map(|(n, h)| format!("{n} = {h}"))
+            .collect()
+    } else {
+        entries
+            .into_iter()
+            .map(|(n, h)| format!("{n} = {h}"))
+            .collect()
+    }
+}
+
 pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     reg.add_plugin("debug");
     // 内置 GLB 导入器（P7b）：`asset.import` 按扩展名分派，插件可用 `add_importer` 扩更多格式。
@@ -3016,6 +3032,30 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         },
     );
 
+    // 自省命令（第 30 批）：`help [前缀]` 按前缀筛出命令 + 用法（单行 ` | ` 分隔）。
+    // `plugin.list` 一次吐全部命令；这条让 AI / 编辑器按前缀查询（如 `help scene.`）。
+    reg.add_command(
+        "help",
+        "自省命令表：help [前缀]（如 help scene. / help scene.spawn）",
+        |ctx, args| {
+            if args.len() > 1 {
+                return Err("用法：help [前缀]".to_string());
+            }
+            let prefix = args.first().map(|s| s.trim()).unwrap_or("");
+            let Some(reg) = ctx.registry else {
+                return Err("help: 注册表未接入（PluginCtx.registry 为空）".to_string());
+            };
+            let rows = help_rows(reg.command_help(), prefix);
+            if rows.is_empty() {
+                return Err(format!("help: 没有匹配前缀的命令：{prefix}"));
+            }
+            Ok(format!(
+                "commands={} prefix={prefix} | {}",
+                rows.len(),
+                rows.join(" | ")
+            ))
+        },
+    );
     // 自描述命令：编辑器面板与 AI 接口都靠它发现"这个引擎能做什么"。
     // 它必须真的把 help 与插件名打出来 —— 否则 help 字段就只是装饰。
     reg.add_command("plugin.list", "列出已注册插件与命令", |_ctx, _args| {
@@ -6456,6 +6496,74 @@ mod tests {
             assert!(err.contains("只读"), "{err}");
             assert_eq!(ctx.scene.len(), 4, "拒绝后实体数不变");
         }
+    }
+
+
+    /// 🔴 第 30 批（E3 工具化：命令自省 `help` + 编辑器路径注入注册表）：
+    /// 1) `help` 无参列出全部命令（单行、含 `help = ` 自身与 `scene.count = `）；
+    /// 2) `help scene.` 只出 scene.*、不含 asset.*；3) `help scene.count` 恰好一条；
+    /// 4) 未知前缀 / 未注入注册表都报 Err 并点名原因；5) `help_rows` 纯函数按前缀筛；
+    /// 6) `run_editor_command` 必须注入 `ctx.registry = Some(&self.plugins)`（否则 asset.import / help
+    ///    在编辑器路径报「注册表未接入」，与 AIPC 路径能力分叉）。
+    ///
+    /// 反向验证：把 `plugin.rs` 里 `if true { // help_prefix_gate` 改成 `if false {`
+    /// ⇒ `help scene.` 不再按前缀筛（混进 asset.*），本判据红。
+    #[test]
+    fn help_command_lists_prefix_filtered_commands_and_editor_path_has_registry() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(8);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        ctx.registry = Some(&reg);
+
+        // 1) 全量
+        let all = reg.run_command("help", &[], &mut ctx).unwrap();
+        assert!(!all.contains('\n'), "help 输出必须单行（AIPC OK 一行）");
+        assert!(all.contains("help = "), "help 必须列出自己");
+        assert!(all.contains("scene.count = "));
+        assert!(all.contains(&format!("commands={}", reg.command_names().len())));
+
+        // 2) 前缀过滤
+        let sc = reg.run_command("help", &["scene."], &mut ctx).unwrap();
+        assert!(sc.contains("scene.count = "));
+        assert!(!sc.contains("asset."), "prefix 过滤失效，混进了 asset.*：{sc:.300}");
+        assert!(sc.contains("prefix=scene."));
+        let rows: Vec<&str> = sc.split(" | ").skip(1).collect();
+        assert!(rows.len() > 10, "scene.* 应有多条：{}", rows.len());
+        assert!(rows.iter().all(|r| r.starts_with("scene.")), "{rows:?}");
+
+        // 3) 精确名
+        let one = reg.run_command("help", &["scene.count"], &mut ctx).unwrap();
+        assert!(one.contains("commands=1 prefix=scene.count"), "{one:.200}");
+        assert!(one.contains("scene.count = "));
+
+        // 4) 未知前缀 / 未注入注册表
+        let err = reg
+            .run_command("help", &["zzz."], &mut ctx)
+            .expect_err("未知前缀必须 Err");
+        assert!(err.contains("没有匹配"), "{err}");
+        let mut ctx2 = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        let err = reg.run_command("help", &[], &mut ctx2).expect_err("无注册表必须 Err");
+        assert!(err.contains("registry"), "{err}");
+
+        // 5) 纯函数
+        let rows = help_rows(reg.command_help(), "gizmo.");
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|r| r.starts_with("gizmo.")));
+
+        // 6) 编辑器入口注入 registry（结构扫描）
+        let ev = include_str!("../app_events.rs");
+        let start = ev
+            .find("fn run_editor_command")
+            .expect("找不到 run_editor_command");
+        let rest = &ev[start..];
+        let end = rest.find("\n    }").unwrap_or(rest.len());
+        let body = &rest[..end];
+        assert!(
+            body.contains("ctx.registry = Some(&self.plugins);"),
+            "run_editor_command 未注入 ctx.registry（编辑器路径会缺注册表）"
+        );
     }
 
 }

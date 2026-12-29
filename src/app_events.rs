@@ -47,6 +47,9 @@ impl GameApp {
         ctx.edit_mode = self.mode.is_edit();
         ctx.sim = self.sim;
         ctx.active_map = active_map;
+        // 第 30 批：编辑器按键 / UI 入口也必须注入注册表 —— 否则 `asset.import` / `help` 这类
+        // 需要注册表的命令在 AIPC 路径可用、在编辑器路径报「注册表未接入」（两条入口能力分叉）。
+        ctx.registry = Some(&self.plugins);
         match self.plugins.run_command(name, args, &mut ctx) {
             Ok(msg) => log::info!("key→{name}: {msg}"),
             Err(e) => log::warn!("key→{name} 失败：{e}"),

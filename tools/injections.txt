@@ -308,3 +308,6 @@ atomic_save_helper_writes_via_tmp_cleans_up_and_preserves_old_file | src/engine/
 
 # ── 2026-12-29 第 29 批（E3 工具化：场景树键盘上下导航）──
 tree_keyboard_navigation_steps_wraps_and_scrolls_selected_row | src/engine/editor.rs |     if true { // tree_nav_wrap |     if false { // tree_nav_wrap
+
+# ── 2026-12-29 第 30 批（E3 工具化：help 自省命令 + 编辑器路径注册表注入）──
+help_command_lists_prefix_filtered_commands_and_editor_path_has_registry | src/engine/plugin.rs |     if true { // help_prefix_gate |     if false { // help_prefix_gate

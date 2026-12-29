@@ -8639,3 +8639,24 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - 顺手清理：第 26 批判据里 `let mut ctx` 的 unused_mut 测试编译警告（去掉 mut）。
 - **无头冒烟**：800×600 编辑态截图正常保存，日志 0 `ERROR/panicked`；build 0 警告；test 1196 lib + 1 rdv；
   claim 273/275；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过。
+
+### 2026-12-29 第 30 批：E3 工具化——AIPC/编辑器命令自省 `help [前缀]` + 编辑器路径注入注册表
+
+- **盘点缺口**：
+  1) 只有 `plugin.list` 一次吐 75 条命令全文，AI/编辑器无法按类查询（`help scene.` 没有）；
+  2) `app_events.rs::run_editor_command`（编辑器按键/UI 的唯一命令入口）**没有**注入 `ctx.registry`，
+     而 `app_update.rs` 两条路径都有 ⇒ `asset.import` / `help` 这类需要注册表的命令在 AIPC 可用、编辑器路径报
+     「注册表未接入」（两条入口能力分叉）。
+- **改法**：
+  - `plugin.rs`：纯函数 `help_rows(entries, prefix)`（按命令名前缀筛，`name = help` 行）；新命令 `help [前缀]`：
+    无参列全部、带前缀只列匹配（`commands=N prefix=… | …` 单行），未知前缀 Err「没有匹配前缀的命令」，
+    `ctx.registry` 为空 Err 点名 registry。
+  - `app_events.rs`：`run_editor_command` 注入 `ctx.registry = Some(&self.plugins)`（与 AIPC/插件帧路径一致）。
+  - `plugins/debug/plugin.toml` 命令表加 `"help"`（字母序在 gizmo.scale 后）；命令数 74 → 75。
+- **判据**：`help_command_lists_prefix_filtered_commands_and_editor_path_has_registry`（注入 `plugin.rs`
+  `if true { // help_prefix_gate` → `if false {`，实跑 RED 已登记）：全量单行/含 help 与 scene.count/commands=75；
+  `help scene.` 只 scene.* 且不含 asset.*；`help scene.count` commands=1；未知前缀 / 无 registry 报错；
+  `help_rows` 纯函数；`app_events.rs` 扫描 `run_editor_command` 含 `ctx.registry = Some(&self.plugins);`。
+- **真机无头 AIPC**：`CMD help` → `OK commands=75 prefix= | …`（单行 4531 字节）；`help scene.` → commands=32、
+  无 asset.*；`help scene.set_transform` → commands=1；`help gizmo.` → commands=6；`help zzz.` → ERR；日志 0 错。
+- 门禁：build 0 警告；test 1197 lib + 1 rdv；claim 274/276；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS 64,4xx B。

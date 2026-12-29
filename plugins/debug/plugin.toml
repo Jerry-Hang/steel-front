@@ -30,6 +30,7 @@ commands = [
   "gizmo.pick",
   "gizmo.rotate",
   "gizmo.scale",
+  "help",
   "npc.dump",
   "npc.focus",
   "npc.state",
