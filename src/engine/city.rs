@@ -27,13 +27,14 @@
 use crate::engine::game::{LevelMap, MapObstacle, ObstacleKind};
 use crate::engine::geom::Shape;
 use crate::engine::props::{PropPlacement, PropSet};
+// 第 41 批（E4）：街道网格常量 / 地面分区已提到 engine::world（procedural 也要用）。
+// `pub use` 保留 `crate::engine::city::STREET_EVERY` 等旧路径；block_role / block_is_paved 只在本文件用。
+pub use crate::engine::world::{ROAD_HALF, SIDEWALK, STREET_EVERY};
+use crate::engine::world::block_role;
+// 只在本文件的单测里用（生产代码里 ground_zone 的调用方是 procedural，已直连 world）。
+#[cfg(test)]
+use crate::engine::world::{block_is_paved, ground_zone};
 
-/// 街道网格间距（米）：主街中心线位于 k*STREET_EVERY（k=-3..3）
-pub const STREET_EVERY: f32 = 55.0;
-/// 沥青半宽（米）
-pub const ROAD_HALF: f32 = 5.0;
-/// 人行道宽度（米，街沿到街区）
-pub const SIDEWALK: f32 = 4.0;
 /// 城市半宽（米；围墙位置 ±CITY_WALL）
 pub const CITY_WALL: f32 = 215.0;
 /// 层高（米）——立面窗带、层线、女儿墙全部按它对齐
@@ -429,25 +430,6 @@ impl City {
 /// 街区中心（索引 0..5 → -137.5..137.5，与街道网格对齐）
 fn bc(i: usize) -> f32 {
     -137.5 + i as f32 * STREET_EVERY
-}
-
-/// 街区角色表（索引 0..5 × 0..5）：
-/// P=中央广场 O=写字楼塔楼 W=仓库园区 G=公园 S=商铺街 M=混合街区(楼+哨卡) C=住宅街区
-fn block_role(i: usize, j: usize) -> char {
-    match (i, j) {
-        (2, 2) | (2, 3) | (3, 2) | (3, 3) => 'P',
-        (1, 1) | (1, 4) | (4, 1) | (4, 4) => 'O',
-        (0, 0) | (0, 5) | (5, 0) | (5, 5) => 'W',
-        (2, 1) | (3, 1) | (2, 4) | (3, 4) => 'G',
-        (1, 2) | (1, 3) | (4, 2) | (4, 3) => 'S',
-        (0, 2) | (0, 3) | (5, 2) | (5, 3) | (2, 0) | (3, 0) | (2, 5) | (3, 5) => 'M',
-        _ => 'C',
-    }
-}
-
-/// 该街区是否以铺装地面为主（决定 `ground_zone` 返回地基还是草地）。
-fn block_is_paved(role: char) -> bool {
-    !matches!(role, 'P' | 'G')
 }
 
 // ============================================================
@@ -2146,44 +2128,6 @@ pub fn generate_city_with_set(set: PropSet) -> LevelMap {
         log::info!("props: 摆放 0 处（全部几何仍为程序化盒）");
     }
     c.finish()
-}
-
-/// 地面分区（供程序化地面纹理；与布局严格同源）：
-/// 0=草地 1=沙土 2=沥青路 3=人行道 4=广场铺装 5=建筑地基
-pub fn ground_zone(x: f32, z: f32) -> u8 {
-    let fx = (x / STREET_EVERY).round();
-    let fz = (z / STREET_EVERY).round();
-    let dx = (x - fx * STREET_EVERY).abs();
-    let dz = (z - fz * STREET_EVERY).abs();
-    if dx <= ROAD_HALF || dz <= ROAD_HALF {
-        return 2;
-    }
-    if dx <= ROAD_HALF + SIDEWALK || dz <= ROAD_HALF + SIDEWALK {
-        return 3;
-    }
-    if x.abs() < 50.0 && z.abs() < 50.0 {
-        return 4;
-    }
-    let i = ((x + 137.5) / STREET_EVERY).floor() as i32;
-    let j = ((z + 137.5) / STREET_EVERY).floor() as i32;
-    if (0..6).contains(&i) && (0..6).contains(&j) {
-        let role = block_role(i as usize, j as usize);
-        if block_is_paved(role) {
-            return 5;
-        }
-        // 公园（G）单独一个"干草/草绿"分区（2026-10-23）：公园里有树/长椅，
-        // 地面若沿用荒芜夯土色（zone 0）会读成"地上一块泥斑"。
-        if role == 'G' {
-            return 6;
-        }
-        return 0;
-    }
-    let n = (x * 0.001 + z * 0.0023).sin() * (x * 0.0017 - z * 0.001).cos();
-    if n > 0.3 {
-        1
-    } else {
-        0
-    }
 }
 
 // ============================================================

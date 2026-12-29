@@ -86,3 +86,69 @@ impl NpcState {
         }
     }
 }
+
+/// 街道网格间距（米）：主街中心线位于 k*STREET_EVERY（k=-3..3）。
+///
+/// 第 41 批（E4 分层）：从 `engine::city` 提到中性类型层 —— `procedural` 生成地面纹理也要用。
+pub const STREET_EVERY: f32 = 55.0;
+/// 沥青半宽（米）
+pub const ROAD_HALF: f32 = 5.0;
+/// 人行道宽度（米，街沿到街区）
+pub const SIDEWALK: f32 = 4.0;
+
+/// 街区角色表（索引 0..5 × 0..5）：
+/// P=中央广场 O=写字楼塔楼 W=仓库园区 G=公园 S=商铺街 M=混合街区(楼+哨卡) C=住宅街区
+pub(crate) fn block_role(i: usize, j: usize) -> char {
+    match (i, j) {
+        (2, 2) | (2, 3) | (3, 2) | (3, 3) => 'P',
+        (1, 1) | (1, 4) | (4, 1) | (4, 4) => 'O',
+        (0, 0) | (0, 5) | (5, 0) | (5, 5) => 'W',
+        (2, 1) | (3, 1) | (2, 4) | (3, 4) => 'G',
+        (1, 2) | (1, 3) | (4, 2) | (4, 3) => 'S',
+        (0, 2) | (0, 3) | (5, 2) | (5, 3) | (2, 0) | (3, 0) | (2, 5) | (3, 5) => 'M',
+        _ => 'C',
+    }
+}
+
+/// 该街区是否以铺装地面为主（决定 `ground_zone` 返回地基还是草地）。
+pub(crate) fn block_is_paved(role: char) -> bool {
+    !matches!(role, 'P' | 'G')
+}
+
+/// 地面分区（供程序化地面纹理；与布局严格同源）：
+/// 0=草地 1=沙土 2=沥青路 3=人行道 4=广场铺装 5=建筑地基
+pub fn ground_zone(x: f32, z: f32) -> u8 {
+    let fx = (x / STREET_EVERY).round();
+    let fz = (z / STREET_EVERY).round();
+    let dx = (x - fx * STREET_EVERY).abs();
+    let dz = (z - fz * STREET_EVERY).abs();
+    if dx <= ROAD_HALF || dz <= ROAD_HALF {
+        return 2;
+    }
+    if dx <= ROAD_HALF + SIDEWALK || dz <= ROAD_HALF + SIDEWALK {
+        return 3;
+    }
+    if x.abs() < 50.0 && z.abs() < 50.0 {
+        return 4;
+    }
+    let i = ((x + 137.5) / STREET_EVERY).floor() as i32;
+    let j = ((z + 137.5) / STREET_EVERY).floor() as i32;
+    if (0..6).contains(&i) && (0..6).contains(&j) {
+        let role = block_role(i as usize, j as usize);
+        if block_is_paved(role) {
+            return 5;
+        }
+        // 公园（G）单独一个"干草/草绿"分区（2026-10-23）：公园里有树/长椅，
+        // 地面若沿用荒芜夯土色（zone 0）会读成"地上一块泥斑"。
+        if role == 'G' {
+            return 6;
+        }
+        return 0;
+    }
+    let n = (x * 0.001 + z * 0.0023).sin() * (x * 0.0017 - z * 0.001).cos();
+    if n > 0.3 {
+        1
+    } else {
+        0
+    }
+}

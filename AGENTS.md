@@ -71,11 +71,11 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
   （每帧系统与编辑器行走注册表 `add_system`/`add_editor_row`，引擎真的在调）。清单读取用 `std::fs` 并已进
   `ALLOWED_STD_FS_READS`（不在 `assets/**`；Android 无此目录 ⇒ 空清单 = 默认启用）。
 - **分层**：`core ← engine ← {editor, game} ← app / aipc`；判据
-  `engine_layer_does_not_grow_game_dependencies`（renderer→玩法 = 0）、`engine_core_does_not_reference_game_layer`（第 39/40 批：`objective` 迁 `crate::game`，`NpcState` → `engine::world`）。
+  `engine_layer_does_not_grow_game_dependencies`（renderer→玩法 = 0）、`engine_core_does_not_reference_game_layer`（39–41 批：`objective`→`game`；`NpcState`、街道常量/`ground_zone`→`world`）。
 - **六道闸门**（前四硬性，后两道抓「判据自己失效」）见 `docs/ENGINE-PLAN.md` §5.4；
   ⑤ `tools/judge_audit.py`（恒真断言 / 声称无断言 / 孤儿记账）、⑥ 它的 `--self-test`。
 - **「注入会红」要记账**：注释里写不算，真跑过才算 ⇒ `inject_check.py` + `injections.txt` +
-  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 285 / 共 287**；
+  `judge_claims_verified.txt`（实测 `python3 tools/judge_audit.py | grep claim_coverage` ⇒ **已验证 286 / 共 288**；
   未验证的两条 = `obstacles_are_identical_with_and_without_assets`、`scale_factor_doubles_per_handle_length`；
   欠账**只减不增**）。
 - 🔴 **`RV3D_EDIT_PROOF` 的哈希必须用 `dump_lines`，不能用 `to_toml`**：后者跳过只读镜像（NPC），

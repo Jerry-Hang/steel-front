@@ -8882,3 +8882,22 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   直接触发上一批的分层守门（改写文案）—— 守门生效。
 - 门禁：build 0 警告；test 1209 lib + 1 rdv；claim 285/287；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,511 B。
+
+### 2026-12-29 第 41 批：E4 分化解耦（2）——街道常量 / `ground_zone` 提到 `engine::world`
+
+- **耦合**：`procedural.rs`（engine：地面纹理）5 处引用 `crate::engine::city::STREET_EVERY`、
+  3 处引用 `crate::engine::city::ground_zone` ⇒ engine → 玩法 city。
+- **改法**：
+  - `world.rs` 新增 `STREET_EVERY`（55.0）/ `ROAD_HALF`（5.0）/ `SIDEWALK`（4.0）、
+    `block_role`（`pub(crate)`）、`block_is_paved`（`pub(crate)`）、`ground_zone`（`pub`），
+    从 `city.rs` 原样搬入（`ground_zone` 与布局严格同源：0 草 1 沙 2 路 3 人行道 4 广场 5 地基 6 公园）；
+  - `city.rs` 删除本地定义，`pub use crate::engine::world::{ROAD_HALF, SIDEWALK, STREET_EVERY}` 保留旧路径
+    （`block_role` 生产代码仍在用；`ground_zone`/`block_is_paved` 只单测用 ⇒ `#[cfg(test)] use`，
+    避免 2 条 unused-import 警告）；
+  - `procedural.rs` 8 处改 `crate::engine::world::{STREET_EVERY, ground_zone}`。
+- **判据** `procedural_reads_city_layout_from_world_not_city`（`src/game/mod.rs`）：world 三处声明、
+  `procedural.rs` 生产段不含 `crate::engine::city`（附生产段长度 >4000 前置自检）、city 仍保留 `pub use`；
+  注入某处 `crate::engine::world::STREET_EVERY` 改回 `crate::engine::city::STREET_EVERY` 实跑 RED 已登记。
+- **清查**：engine 核心（排除未迁玩法文件）**生产代码**对玩法模块的引用 = 0（仅 `world.rs` 注释里一处历史路径）。
+- 门禁：build 0 警告；test 1210 lib + 1 rdv；claim 286/288；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,510 B。

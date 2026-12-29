@@ -341,10 +341,10 @@ fn city_zone_color(zone: u8, x: f32, z: f32, seed: u32) -> [f32; 3] {
             //    ② 中线断续的相位取自 `along`，取错轴时沿街方向的 z≈0 恒定 ⇒
             //       `dashed` 恒为 true ⇒ 中线**连续**，正是注释里 D7"发光跑道"那条
             //       要求"必须断续"的判据被静默违反（改宽度、降对比都治不了它）。
-            let fx = (x / crate::engine::city::STREET_EVERY).round();
-            let fz = (z / crate::engine::city::STREET_EVERY).round();
-            let dx = (x - fx * crate::engine::city::STREET_EVERY).abs();
-            let dz = (z - fz * crate::engine::city::STREET_EVERY).abs();
+            let fx = (x / crate::engine::world::STREET_EVERY).round();
+            let fz = (z / crate::engine::world::STREET_EVERY).round();
+            let dx = (x - fx * crate::engine::world::STREET_EVERY).abs();
+            let dz = (z - fz * crate::engine::world::STREET_EVERY).abs();
             // 归属到最近的那条街：dz < dx ⇒ 在沿 X 的街上（该街轴是 z = fz*55）
             let along_x_street = dz < dx;
             let (along, across) = if along_x_street { (x, dz) } else { (z, dx) };
@@ -496,7 +496,7 @@ pub fn generate_city_ground_texture(
         let z = -WORLD_HALF + (py as f32 + 0.5) * scale;
         for px in 0..size {
             let x = -WORLD_HALF + (px as f32 + 0.5) * scale;
-            let zone = crate::engine::city::ground_zone(x, z);
+            let zone = crate::engine::world::ground_zone(x, z);
             let mat = city_zone_color(zone, x, z, DEFAULT_SEED);
             let ao = heightfield_ao(x, z, height_at);
             let light = baked_light(x, z, height_at);
@@ -898,7 +898,7 @@ mod tests {
     #[test]
     fn asphalt_mottling_is_far_below_the_aliased_reference() {
         let step = 0.5f32;
-        let every = crate::engine::city::STREET_EVERY;
+        let every = crate::engine::world::STREET_EVERY;
         let mut now: Vec<f32> = Vec::new();
         let mut old: Vec<f32> = Vec::new();
         // z = 4.0：在车辙带（2.4±1.6）与路缘磨损条（4.1..4.9）之外
@@ -964,7 +964,7 @@ mod tests {
             let z = -WORLD_HALF + (py as f32 + 0.5) * scale;
             for pxx in 0..size {
                 let x = -WORLD_HALF + (pxx as f32 + 0.5) * scale;
-                let zone = crate::engine::city::ground_zone(x, z) as usize;
+                let zone = crate::engine::world::ground_zone(x, z) as usize;
                 let i = ((py * size + pxx) * 4) as usize;
                 if zone < 7 {
                     sums[zone][0] += px[i] as f64;
@@ -994,7 +994,7 @@ mod tests {
         }
         // 出生点附近到底是什么分区
         for (x, z) in [(0.0f32, 0.0f32), (0.0, -20.0), (30.0, 30.0), (-27.5, -27.5), (0.0, 100.0)] {
-            println!("  ground_zone({:>7.1},{:>7.1}) = {}", x, z, crate::engine::city::ground_zone(x, z));
+            println!("  ground_zone({:>7.1},{:>7.1}) = {}", x, z, crate::engine::world::ground_zone(x, z));
         }
 
         let out = std::path::Path::new("screenshots/ground_texture_dump.png");

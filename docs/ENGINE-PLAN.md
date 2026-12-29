@@ -184,5 +184,9 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     （扫 `src/engine` 核心、排除未迁玩法文件）。
   - ✅ 40 `NpcState` 提到 `engine::world`（`ai` 再导出），`anim` / `plugin` 改从 world 取；
     判据 `npc_state_lives_in_world_and_engine_core_imports_it_from_there`。
-  - 41+ 解 `procedural` → `city`（`STREET_EVERY` / `ground_zone`），再逐批迁 `city`、`ai`（+`ai_command`）、
-    `weapons`（+`weapon_data`）、`map`、`game` 运行时；最终 renderer 只吃 Scene/SceneView。
+  - ✅ 41 街道常量（`STREET_EVERY`/`ROAD_HALF`/`SIDEWALK`）+ `block_role` / `block_is_paved` / `ground_zone`
+    提到 `engine::world`；`procedural` 改从 world 取（city 保留 `pub use` 再导出）；判据
+    `procedural_reads_city_layout_from_world_not_city`。engine 核心**生产代码**对玩法模块引用 = 0
+    （只剩 `world.rs` 注释里的历史路径）。
+  - 42+ 逐批迁 `city`、`ai`（+`ai_command`）、`weapons`（+`weapon_data`）、`map`、`game` 运行时；
+    最终 renderer 只吃 Scene/SceneView。

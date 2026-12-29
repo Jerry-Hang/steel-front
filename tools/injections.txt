@@ -338,3 +338,5 @@ multi_selection_scale_drag_scales_extras_around_group_pivot | src/engine/editor.
 engine_core_does_not_reference_game_layer | src/engine/scene.rs | use glam::{Mat4, Quat, Vec3}; | use glam::{Mat4, Quat, Vec3}; use crate::game::objective;
 # ── 2026-12-29 第 40 批（E4：NpcState 提到 engine::world）──
 npc_state_lives_in_world_and_engine_core_imports_it_from_there | src/engine/anim.rs | pub fn log_npc_clip_fallback_once(state: crate::engine::world::NpcState, chosen: &str) { | pub fn log_npc_clip_fallback_once(state: crate::engine::ai::NpcState, chosen: &str) {
+# ── 2026-12-29 第 41 批（E4：街道常量/ground_zone 提到 engine::world）──
+procedural_reads_city_layout_from_world_not_city | src/engine/procedural.rs |             let fx = (x / crate::engine::world::STREET_EVERY).round(); |             let fx = (x / crate::engine::city::STREET_EVERY).round();

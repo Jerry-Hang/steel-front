@@ -124,4 +124,41 @@ mod layering_tests {
             );
         }
     }
+
+    /// 第 41 批（E4）：街道网格常量（`STREET_EVERY` / `ROAD_HALF` / `SIDEWALK`）与 `ground_zone`
+    /// 的唯一声明在 `engine::world`；`procedural.rs` 生产段不许再引用 `crate::engine::city`
+    /// （engine 核心不许依赖玩法 city）。city 侧保留 `pub use` 旧路径以兼容，但新代码直连 world。
+    ///
+    /// 反向验证：把 `src/engine/procedural.rs` 里
+    /// `let fx = (x / crate::engine::world::STREET_EVERY).round();` 这一处的世界路径改回
+    /// `crate::engine::city::STREET_EVERY`（city 仍有再导出，能编译）⇒ 本判据红。
+    #[test]
+    fn procedural_reads_city_layout_from_world_not_city() {
+        let w = include_str!("../engine/world.rs");
+        for needle in [
+            "pub const STREET_EVERY: f32 = 55.0;",
+            "pub fn ground_zone(x: f32, z: f32) -> u8",
+            "pub(crate) fn block_role(i: usize, j: usize) -> char",
+        ] {
+            assert!(w.contains(needle), "engine/world.rs 缺少 `{needle}`");
+        }
+        let Ok(src) = std::fs::read_to_string("src/engine/procedural.rs") else {
+            panic!("读不到 src/engine/procedural.rs");
+        };
+        let prod = src.split("#[cfg(test)]\nmod ").next().unwrap_or(&src);
+        assert!(
+            prod.len() > 4000,
+            "procedural.rs 生产段只有 {} 字节，扫描面被截断？",
+            prod.len()
+        );
+        assert!(
+            !prod.contains("crate::engine::city"),
+            "procedural.rs 生产段仍引用 crate::engine::city —— 街道常量 / ground_zone 要从 engine::world 取"
+        );
+        let city = include_str!("../engine/city.rs");
+        assert!(
+            city.contains("pub use crate::engine::world::{ROAD_HALF, SIDEWALK, STREET_EVERY};"),
+            "city.rs 没有从 world 取街道常量（旧路径再导出也丢了）"
+        );
+    }
 }
