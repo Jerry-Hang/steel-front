@@ -8746,3 +8746,22 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **真机无头冒烟**：640×360 autostart 截图生成（336KB）、日志含「图形管线/网格着色器管线/天空/雨管线创建完成」、
   0 `ERROR/panicked/VUID`（成功路径守卫 drop 不破坏已建管线）。
 - 门禁：build 0 警告；test 1202 lib + 1 rdv；claim 278/280；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS ~64.5KB。
+
+### 2026-12-29 第 35 批：E2 收尾——UR-16 CHUNK 实例槽与 marker 区最后一格重叠
+
+- **审查条目**：`CHUNK_INSTANCE_INDEX = MARKER_SLOT_BASE + MAX_MARKER_INSTANCES - 1` 借的是 marker 区最后一格；
+  `upload_markers` 顺序写满 8192 个 marker 时第 8192 个正好写到 chunk 槽（靠上层 `no_markers` 维持，碰撞不变量没有落代码）。
+- **改法**：
+  - `gpu_layout.rs`：新增 `MAX_MARKER_SLOTS = MAX_MARKER_INSTANCES - 1`（8191），注释钉住
+    `MARKER_SLOT_BASE + MAX_MARKER_SLOTS == CHUNK_INSTANCE_INDEX`。
+  - `instances.rs`：`world_markers_unchanged` / `set_world_markers` / `append_scene_view` / `append_markers` 四处容量
+    截断全部改 `MAX_MARKER_SLOTS`；`upload_markers` 加 `debug_assert!(markers.len() <= MAX_MARKER_SLOTS)` +
+    `marker_count = len.min(MAX_MARKER_SLOTS)`，mesh 与 near/far 三处写入循环加 `.take(marker_count)` 兜底。
+  - `city.rs` 预算测试阈值改 `MAX_MARKER_SLOTS`（8191），提示最后一格留给 chunk。
+- **判据**：`marker_slots_leave_last_slot_to_chunk_and_upload_is_capped`（`tests_geom.rs` 新模块；注入 `gpu_layout.rs`
+  `MAX_MARKER_SLOTS = MAX_MARKER_INSTANCES - 1` → `= MAX_MARKER_INSTANCES`，实跑 RED 已登记）：槽位等式
+  （marker 满槽最后一格 == chunk 槽，chunk 槽+1 == NPC 区）；instances.rs 无 `MAX_MARKER_INSTANCES as usize`、
+  有 `min(MAX_MARKER_SLOTS)` / `debug_assert` / `.take(marker_count as usize)`；纯函数 `world_markers_unchanged`
+  对满 8192 输入按 8191 截断比较（正反对照）。
+- **真机无头冒烟**：640×360 截图 336KB，0 `ERROR/panicked/VUID`（marker 上传路径照常）。
+- 门禁：build 0 警告；test 1203 lib + 1 rdv；claim 279/281；cjk/commit_guard/judge_audit/spv_check/inject_check self-test 通过；AGENTS ~64.4KB。

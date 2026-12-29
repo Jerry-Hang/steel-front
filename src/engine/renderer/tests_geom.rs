@@ -4359,3 +4359,89 @@ fn terrain_lod_vertex_buffers_are_per_frame_slot() {
         "Drop 必须释放所有槽位的地形顶点缓冲"
     );
 }
+
+/// UR-16（第 35 批）：marker 区最后一格留给 chunk —— marker 只能写 `MAX_MARKER_SLOTS` 项。
+/// 1) 槽位等式：`MARKER_SLOT_BASE + MAX_MARKER_SLOTS == CHUNK_INSTANCE_INDEX`，chunk 槽后紧接 NPC 区；
+/// 2) instances.rs 容量截断全用 `MAX_MARKER_SLOTS`（不再有 `MAX_MARKER_INSTANCES as usize`）；
+/// 3) upload_markers 有 debug_assert 与 marker_count 截断 + 循环 `.take(marker_count)`；
+/// 4) 纯函数 `world_markers_unchanged` 对「输入满 8192 项、静态前缀 8191」按截断口径比较。
+///
+/// 反向验证：把 `gpu_layout.rs` 里 `pub(crate) const MAX_MARKER_SLOTS: u32 = MAX_MARKER_INSTANCES - 1;`
+/// 改成 `= MAX_MARKER_INSTANCES;` ⇒ 槽位等式断言红。
+#[cfg(test)]
+mod chunk_slot_marker_tests {
+    use super::*;
+
+    /// 🔴 UR-16（第 35 批）：marker 区最后一格留给 chunk —— 槽位等式、instances 截断口径、
+    /// upload 兜底截断、`world_markers_unchanged` 的满输入截断比较。
+    ///
+    /// 反向验证：把 `gpu_layout.rs` 里 `pub(crate) const MAX_MARKER_SLOTS: u32 = MAX_MARKER_INSTANCES - 1;`
+    /// 改成 `= MAX_MARKER_INSTANCES;` ⇒ 槽位等式断言红。
+    #[test]
+    fn marker_slots_leave_last_slot_to_chunk_and_upload_is_capped() {
+        assert_eq!(MAX_MARKER_SLOTS, MAX_MARKER_INSTANCES - 1);
+        assert_eq!(
+            MARKER_SLOT_BASE + MAX_MARKER_SLOTS,
+            CHUNK_INSTANCE_INDEX,
+            "marker 槽位不得覆盖 CHUNK_INSTANCE_INDEX"
+        );
+        assert_eq!(
+            CHUNK_INSTANCE_INDEX + 1,
+            NPC_SLOT_BASE,
+            "chunk 槽之后应紧接 NPC 区"
+        );
+        let code: String = include_str!("instances.rs")
+            .lines()
+            .filter(|l| {
+                let t = l.trim_start();
+                !(t.starts_with("//") || t.starts_with('*') || t.starts_with("/*"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !code.contains("MAX_MARKER_INSTANCES as usize"),
+            "instances.rs 还有按物理容量的截断（满 8192 会覆盖 chunk 槽）"
+        );
+        assert!(
+            code.contains("min(MAX_MARKER_SLOTS)"),
+            "upload_markers 缺 marker_count 截断"
+        );
+        assert!(
+            code.contains("debug_assert!(")
+                && code.contains("self.markers.len() <= MAX_MARKER_SLOTS as usize"),
+            "upload_markers 缺 markers 长度的 debug_assert"
+        );
+        assert!(
+            code.contains(".take(marker_count as usize)"),
+            "marker 写入循环缺 .take(marker_count) 兜底"
+        );
+
+        // 纯函数：输入满 MAX_MARKER_INSTANCES 项时，只比前 MAX_MARKER_SLOTS 项（截断口径一致）
+        let mk = |x: f32| WorldMarker {
+            model: glam::Mat4::from_translation(glam::Vec3::new(x, 0.0, 0.0)),
+            tint: [1.0, 1.0, 1.0, 1.0],
+        };
+        let incoming: Vec<WorldMarker> =
+            (0..MAX_MARKER_INSTANCES).map(|i| mk(i as f32)).collect();
+        let stored: Vec<InstanceData> = incoming
+            .iter()
+            .take(MAX_MARKER_SLOTS as usize)
+            .map(|m| InstanceData {
+                model: m.model.to_cols_array(),
+                tint: m.tint,
+            })
+            .collect();
+        assert!(
+            Renderer::world_markers_unchanged(&incoming, &stored, MAX_MARKER_SLOTS as usize),
+            "满容量输入应按 MAX_MARKER_SLOTS 截断后再比较"
+        );
+        // 正对照：前 8191 项有差异时必须判"变了"
+        let mut stored2 = stored.clone();
+        stored2[0].tint[0] = 0.5;
+        assert!(!Renderer::world_markers_unchanged(
+            &incoming,
+            &stored2,
+            MAX_MARKER_SLOTS as usize
+        ));
+    }
+}

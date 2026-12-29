@@ -323,3 +323,6 @@ project_save_load_without_path_reuse_last_and_ctrl_s_routes | src/engine/plugin.
 
 # ── 2026-12-29 第 34 批（UR-18：管线初始化 module/layout 守卫）──
 pipeline_init_shader_modules_and_ssao_layout_are_drop_guarded | src/engine/renderer/device.rs |                 self.device.destroy_shader_module(self.module, None); |                 let _ = self.module;
+
+# ── 2026-12-29 第 35 批（UR-16：marker 区最后一格留给 chunk）──
+marker_slots_leave_last_slot_to_chunk_and_upload_is_capped | src/engine/renderer/gpu_layout.rs | pub(crate) const MAX_MARKER_SLOTS: u32 = MAX_MARKER_INSTANCES - 1; | pub(crate) const MAX_MARKER_SLOTS: u32 = MAX_MARKER_INSTANCES;

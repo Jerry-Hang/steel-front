@@ -423,7 +423,7 @@ impl Renderer {
         stored: &[InstanceData],
         stored_static_len: usize,
     ) -> bool {
-        let n = incoming.len().min(MAX_MARKER_INSTANCES as usize);
+        let n = incoming.len().min(MAX_MARKER_SLOTS as usize);
         n == stored_static_len
             && incoming[..n].iter().zip(stored.iter()).all(|(m, inst)| {
                 m.tint == inst.tint && m.model.to_cols_array() == inst.model
@@ -431,7 +431,7 @@ impl Renderer {
     }
 
     pub(crate) fn set_world_markers(&mut self, markers: &[WorldMarker]) {
-        let n = markers.len().min(MAX_MARKER_INSTANCES as usize);
+        let n = markers.len().min(MAX_MARKER_SLOTS as usize);
         // 🔴 **内容没变就不重建、也不升版本**（2026-10-13）：上游每帧都会重新构造一份
         // 内容相同的列表（静态城市场景障碍 ~1789 件），而重建 + 上传实测 190~570µs。
         // 判据是"内容比较"而不是"调用次数" —— 调用次数每帧都在涨，没有区分度。
@@ -484,7 +484,7 @@ impl Renderer {
         }
         let before = self.markers.len();
         for it in &view.items {
-            let room = (MAX_MARKER_INSTANCES as usize).saturating_sub(self.markers.len());
+            let room = (MAX_MARKER_SLOTS as usize).saturating_sub(self.markers.len());
             if room == 0 {
                 log::warn!(
                     "scene_view: marker 槽位已满，丢弃 {} 个场景实体",
@@ -504,7 +504,7 @@ impl Renderer {
     }
 
     pub(crate) fn append_markers(&mut self, extra: &[WorldMarker]) {
-        let room = (MAX_MARKER_INSTANCES as usize).saturating_sub(self.markers.len());
+        let room = (MAX_MARKER_SLOTS as usize).saturating_sub(self.markers.len());
         let take = extra.len().min(room);
         if take == 0 {
             return;
@@ -535,7 +535,12 @@ impl Renderer {
         // 缓冲按在飞帧槽位分开，只看全局版本会在"版本升了但本槽还没写"时跳过 ⇒ 那一帧用旧数据。
         // 两条路径（mesh / 非 mesh）在 `near_sq = f32::MAX` 下都返回 `(count, 0)`，故可共用这个早退。
         let slot_idx = self.current_frame.min(self.marker_slot_version.len() - 1);
-        let marker_count = self.markers.len() as u32;
+        // UR-16：marker 区只剩 MAX_MARKER_SLOTS 槽（最后一格是 chunk）；越界路径也在这里兜底截断。
+        debug_assert!(
+            self.markers.len() <= MAX_MARKER_SLOTS as usize,
+            "markers 超过 MAX_MARKER_SLOTS（会覆盖 CHUNK_INSTANCE_INDEX）"
+        );
+        let marker_count = (self.markers.len() as u32).min(MAX_MARKER_SLOTS);
         if marker_count > 0 && self.marker_slot_version[slot_idx] == self.markers_version {
             return (marker_count, 0);
         }
@@ -544,7 +549,7 @@ impl Renderer {
             // mesh 路径：不做近/远压缩，顺序写槽位（几何由 shader 按距离自选）。
             // 返回 (count, 0)：计数仍供 draw 范围与性能日志使用。
             let count = self.markers.len() as u32;
-            for (i, inst) in self.markers.iter().enumerate() {
+            for (i, inst) in self.markers.iter().take(marker_count as usize).enumerate() {
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         inst as *const InstanceData as *const u8,
@@ -560,7 +565,7 @@ impl Renderer {
         let near_sq = f32::MAX;
         let mut near_count = 0u32;
         // 近档先写（base..base+near-1），远档紧随（base+near..），两遍遍历避免槽位交错
-        for inst in &self.markers {
+        for inst in self.markers.iter().take(marker_count as usize) {
             let dx = inst.model[12] - cam_pos.x;
             let dy = inst.model[13] - cam_pos.y;
             let dz = inst.model[14] - cam_pos.z;
@@ -576,7 +581,7 @@ impl Renderer {
             }
         }
         let mut far_count = 0u32;
-        for inst in &self.markers {
+        for inst in self.markers.iter().take(marker_count as usize) {
             let dx = inst.model[12] - cam_pos.x;
             let dy = inst.model[13] - cam_pos.y;
             let dz = inst.model[14] - cam_pos.z;

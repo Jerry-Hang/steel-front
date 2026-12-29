@@ -2288,8 +2288,8 @@ mod city_layout_tests {
         let m = generate_city();
         let total = m.obstacles.len() + m.decor.len();
         assert!(
-            total <= 8192,
-            "城市几何 {} 件（结构 {} + 装饰 {}）超过 MAX_MARKER_INSTANCES=8192",
+            total <= crate::engine::renderer::MAX_MARKER_SLOTS as usize,
+            "城市几何 {} 件（结构 {} + 装饰 {}）超过 MAX_MARKER_SLOTS=8191（最后一格留给 chunk，UR-16）",
             total,
             m.obstacles.len(),
             m.decor.len()

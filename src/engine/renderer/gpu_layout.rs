@@ -224,6 +224,11 @@ pub(crate) const PROP_INSTANCE_INDEX: u32 = GUN_INSTANCE_INDEX + 1;
 /// 分支会画"上深下浅"的分界（玩家反复报的那条线），而 marker 标签(1.0) 那条不会。
 /// chunk 本来就是程序化构件的替身，理应走 marker 那条着色分支。
 pub(crate) const CHUNK_INSTANCE_INDEX: u32 = MARKER_SLOT_BASE + MAX_MARKER_INSTANCES - 1;
+/// marker 实际可用槽数（第 35 批，UR-16）：`CHUNK_INSTANCE_INDEX` 占用了 marker 区最后一格，
+/// 所以 marker 只能写 `MAX_MARKER_INSTANCES - 1` 项。
+/// 判据 `marker_slots_leave_last_slot_to_chunk_and_upload_is_capped` 钉住
+/// `MARKER_SLOT_BASE + MAX_MARKER_SLOTS == CHUNK_INSTANCE_INDEX`。
+pub(crate) const MAX_MARKER_SLOTS: u32 = MAX_MARKER_INSTANCES - 1;
 /// 🪖 **士兵 GLB 的实例区起点**（2026-09-13）。
 ///
 /// 与道具那个"单个 identity 槽"不同：士兵的位姿**每帧都在变**（人要走动），
