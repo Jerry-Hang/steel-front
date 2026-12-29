@@ -9215,3 +9215,22 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
   `asset.step 0 0` → `barrel_metal.glb`（过滤已清、回全表）；`asset.step 0 1` → `selected=1 barrier.glb`；日志 0 错。
 - 门禁：build 0 警告；test 1227 lib + 1 rdv；claim 303/305；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,504 B。
+
+### 2026-12-29 第 58 批：E3 工具化——数值直填绑定目标实体（换选中后丢弃输入）
+
+- **缺陷**：`InspectorNumericEdit` 只存 active/field/buf，Enter 提交读的是
+  **当前 `self.selection`**。编辑到一半 AIPC 命令或鼠标点选换了选中 ⇒ Enter 会把上一个实体的
+  数值写到新选中上（或新选中只读时静默失败）。
+- **改法**：
+  - `InspectorNumericEdit` 增 `target: Option<EntityId>`（默认 None）；`cycle_and_begin` 开始时绑定
+    `self.target = selection`；
+  - 新增 `commit_target(current_selection) -> Option<EntityId>`：只有开始编辑的目标仍是当前选中才返回它，
+    否则 None（丢弃输入）；
+  - `app_events.rs` 数值直填 Enter 分支改用 `self.inspector_edit.commit_target(self.selection)`。
+- **判据** `inspector_numeric_edit_commits_only_to_its_target_entity`：默认无目标；绑定 a 后
+  `commit_target(Some(a))==Some(a)`、换 b → None、None → None；重新开始编辑绑定 b；扫描
+  `app_events.rs` 断言 Enter 走 `commit_target(self.selection)`。注入把
+  `if self.target.is_some() && self.target == current_selection {` 改成 `if self.target.is_some() {`
+  实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1228 lib + 1 rdv；claim 304/306；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,504 B。

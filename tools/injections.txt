@@ -373,3 +373,5 @@ editor_key_commands_reveal_their_new_selection | src/app_events.rs |         sel
 tree_visible_rows_leave_room_for_the_inspector_block | src/engine/editor.rs |     let usable = (fit.max(1.0) as usize).saturating_sub(1).max(1); |     let usable = MAX_ROWS;
 # ── 2026-12-29 第 57 批（E3：asset.step 实时列表过滤可换可清）──
 asset_step_rescans_when_changing_or_clearing_a_live_filter | src/engine/plugin.rs |                     if live.has_filter() { |                     if false {
+# ── 2026-12-29 第 58 批（E3：数值直填绑定目标实体，换选中后丢弃输入）──
+inspector_numeric_edit_commits_only_to_its_target_entity | src/engine/editor.rs |         if self.target.is_some() && self.target == current_selection { |         if self.target.is_some() {

@@ -1111,6 +1111,8 @@ pub struct InspectorNumericEdit {
     pub active: bool,
     pub field: InspectorField,
     pub buf: String,
+    /// 开始编辑时绑定的实体（第 58 批）：选中被 AIPC / 点选换掉后 Enter 不许把旧值写过去。
+    pub target: Option<EntityId>,
 }
 
 impl Default for InspectorNumericEdit {
@@ -1119,6 +1121,7 @@ impl Default for InspectorNumericEdit {
             active: false,
             field: InspectorField::PosX,
             buf: String::new(),
+            target: None,
         }
     }
 }
@@ -1139,6 +1142,7 @@ impl InspectorNumericEdit {
     }
 
     pub fn cycle_and_begin(&mut self, scene: &Scene, selection: Option<EntityId>) {
+        self.target = selection;
         if self.active {
             self.field = self.field.next();
         } else {
@@ -1148,6 +1152,16 @@ impl InspectorNumericEdit {
             .and_then(|id| Self::field_value(scene, id, self.field))
             .map(|v| format!("{v:.3}"))
             .unwrap_or_else(|| "0".to_string());
+    }
+
+    /// 提交时应当作用的实体：只有**开始编辑时的目标**仍是当前选中才允许
+    /// （选中被换掉 ⇒ 返回 None，输入丢弃，防止把 A 的数值写到 B 上）。
+    pub fn commit_target(&self, current_selection: Option<EntityId>) -> Option<EntityId> {
+        if self.target.is_some() && self.target == current_selection {
+            self.target
+        } else {
+            None
+        }
     }
 
     pub fn push_char(&mut self, ch: char) {
@@ -2915,6 +2929,34 @@ mod tests {
         assert!(win.contains("let max_rows = self.editor_tree_visible_rows();"));
         let upd = include_str!("../app_update.rs");
         assert!(upd.contains("let max_rows = self.editor_tree_visible_rows();"));
+    }
+
+    /// 第 58 批（E3）：数值直填绑定“开始编辑时的实体”，选中被 AIPC / 点选换掉后 Enter 不得把
+    /// 上一个实体的数值写到新选中上（`commit_target` 返回 None，输入直接丢弃）。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `commit_target` 的
+    /// `if self.target.is_some() && self.target == current_selection {`
+    /// 改成 `if self.target.is_some() {` ⇒ 换选中后仍返回旧目标，断言红。
+    #[test]
+    fn inspector_numeric_edit_commits_only_to_its_target_entity() {
+        let mut s = Scene::new();
+        let a = s.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let b = s.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let mut ed = InspectorNumericEdit::default();
+        assert_eq!(ed.commit_target(Some(a)), None, "没开始编辑时不应有目标");
+        ed.cycle_and_begin(&s, Some(a));
+        assert_eq!(ed.target, Some(a));
+        assert_eq!(ed.commit_target(Some(a)), Some(a), "选中没变→照常提交");
+        assert_eq!(ed.commit_target(Some(b)), None, "选中变了→丢弃输入");
+        assert_eq!(ed.commit_target(None), None);
+        // 重新开始编辑会绑定新选中
+        ed.cycle_and_begin(&s, Some(b));
+        assert_eq!(ed.commit_target(Some(b)), Some(b));
+        let ev = include_str!("../app_events.rs");
+        assert!(
+            ev.contains("self.inspector_edit.commit_target(self.selection)"),
+            "Enter 提交必须走 commit_target"
+        );
     }
 
 }

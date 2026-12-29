@@ -579,7 +579,7 @@ impl GameApp {
                             KeyCode::Backspace => self.inspector_edit.pop_char(),
                             KeyCode::Enter | KeyCode::NumpadEnter => {
                                 if let (Some(id), Ok(val)) = (
-                                    self.selection,
+                                    self.inspector_edit.commit_target(self.selection),
                                     self.inspector_edit.buf.trim().parse::<f32>(),
                                 ) {
                                     if !self.game.scene().is_readonly(id) {
