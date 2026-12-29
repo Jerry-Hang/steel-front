@@ -38,8 +38,8 @@ external_texture_uri_is_an_explicit_error | src/engine/asset_texture.rs |       
 browser_paging_wraps_and_never_divides_by_zero | src/engine/asset_browser.rs |         self.page = (self.page + 1) % self.page_count(); |         self.page = (self.page + 1) + 0;
 browser_sorts_entries_deterministically | src/engine/asset_browser.rs |         entries.sort_by(|a, b| a.name.cmp(&b.name)); |         entries.reverse();
 anim_linear_interpolates_at_midpoint | src/engine/anim.rs |         Interp::Linear => values[i].lerp(values[i + 1], u), |         Interp::Linear => values[i].lerp(values[i + 1], 0.0),
-plaza_has_cover_props | src/engine/city.rs |     cover_props(c, cx, cz); |     // cover_props(c, cx, cz);
-pilaster_protrudes_a_relief_step_past_the_plinth | src/engine/city.rs | const PILASTER_PROTRUDE_MM: u32 = 760; | const PILASTER_PROTRUDE_MM: u32 = 680; | compile
+plaza_has_cover_props | src/game/city.rs |     cover_props(c, cx, cz); |     // cover_props(c, cx, cz);
+pilaster_protrudes_a_relief_step_past_the_plinth | src/game/city.rs | const PILASTER_PROTRUDE_MM: u32 = 760; | const PILASTER_PROTRUDE_MM: u32 = 680; | compile
 cubic_dt_matters_when_the_segment_is_not_unit_length | src/engine/anim.rs | out_tan * (h10 * dt) | out_tan * (h10) | all
 synth_full_eviction_keeps_the_loudest_voice | src/audio.rs |                 self.voices.remove(i); |                 self.voices.remove(0);
 dead_worker_segments_are_executed_on_the_caller | src/engine/cpu.rs |                     f(w, start, seg); |                     let _ = seg;
@@ -88,9 +88,9 @@ stance_toggle_syncs_physics_eye_height | src/engine/game/player.rs |         sel
 start_run_resets_stance_sprint_heal_and_consumables | src/engine/game/session.rs |         self.stance = Stance::Standing; |         self.stance = Stance::Prone;
 a_npc_killed_this_frame_does_not_return_fire | src/engine/game/npc_ai.rs |             if self.npcs[i].hp <= 0.0 || self.npcs[t].hp <= 0.0 { |             if false {
 objective_victory_sets_a_visible_banner | src/engine/game/session.rs |                     "VICTORY — 关卡目标达成（按 R 重开）".to_string() |                     "关卡目标达成（按 R 重开）".to_string()
-facing_points_at_the_nearest_street | src/engine/city.rs |         } else if cz - fz >= 0.0 { |         } else if cz - fz < 0.0 {
-intersections_have_downloaded_street_furniture | src/engine/city.rs |             if (k + m).rem_euclid(3) != 0 { |             if true {
-placement_guard_rejects_points_inside_footprints | src/engine/city.rs |     !footprints.iter().any(|&(ox, oz, ohw, ohd)| { |     footprints.iter().any(|&(ox, oz, ohw, ohd)| {
+facing_points_at_the_nearest_street | src/game/city.rs |         } else if cz - fz >= 0.0 { |         } else if cz - fz < 0.0 {
+intersections_have_downloaded_street_furniture | src/game/city.rs |             if (k + m).rem_euclid(3) != 0 { |             if true {
+placement_guard_rejects_points_inside_footprints | src/game/city.rs |     !footprints.iter().any(|&(ox, oz, ohw, ohd)| { |     footprints.iter().any(|&(ox, oz, ohw, ohd)| {
 low_sun_is_warmer_and_dimmer | src/engine/lighting.rs |     (warm.lerp(noon, t), 0.62 + 0.38 * t) |     (warm.lerp(noon, t), 0.62 + 0.38 * t * 0.0 + 0.0 * t)
 switching_weapon_clears_previous_cooldown_and_heat | src/engine/game/weapons.rs |             self.fire_cooldown = 0.0; |             self.fire_cooldown = 1.0;
 mix_is_soft_limited | src/audio.rs |         *x = soft_limit(*x); |         *x = *x; | all
@@ -339,4 +339,6 @@ engine_core_does_not_reference_game_layer | src/engine/scene.rs | use glam::{Mat
 # ── 2026-12-29 第 40 批（E4：NpcState 提到 engine::world）──
 npc_state_lives_in_world_and_engine_core_imports_it_from_there | src/engine/anim.rs | pub fn log_npc_clip_fallback_once(state: crate::engine::world::NpcState, chosen: &str) { | pub fn log_npc_clip_fallback_once(state: crate::engine::ai::NpcState, chosen: &str) {
 # ── 2026-12-29 第 41 批（E4：街道常量/ground_zone 提到 engine::world）──
-procedural_reads_city_layout_from_world_not_city | src/engine/procedural.rs |             let fx = (x / crate::engine::world::STREET_EVERY).round(); |             let fx = (x / crate::engine::city::STREET_EVERY).round();
+procedural_reads_city_layout_from_world_not_city | src/engine/procedural.rs |             let fx = (x / crate::engine::world::STREET_EVERY).round(); |             let fx = (x / crate::game::city::STREET_EVERY).round();
+# ── 2026-12-29 第 42 批（E4：city 迁到 crate::game）──
+city_lives_in_game_layer_and_session_loads_it_by_new_path | src/engine/game/session.rs |                 self.map = crate::game::city::generate_city(); |                 self.map = crate::game::city::generate_city_with_set(crate::engine::props::PropSet::default());

@@ -554,7 +554,7 @@ impl Game {
                 self.map =
                     crate::engine::cpu::ai_pool().run_sync(move || generate_level_map(level));
             } else {
-                self.map = crate::engine::city::generate_city();
+                self.map = crate::game::city::generate_city();
             }
         }
         // 任务目标：普通波次 = 本关 WAVES_PER_LEVEL 波出场总数（含援军）；

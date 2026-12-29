@@ -20,7 +20,6 @@ pub mod asset_texture;
 pub mod asset_source;
 pub mod assets;
 pub mod camera;
-pub mod city;
 // 🔴 2026-09-26：这一行以前是 `#[cfg(windows)]`，而 `font_cjk.rs` **无条件** `use` 它的
 // `CJK_GLYPHS` ⇒ `cargo check --target aarch64-unknown-linux-gnu` 直接
 // `E0432: unresolved import crate::engine::cjk_glyphs`（而本仓铁律 E 要求跑这条交叉验证）。

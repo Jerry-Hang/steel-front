@@ -5,12 +5,14 @@
 //!
 //! 迁出顺序（每批一个模块；尚未迁出的仍留在 `src/engine/`，扫描判据把它们列为「允许」）：
 //! - ✅ `objective`（第 39 批）：据点 / 胜负规则；
-//! - 待迁：`game`（运行时中枢）、`map`、`weapons` + `weapon_data`、`ai` + `ai_command`、`city`。
+//! - ✅ `city`（第 42 批）：程序化城市布局 / 建筑 / 道具摆放（街道常量与 `ground_zone` 在 `engine::world`）；
+//! - 待迁：`game`（运行时中枢）、`map`、`weapons` + `weapon_data`、`ai` + `ai_command`。
 //!
 //! ⚠️ 迁出前先解掉 engine 核心对它们的引用（当前已知：`procedural` → `city` 的街道常量 /
 //! 地面分区，`anim` / `plugin` → `ai::NpcState`）—— 那些共享类型要先提到 engine 的中性模块
 //! （例如 `engine::world`），否则迁完就变成 engine → game 的反向依赖。
 
+pub mod city;
 pub mod objective;
 
 #[cfg(test)]
@@ -48,7 +50,6 @@ mod layering_tests {
                         | "weapon_data.rs"
                         | "ai.rs"
                         | "ai_command.rs"
-                        | "city.rs"
                 )
         }
         let root = std::path::Path::new("src/engine");
@@ -131,7 +132,7 @@ mod layering_tests {
     ///
     /// 反向验证：把 `src/engine/procedural.rs` 里
     /// `let fx = (x / crate::engine::world::STREET_EVERY).round();` 这一处的世界路径改回
-    /// `crate::engine::city::STREET_EVERY`（city 仍有再导出，能编译）⇒ 本判据红。
+    /// `crate::game::city::STREET_EVERY`（city 仍有再导出，能编译）⇒ 本判据红。
     #[test]
     fn procedural_reads_city_layout_from_world_not_city() {
         let w = include_str!("../engine/world.rs");
@@ -155,10 +156,56 @@ mod layering_tests {
             !prod.contains("crate::engine::city"),
             "procedural.rs 生产段仍引用 crate::engine::city —— 街道常量 / ground_zone 要从 engine::world 取"
         );
-        let city = include_str!("../engine/city.rs");
+        let city = include_str!("city.rs");
         assert!(
             city.contains("pub use crate::engine::world::{ROAD_HALF, SIDEWALK, STREET_EVERY};"),
             "city.rs 没有从 world 取街道常量（旧路径再导出也丢了）"
+        );
+    }
+
+    /// 第 42 批（E4）：`city` 已迁到 `crate::game::city`（不在 engine 模块树里）；关卡加载
+    /// `session.rs` 走新路径；生成结果仍受 `MAX_MARKER_SLOTS` 预算约束、中心仍是广场铺装。
+    ///
+    /// 反向验证：把 `src/engine/game/session.rs` 里
+    /// `self.map = crate::game::city::generate_city();` 改成等价的
+    /// `generate_city_with_set(crate::engine::props::PropSet::default())`（能编译）⇒ 本判据红。
+    #[test]
+    fn city_lives_in_game_layer_and_session_loads_it_by_new_path() {
+        assert!(
+            std::path::Path::new("src/game/city.rs").is_file(),
+            "src/game/city.rs 不存在"
+        );
+        assert!(
+            !std::path::Path::new("src/engine/city.rs").exists(),
+            "src/engine/city.rs 还在 —— city 应只在新位置"
+        );
+        let em = include_str!("../engine/mod.rs");
+        assert!(!em.contains("pub mod city;"), "engine 模块树又声明了 city");
+        let gm = std::fs::read_to_string("src/game/mod.rs").expect("读不到 src/game/mod.rs");
+        assert!(gm.contains("pub mod city;"), "game/mod.rs 没有声明 city");
+        let sess = include_str!("../engine/game/session.rs");
+        assert!(
+            sess.contains("self.map = crate::game::city::generate_city();"),
+            "session.rs 加载关卡时没有走 crate::game::city::generate_city()"
+        );
+        // 行为：生成一局城市，障碍非空、总量在 marker 预算内、中心是广场铺装（world 常量同源）
+        let map = crate::game::city::generate_city();
+        assert!(
+            map.obstacles.len() > 300,
+            "城市障碍只有 {} 件，城市又是空心的？",
+            map.obstacles.len()
+        );
+        assert!(
+            map.obstacles.len() + map.decor.len()
+                <= crate::engine::renderer::MAX_MARKER_SLOTS as usize,
+            "城市几何总量超过 MAX_MARKER_SLOTS={}",
+            crate::engine::renderer::MAX_MARKER_SLOTS
+        );
+        // 广场街区中心 = (bc(2), bc(2)) = (-27.5, -27.5)（(0,0) 本身在街心，zone=2 沥青）
+        assert_eq!(
+            crate::engine::world::ground_zone(-27.5, -27.5),
+            4,
+            "广场街区中心应是铺装（ground_zone 与布局同源）"
         );
     }
 }

@@ -8901,3 +8901,23 @@ gizmo / 场景 IO / 骨骼蒙皮与动画 / 预制体 / 导出等）已拉取。
 - **清查**：engine 核心（排除未迁玩法文件）**生产代码**对玩法模块的引用 = 0（仅 `world.rs` 注释里一处历史路径）。
 - 门禁：build 0 警告；test 1210 lib + 1 rdv；claim 286/288；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,510 B。
+
+### 2026-12-29 第 42 批：E4 分化解耦（3）——`city` 迁到 `crate::game::city`
+
+- **前置**：第 40/41 批已把 engine 核心对 `ai::NpcState`、`city::{STREET_EVERY, ground_zone}` 的引用解掉，
+  本批可以整体迁走 `city`（3753 行 + 40+ 几何契约判据）。
+- **改法**：
+  - `git mv src/engine/city.rs src/game/city.rs`；`src/game/mod.rs` 加 `pub mod city;`、排除表去掉 `city.rs`；
+    `src/engine/mod.rs` 去掉 `pub mod city;`；
+  - `src/engine/game/session.rs` 加载关卡：`crate::engine::city::generate_city()` → `crate::game::city::generate_city()`；
+  - `city` 内部依赖（`crate::engine::{game, geom, props, world, renderer, ray_tracer}`）保持合法（game → engine）；
+  - `tools/injections.txt` 里 5 条 `src/engine/city.rs` 注入路径改为 `src/game/city.rs`；
+    第 41 批那条 procedural 注入的替换目标改 `crate::game::city::STREET_EVERY`（city 仍 `pub use` 再导出，能编译）；
+  - `src/engine/props.rs` 注释 `engine::city` → `game::city`。
+- **判据** `city_lives_in_game_layer_and_session_loads_it_by_new_path`：文件位置（`src/game/city.rs` 在、
+  `src/engine/city.rs` 不在）、engine/mod.rs 不再声明 city、game/mod.rs 声明、session.rs 精确走新路径；
+  行为：`generate_city()` 障碍 >300、总量 ≤ `MAX_MARKER_SLOTS`、广场街区中心 `(-27.5,-27.5)` 的
+  `ground_zone` == 4（`(0,0)` 在街心是 zone 2 沥青，第一版断言写错已改）。
+  注入把 session.rs 的 `generate_city()` 换成等价 `generate_city_with_set(PropSet::default())` 实跑 RED 已登记。
+- 门禁：build 0 警告；test 1211 lib + 1 rdv；claim 287/289；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,490 B 级。
