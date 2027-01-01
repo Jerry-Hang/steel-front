@@ -9394,3 +9394,20 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   `hud_scale.min((screen_h / 553.0).max(0.25))` 改为 `hud_scale` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1234 lib + 1 rdv；claim 310/312；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2026-12-29 第 64 批：E3 布局——窄窗口资产面板让位，不压右侧面板
+
+- **缺陷**：`asset_panel_rect` 的 `x = max(0, screen_w - 2*320*s - PAD*s)` 永远保留完整 320*s 宽；
+  窗口宽度 < 2×面板宽 + 间距（1280x720 即 < 650；640x360 经第 63 批缩放后 < ~423）时资产面板会
+  盖到右侧场景树面板上，且 `asset_row_at`/滚轮命中与绘制错位。
+- **改法**（`editor.rs`）：
+  - `asset_panel_rect`：`right_limit = max(0, screen_w - 320*s) - PAD*s`，`right_limit >= 320*s` 时
+    保持原宽/原位置（与旧布局逐位一致），否则宽 0（整块让位，x=0）；
+  - `asset_row_at`、`cursor_in_asset_panel`、`append_asset_lines` 在 `w <= 0` 时直接返回 None / false / 不画
+    （绘制、命中、滚轮三者同源）。
+- **判据** `asset_panel_yields_when_the_window_is_too_narrow`：1280x720 原位置不变；400x360（es≈0.651）
+  宽 0、`asset_row_at` 无命中、`cursor_in_asset_panel` 为 false；430 宽刚够时完整宽 320es 且右边
+  ≤ 右侧面板左边。注入 `let w = if right_limit >= full { full } else { 0.0 };` → `let w = full;`
+  实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1235 lib + 1 rdv；claim 311/313；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

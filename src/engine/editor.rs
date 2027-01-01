@@ -638,7 +638,7 @@ pub fn cursor_in_asset_panel(
     py: f32,
 ) -> bool {
     let r = asset_panel_rect(screen_w, screen_h, line_count, ui_scale);
-    px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h
+    r.w > 0.0 && px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h
 }
 
 /// 资产面板翻屏（编辑态 `PageUp` / `PageDown` 路由到这里；`delta < 0` 上一屏，否则下一屏）。
@@ -662,8 +662,12 @@ pub fn step_asset_page(
 /// "点上去没反应"或"点 A 选中 B"，而且看起来像鼠标事件没接上。
 pub fn asset_panel_rect(screen_w: f32, screen_h: f32, line_count: usize, ui_scale: f32) -> Rect {
     let s = ui_scale;
-    let w = PANEL_W * s;
-    let x = (screen_w - w * 2.0 - PAD * s).max(0.0);
+    let full = PANEL_W * s;
+    // 第 64 批（E3 布局）：窄窗口放不下完整宽（2×面板宽 + 间距）时整块让位（宽 0，不画/不命中），
+    // 不再压到右侧面板上。正常宽度位置与旧布局逐位一致。
+    let right_limit = (screen_w - full).max(0.0) - PAD * s;
+    let w = if right_limit >= full { full } else { 0.0 };
+    let x = if w > 0.0 { right_limit - full } else { 0.0 };
     let h = line_count as f32 * ROW_H * s + PAD * 2.0 * s;
     let y0 = (screen_h - h - PAD * s).max(0.0);
     Rect::new(x, y0, w, h)
@@ -685,6 +689,9 @@ pub fn asset_row_at(
         return None;
     }
     let r = asset_panel_rect(screen_w, screen_h, line_count, ui_scale);
+    if r.w <= 0.0 {
+        return None;
+    }
     if px < r.x || px > r.x + r.w || py < r.y || py > r.y + r.h {
         return None;
     }
@@ -719,6 +726,9 @@ pub fn append_asset_lines(
     let text_scale = 2.0 * s;
     // 🔴 布局来自 `asset_panel_rect`（与命中判定同一份）
     let r = asset_panel_rect(screen_w, screen_h, lines.len(), ui_scale);
+    if r.w <= 0.0 {
+        return;
+    }
     let (x, y0) = (r.x, r.y);
     // 半透明底：压在场景上要能读清字
     q.push(Quad::new(r, BG));
@@ -3237,6 +3247,46 @@ mod tests {
         assert!(ev.contains("crate::engine::editor::editor_ui_scale("));
         let ren = include_str!("../app_render.rs");
         assert!(ren.contains("let scale = crate::engine::editor::editor_ui_scale("));
+    }
+
+    /// 第 64 批（E3 布局）：窄窗口下资产面板与右侧面板不重叠——放不下完整 320*s 宽时整块让位
+    /// （宽 0：不画、不命中、滚轮不认）；正常宽度位置不变。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `asset_panel_rect` 的
+    /// `let w = if right_limit >= full { full } else { 0.0 };` 改成 `let w = full;`
+    /// ⇒ 400x360 下资产面板压到右侧面板，断言红。
+    #[test]
+    fn asset_panel_yields_when_the_window_is_too_narrow() {
+        // 正常：1280x720 @scale1 与原布局一致
+        let r = asset_panel_rect(1280.0, 720.0, 9, 1.0);
+        assert!((r.x - (1280.0 - 320.0 * 2.0 - 10.0)).abs() < 0.01);
+        assert!((r.w - 320.0).abs() < 0.01);
+        assert!(r.x + r.w <= 1280.0 - 320.0 + 0.5, "不压右侧面板");
+        // 窄：400x360，es≈0.651，完整宽 208 放不下 → 资产面板让位（宽 0）
+        let es = editor_ui_scale(1.0, 360.0);
+        let narrow = asset_panel_rect(400.0, 360.0, 9, es);
+        assert_eq!(narrow.w, 0.0, "窄窗口资产面板应让位");
+        let lines = 9usize;
+        let py = narrow.y + 10.0;
+        assert_eq!(
+            asset_row_at(400.0, 360.0, lines, es, 5.0, py),
+            None,
+            "让位后不许命中资产行"
+        );
+        assert!(
+            !cursor_in_asset_panel(400.0, 360.0, lines, es, 5.0, py),
+            "让位后滚轮不认资产面板"
+        );
+        // 刚够宽（2*208.34+6.5≈423.2）仍保留完整面板且不压右侧面板
+        let just = asset_panel_rect(430.0, 360.0, 9, es);
+        assert!(
+            (just.w - 320.0 * es).abs() < 0.01,
+            "刚够宽应保留完整资产面板"
+        );
+        assert!(
+            just.x + just.w <= 430.0 - 320.0 * es + 0.5,
+            "不压右侧面板"
+        );
     }
 
 }

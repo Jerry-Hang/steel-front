@@ -386,3 +386,5 @@ tree_scroll_follows_selection_after_filter_change | src/app_events.rs |         
 tiny_window_hides_tree_rows_instead_of_overlapping_the_inspector | src/engine/editor.rs |     if fit < 2.0 { return 0; } |     if false { return 0; }
 # ── 2026-12-29 第 63 批（E3 布局：编辑器面板小窗口自适应缩放）──
 editor_ui_scale_fits_panels_in_small_windows | src/engine/editor.rs |     hud_scale.min((screen_h / 553.0).max(0.25)) |     hud_scale
+# ── 2026-12-29 第 64 批（E3 布局：窄窗口资产面板让位，不压右侧面板）──
+asset_panel_yields_when_the_window_is_too_narrow | src/engine/editor.rs |     let w = if right_limit >= full { full } else { 0.0 }; |     let w = full;
