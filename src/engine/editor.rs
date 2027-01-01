@@ -601,6 +601,13 @@ pub fn inspector_block_base_y(
     bottom_y - total_lines.saturating_sub(1) as f32 * line_step
 }
 
+/// 编辑器面板缩放（第 63 批）：HUD 的 `ui_scale` 下限为 1.0（按 800 高设计），窗口高度
+/// 低于 553 时编辑器面板（1 行树 + 1 行提示 + 19 行检视块 + 底部 18 按钮）会互相覆盖；
+/// 这里按 `screen_h / 553` 等比缩小，预设分辨率（≥720 高）维持原 HUD 缩放不变。
+pub fn editor_ui_scale(hud_scale: f32, screen_h: f32) -> f32 {
+    hud_scale.min((screen_h / 553.0).max(0.25))
+}
+
 /// 场景树可见行数（第 56 批）：树顶到检视块顶之间能放下的行数，再让出 1 行给
 /// 「↓ 下面还有」提示；上限 `MAX_ROWS`。绘制、命中、滚动都吃这一份。
 /// 第 62 批：连 1 行 + 提示行都放不下（`fit < 2`）时返回 **0**（树不画、行点不中）。
@@ -615,7 +622,8 @@ pub fn tree_visible_rows(
     let top = tree_rows_top(s);
     let base_y =
         inspector_block_base_y(screen_h, s, total_inspector_lines, has_selection, can_edit_mat);
-    let fit = ((base_y - top) / (ROW_H * s)).floor();
+    // +1e-3：恰好在「1 行树 + 提示行」边界时浮点误差会把 fit 算成 1.9999（误判为 0 行）。
+    let fit = ((base_y - top) / (ROW_H * s) + 1e-3).floor();
     if fit < 2.0 { return 0; }
     ((fit as usize) - 1).min(MAX_ROWS)
 }
@@ -3177,6 +3185,58 @@ mod tests {
             "小窗口下不许有 quad 越出屏幕上缘"
         );
         assert!(tree_visible_rows(720.0, 1.0, total, true, true) >= 1);
+    }
+
+    /// 第 63 批（E3 布局）：编辑器面板按窗口高度自适应缩放（HUD 的 ui_scale 下限 1.0 会在
+    /// 小窗口把面板撑爆）——大屏/预设仍是原缩放，小窗口按 H/553 等比缩小保证面板放得下。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `editor_ui_scale` 的
+    /// `hud_scale.min((screen_h / 553.0).max(0.25))` 改成 `hud_scale` ⇒ 640x360 断言红。
+    #[test]
+    fn editor_ui_scale_fits_panels_in_small_windows() {
+        // 五档预设维持 HUD 缩放
+        for (h, hud) in [
+            (720.0f32, 1.0f32),
+            (800.0, 1.0),
+            (900.0, 1.125),
+            (1080.0, 1.35),
+            (1600.0, 2.0),
+        ] {
+            assert_eq!(editor_ui_scale(hud, h), hud, "预设 {h} 应维持 HUD 缩放");
+        }
+        let es = editor_ui_scale(1.0, 360.0);
+        assert!(
+            (es - 360.0 / 553.0).abs() < 1e-6,
+            "640x360 应按 H/553 缩到约 0.651：{es}"
+        );
+        let (sw, sh) = (640.0f32, 360.0f32);
+        let total = 19usize;
+        let base_y = inspector_block_base_y(sh, es, total, true, true);
+        let max_rows = tree_visible_rows(sh, es, total, true, true);
+        assert!(max_rows >= 1, "缩放后至少能放 1 行树");
+        assert!(
+            tree_rows_top(es) + (max_rows as f32 + 1.0) * ROW_H * es <= base_y + 0.5,
+            "缩放后树不盖检视块"
+        );
+        let text_bottom = base_y + (total - 1) as f32 * 16.0 * es + 16.0 * es;
+        let btn_top = inspector_buttons_layout(sw, sh, es)
+            .iter()
+            .map(|(_, r, _)| r.y)
+            .fold(f32::INFINITY, f32::min);
+        assert!(text_bottom <= btn_top + 0.5, "缩放后检视文字不盖按钮");
+        // App 侧编辑器面板调用都走 editor_ui_scale
+        let upd = include_str!("../app_update.rs");
+        assert!(upd.contains("let sc = crate::engine::editor::editor_ui_scale(raw_sc, sh);"));
+        let win = include_str!("../app_window.rs");
+        assert!(
+            win.matches("crate::engine::editor::editor_ui_scale(self.game.hud.ui_scale(), self.game.hud.screen_h)")
+                .count()
+                >= 3
+        );
+        let ev = include_str!("../app_events.rs");
+        assert!(ev.contains("crate::engine::editor::editor_ui_scale("));
+        let ren = include_str!("../app_render.rs");
+        assert!(ren.contains("let scale = crate::engine::editor::editor_ui_scale("));
     }
 
 }

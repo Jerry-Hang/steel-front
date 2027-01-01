@@ -371,7 +371,7 @@ impl GameApp {
             self.selection,
             self.game.hud.screen_w,
             self.game.hud.screen_h,
-            self.game.hud.ui_scale(),
+            crate::engine::editor::editor_ui_scale(self.game.hud.ui_scale(), self.game.hud.screen_h),
             px,
             py,
         ) else {
@@ -612,7 +612,7 @@ impl GameApp {
             self.game.hud.screen_h,
             rows.len(),
             max_rows,
-            self.game.hud.ui_scale(),
+            crate::engine::editor::editor_ui_scale(self.game.hud.ui_scale(), self.game.hud.screen_h),
             px,
             py,
         ) else {
@@ -655,7 +655,7 @@ impl GameApp {
             self.game.hud.screen_w,
             self.game.hud.screen_h,
             lines.len(),
-            self.game.hud.ui_scale(),
+            crate::engine::editor::editor_ui_scale(self.game.hud.ui_scale(), self.game.hud.screen_h),
             px,
             py,
         ) else {

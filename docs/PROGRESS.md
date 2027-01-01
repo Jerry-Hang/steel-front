@@ -9376,3 +9376,21 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   `if false { return 0; }` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1233 lib + 1 rdv；claim 309/311；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2026-12-29 第 63 批：E3 布局——编辑器面板小窗口自适应缩放
+
+- **缺陷**：HUD 的 `ui_scale = (screen_h/800).clamp(1, 3)` 在窗口高度 < 800 时仍为 1；编辑器面板
+  带可编辑选中时最少需要 553 高（1 行树 + 提示 + 19 行检视块 + 18 按钮），更矮的窗口（如 640x360）
+  检视块/按钮会互相覆盖或越出屏幕。第 62 批只是隐藏树行，没把面板真正缩进窗口。
+- **改法**：
+  - `editor::editor_ui_scale(hud_scale, screen_h) = hud_scale.min(max(0.25, screen_h/553))`：
+    1280x720 及以上预设维持原 HUD 缩放（720→1、800→1、900→1.125、1080→1.35、1600→2），
+    更矮的窗口按 H/553 等比缩小；
+  - App 六处编辑器面板调用改用该缩放：`app_render` 面板绘制、`app_window` 检视按钮/树行/资产行命中、
+    `app_events` 滚轮、`app_update::editor_tree_visible_rows`（事件与绘制同源）；
+  - `tree_visible_rows` 的 `fit` 加 `1e-3` 浮点余量（恰好在 1 行+提示边界时 1.9999 会误判成 0 行）。
+- **判据** `editor_ui_scale_fits_panels_in_small_windows`：五档预设缩放不变；640x360 → es=360/553≈0.651，
+  该缩放下 `tree_visible_rows ≥1`、树底 ≤ 检视块顶、检视文字底 ≤ 按钮顶；扫描 App 四处接线。注入把
+  `hud_scale.min((screen_h / 553.0).max(0.25))` 改为 `hud_scale` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1234 lib + 1 rdv；claim 310/312；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

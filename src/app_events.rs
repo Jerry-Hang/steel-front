@@ -1282,7 +1282,10 @@ impl GameApp {
                     let (sw, sh, sc) = (
                         self.game.hud.screen_w,
                         self.game.hud.screen_h,
-                        self.game.hud.ui_scale(),
+                        crate::engine::editor::editor_ui_scale(
+                            self.game.hud.ui_scale(),
+                            self.game.hud.screen_h,
+                        ),
                     );
                     let steps = match delta {
                         MouseScrollDelta::LineDelta(_, y) => y.round() as i32,

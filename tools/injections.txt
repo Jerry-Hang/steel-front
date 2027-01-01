@@ -384,3 +384,5 @@ fs_source_list_dir_returns_forward_slash_paths | src/engine/asset_source.rs |   
 tree_scroll_follows_selection_after_filter_change | src/app_events.rs |                             self.scroll_tree_to_selection(); // F-filter-reveal |                             // scroll removed
 # ── 2026-12-29 第 62 批（E3 布局：小窗口放不下树行时隐藏场景树）──
 tiny_window_hides_tree_rows_instead_of_overlapping_the_inspector | src/engine/editor.rs |     if fit < 2.0 { return 0; } |     if false { return 0; }
+# ── 2026-12-29 第 63 批（E3 布局：编辑器面板小窗口自适应缩放）──
+editor_ui_scale_fits_panels_in_small_windows | src/engine/editor.rs |     hud_scale.min((screen_h / 553.0).max(0.25)) |     hud_scale

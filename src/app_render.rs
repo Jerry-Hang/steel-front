@@ -1188,7 +1188,10 @@ crate::engine::ray_tracer::PtParams {
                         log::warn!("editable: 资产目录扫描失败（{props_dir} 不可读）");
                     }
                 }
-                let scale = self.game.hud.ui_scale();
+                let scale = crate::engine::editor::editor_ui_scale(
+                    self.game.hud.ui_scale(),
+                    self.game.hud.screen_h,
+                );
                 let panel_stats = crate::engine::scene::SceneStats::from_scene(self.game.scene())
                     .with_live_offset(
                         self.city_stats_offset.0,

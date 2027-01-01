@@ -12,7 +12,8 @@ impl GameApp {
     /// 检视块行数含插件扩展行，与 `app_render` 取法一致；可编辑选中时底部 18 按钮还会压高度）。
     pub(crate) fn editor_tree_visible_rows(&mut self) -> usize {
         let (time, dt) = (self.game.time, self.game.last_dt.max(1e-4));
-        let (sh, sc) = (self.game.hud.screen_h, self.game.hud.ui_scale());
+        let (sh, raw_sc) = (self.game.hud.screen_h, self.game.hud.ui_scale());
+        let sc = crate::engine::editor::editor_ui_scale(raw_sc, sh);
         let mut pctx = crate::engine::plugin::PluginCtx::new(
             &mut self.game.scene,
             &mut self.undo,

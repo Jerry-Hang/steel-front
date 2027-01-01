@@ -214,6 +214,10 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     F 键与 AIPC/帧/PLUGIN_CMD 三条写回路径在 filter 变化时调用；选中没变、行号会变）。
   - ✅ 62（2026-12-29）：小窗口（如 640x360，ui_scale 被夹到 1）放不下 1 行树 + 「下面还有」
     提示时隐藏树行（`tree_visible_rows` 返回 0、行点不中、检视块从树顶起排，不越出屏幕上缘）。
+  - ✅ 63（2026-12-29）：编辑器面板小窗口自适应缩放（`editor::editor_ui_scale(hud_scale, screen_h)`
+    = `min(hud_scale, max(0.25, screen_h/553))`；五档预设维持原缩放，小窗口保证
+    「1 行树 + 提示 + 19 行检视块 + 按钮」放得下；App 六处面板调用（渲染/命中/滚轮/可见行数）同源；
+    `tree_visible_rows` 边界加 1e-3 浮点余量）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`
