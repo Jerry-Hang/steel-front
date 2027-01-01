@@ -1396,7 +1396,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     reg.add_command(
         "asset.browse",
         "列资产（分屏，可按路径子串过滤）：asset.browse <屏号> [每屏数] [过滤子串]",
-        |_ctx, args| {
+        |ctx, args| {
             let page: usize = args
                 .first()
                 .and_then(|s| s.parse().ok())
@@ -1406,7 +1406,12 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(8);
             let raw_filter = args.get(2).map(|s| s.trim()).unwrap_or("");
-            let mut b = crate::engine::asset_browser::AssetBrowser::scan("assets/props", per)?
+            // 第 65 批（E3 资产管线）：与编辑器面板同一份工程基准目录（自定义工程不再扫进程相对路径）。
+            let dir = crate::engine::asset_source::project_dir_or_default(
+                ctx.scene.project_base_dir(),
+                "assets/props",
+            );
+            let mut b = crate::engine::asset_browser::AssetBrowser::scan(&dir, per)?
                 .filtered(raw_filter);
             for _ in 0..page {
                 b.next_page();
@@ -1424,9 +1429,13 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     reg.add_command(
         "asset.count",
         "报告资产数量（可选路径子串过滤）：asset.count [过滤子串]",
-        |_ctx, args| {
+        |ctx, args| {
             let filter = args.first().map(|s| s.trim()).unwrap_or("");
-            let b = crate::engine::asset_browser::AssetBrowser::scan("assets/props", 8)?
+            let dir = crate::engine::asset_source::project_dir_or_default(
+                ctx.scene.project_base_dir(),
+                "assets/props",
+            );
+            let b = crate::engine::asset_browser::AssetBrowser::scan(&dir, 8)?
                 .filtered(filter);
             let suffix = if filter.is_empty() {
                 String::new()
@@ -1472,7 +1481,11 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                     live
                 }
                 None => {
-                    scanned = crate::engine::asset_browser::AssetBrowser::scan("assets/props", 8)?
+                    let dir = crate::engine::asset_source::project_dir_or_default(
+                        ctx.scene.project_base_dir(),
+                        "assets/props",
+                    );
+                    scanned = crate::engine::asset_browser::AssetBrowser::scan(&dir, 8)?
                         .filtered(filter);
                     &mut scanned
                 }
@@ -7206,6 +7219,54 @@ mod tests {
             live.len() > filtered,
             "清过滤要回到全表（{} vs {filtered}）",
             live.len()
+        );
+    }
+
+    /// 第 65 批（E3 资产管线）：`asset.browse` / `asset.count` / `asset.step` 的扫盘回退
+    /// 必须和编辑器面板走同一份工程基准目录（`project_dir_or_default(scene.project_base_dir(), "assets/props")`），
+    /// 自定义工程里不能还去扫进程相对路径。
+    ///
+    /// 反向验证：把 `asset.count` 的 `AssetBrowser::scan(&dir, 8)` 改回 `scan("assets/props", 8)`
+    /// ⇒ 临时工程里数不到 2 条资产，断言红。
+    #[test]
+    fn asset_commands_scan_the_project_base_dir_like_the_editor_panel() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let base = std::env::temp_dir().join(format!(
+            "steel_front_proj65_{}",
+            std::process::id()
+        ));
+        let props = base.join("assets").join("props");
+        std::fs::create_dir_all(&props).unwrap();
+        std::fs::write(props.join("alpha_prop65.glb"), b"x").unwrap();
+        std::fs::write(props.join("beta_prop65.glb"), b"x").unwrap();
+        scene.set_project_base_dir(Some(base.clone()));
+        let count;
+        let browse;
+        let step;
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            count = reg
+                .run_command("asset.count", &["prop65"], &mut ctx)
+                .expect("asset.count 应成功");
+            browse = reg
+                .run_command("asset.browse", &["0", "8", "prop65"], &mut ctx)
+                .expect("asset.browse 应成功");
+            step = reg
+                .run_command("asset.step", &["0", "0", "prop65"], &mut ctx)
+                .expect("asset.step 应成功");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(count.contains("assets=2"), "asset.count 应扫工程基准目录：{count}");
+        assert!(
+            browse.contains("alpha_prop65.glb") && browse.contains("beta_prop65.glb"),
+            "asset.browse 应看到工程基准目录里的资产：{browse}"
+        );
+        assert!(
+            step.contains("alpha_prop65.glb"),
+            "asset.step 的扫盘回退应同源：{step}"
         );
     }
 

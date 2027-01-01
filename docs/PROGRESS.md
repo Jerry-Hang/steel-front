@@ -9411,3 +9411,20 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1235 lib + 1 rdv；claim 311/313；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2026-12-29 第 65 批：E3 资产管线——资产命令扫盘改用工程基准目录
+
+- **缺陷**：`asset.browse` / `asset.count` / `asset.step`（无实时面板时的扫盘分支）都写死
+  `AssetBrowser::scan("assets/props", …)`；而编辑器面板与 `asset.step` 的实时过滤重扫走
+  `project_dir_or_default(scene.project_base_dir(), "assets/props")` ⇒ 自定义基准目录的工程里，
+  AIPC 资产命令看到的是进程 cwd 下的 props，与面板不是同一份列表。
+- **改法**（`src/engine/plugin.rs`）：三个命令的扫描目录统一为
+  `project_dir_or_default(ctx.scene.project_base_dir(), "assets/props")`；
+  `asset.browse` / `asset.count` 闭包从 `_ctx` 改用 `ctx`。
+- **判据** `asset_commands_scan_the_project_base_dir_like_the_editor_panel`：在临时目录建
+  `<base>/assets/props/{alpha_prop65,beta_prop65}.glb`，`scene.set_project_base_dir(Some(base))`
+  后 `asset.count prop65` → `assets=2`、`asset.browse 0 8 prop65` 列出两条、
+  `asset.step 0 0 prop65` 回退扫盘也能命中 alpha；结束删除临时目录。注入把 `asset.count` 的
+  `scan(&dir, 8)` 改回 `scan("assets/props", 8)` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1236 lib + 1 rdv；claim 312/314；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

@@ -220,6 +220,9 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     `tree_visible_rows` 边界加 1e-3 浮点余量）。
   - ✅ 64（2026-12-29）：窄窗口资产面板让位（`asset_panel_rect`：放不下 `2×320×s + 间距` 时
     宽 0，不画/不命中/滚轮不认，不再压到右侧面板上；正常宽度位置不变）。
+  - ✅ 65（2026-12-29）：`asset.browse` / `asset.count` / `asset.step` 的扫盘回退改走
+    `project_dir_or_default(scene.project_base_dir(), "assets/props")`（与编辑器面板同源；
+    自定义工程不再扫进程相对路径）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`
