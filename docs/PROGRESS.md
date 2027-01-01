@@ -9428,3 +9428,19 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   `scan(&dir, 8)` 改回 `scan("assets/props", 8)` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1236 lib + 1 rdv；claim 312/314；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2026-12-29 第 66 批：E3 AI 控制面——`editor.filter` / `gizmo.mode` 无参循环切换
+
+- **缺口**：编辑器 F 键循环场景树过滤、TAB 键循环 gizmo 模式（translate→rotate→scale），
+  而 AIPC 的 `editor.filter` / `gizmo.mode` 只能传显式值；AI 无法照 F/TAB 的"按一下换个口径"办事，
+  也不知道当前 filter（遥测没带）。
+- **改法**（`src/engine/plugin.rs`）：
+  - `editor.filter [all|editable]`：无参时 `ctx.tree_filter.next()`（Editable ↔ All）；
+  - `gizmo.mode [translate|rotate|scale]`：无参时 `ctx.gizmo_mode.next()`（与 `Mode::next` 同一实现，
+    TAB 键同语义）；显式参数解析与非法参数报错不变；
+  - 命令清单条数不变（77 条），`plugins/debug/plugin.toml` 无需改。
+- **判据** `editor_filter_and_gizmo_mode_toggle_without_arguments`：无参 filter 翻两次回到原点；
+  无参 gizmo 三次循环回原模式 + 中间值正确；显式 rotate 仍生效、bogus 报错。注入把
+  `None => ctx.tree_filter.next(),` 改成 `None => ctx.tree_filter,` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1237 lib + 1 rdv；claim 313/315；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

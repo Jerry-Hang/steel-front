@@ -223,6 +223,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
   - ✅ 65（2026-12-29）：`asset.browse` / `asset.count` / `asset.step` 的扫盘回退改走
     `project_dir_or_default(scene.project_base_dir(), "assets/props")`（与编辑器面板同源；
     自定义工程不再扫进程相对路径）。
+  - ✅ 66（2026-12-29）：AIPC 无参切换——`editor.filter` 无参 = 循环（与 F 键同）、
+    `gizmo.mode` 无参 = 循环（与 TAB 键同，translate→rotate→scale）；显式参数/非法参数语义不变。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

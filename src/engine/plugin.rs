@@ -1673,12 +1673,13 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "gizmo.mode",
-        "切换 gizmo 模式：gizmo.mode <translate|rotate>",
+        "切换 gizmo 模式（无参 = 循环，与 Tab 键同）：gizmo.mode [translate|rotate|scale]",
         |ctx, args| {
-            let m = args
-                .first()
-                .and_then(|s| crate::engine::gizmo::Mode::parse(s))
-                .ok_or_else(|| "缺模式或模式非法（translate/rotate）".to_string())?;
+            let m = match args.first() {
+                Some(s) => crate::engine::gizmo::Mode::parse(s)
+                    .ok_or_else(|| "缺模式或模式非法（translate/rotate）".to_string())?,
+                None => ctx.gizmo_mode.next(),
+            };
             ctx.gizmo_mode = m;
             Ok(format!("gizmo_mode={}", m.name()))
         },
@@ -2951,12 +2952,13 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     // 它**不改场景**，只改"看什么"，所以记录逻辑不会把它当改动（前后文本相同）。
     reg.add_command(
         "editor.filter",
-        "场景树过滤口径：editor.filter <all|editable>",
+        "场景树过滤口径（无参 = 切换，与 F 键同）：editor.filter [all|editable]",
         |ctx, args| {
-            let f = args
-                .first()
-                .and_then(|s| crate::engine::editor::TreeFilter::parse(s))
-                .ok_or_else(|| "缺口径或口径非法（all/editable）".to_string())?;
+            let f = match args.first() {
+                Some(s) => crate::engine::editor::TreeFilter::parse(s)
+                    .ok_or_else(|| "缺口径或口径非法（all/editable）".to_string())?,
+                None => ctx.tree_filter.next(),
+            };
             // 🔴 真改状态：第一版只 `emit` 一行、返回 `filter=all`，**场景里什么都没变** ——
             // 命令说成功、面板没变，是最坏的一类谎报。现在写进 `ctx.tree_filter`，
             // 由调用方在帧末写回 `App`（与 `selection` / `gizmo_mode` 同一套）。
@@ -7268,6 +7270,39 @@ mod tests {
             step.contains("alpha_prop65.glb"),
             "asset.step 的扫盘回退应同源：{step}"
         );
+    }
+
+    /// 第 66 批（E3 AI 控制面）：`editor.filter` / `gizmo.mode` 无参时与编辑器 F / TAB 键同语义
+    /// （循环切换），显式参数与非法参数报错语义不变。
+    ///
+    /// 反向验证：把 `editor.filter` 的 `None => ctx.tree_filter.next(),` 改成
+    /// `None => ctx.tree_filter,` ⇒ 无参切换断言红。
+    #[test]
+    fn editor_filter_and_gizmo_mode_toggle_without_arguments() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        // editor.filter：Editable → All → Editable
+        assert_eq!(ctx.tree_filter, crate::engine::editor::TreeFilter::Editable);
+        let out = reg.run_command("editor.filter", &[], &mut ctx).unwrap();
+        assert!(out.contains("filter=all"), "无参应切到 all：{out}");
+        assert_eq!(ctx.tree_filter, crate::engine::editor::TreeFilter::All);
+        reg.run_command("editor.filter", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.tree_filter, crate::engine::editor::TreeFilter::Editable);
+        assert!(reg.run_command("editor.filter", &["bogus"], &mut ctx).is_err());
+        // gizmo.mode：Translate → Rotate → Scale → Translate；显式参数仍生效
+        let m0 = ctx.gizmo_mode;
+        let out = reg.run_command("gizmo.mode", &[], &mut ctx).unwrap();
+        assert!(out.contains(m0.next().name()), "无参应循环到下一模式：{out}");
+        assert_eq!(ctx.gizmo_mode, m0.next());
+        reg.run_command("gizmo.mode", &[], &mut ctx).unwrap();
+        reg.run_command("gizmo.mode", &[], &mut ctx).unwrap();
+        assert_eq!(ctx.gizmo_mode, m0, "三次循环回到原模式");
+        reg.run_command("gizmo.mode", &["rotate"], &mut ctx).unwrap();
+        assert_eq!(ctx.gizmo_mode, crate::engine::gizmo::Mode::Rotate);
+        assert!(reg.run_command("gizmo.mode", &["bogus"], &mut ctx).is_err());
     }
 
 }

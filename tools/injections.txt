@@ -390,3 +390,5 @@ editor_ui_scale_fits_panels_in_small_windows | src/engine/editor.rs |     hud_sc
 asset_panel_yields_when_the_window_is_too_narrow | src/engine/editor.rs |     let w = if right_limit >= full { full } else { 0.0 }; |     let w = full;
 # ── 2026-12-29 第 65 批（E3 资产管线：资产命令按工程基准目录扫盘）──
 asset_commands_scan_the_project_base_dir_like_the_editor_panel | src/engine/plugin.rs |             let b = crate::engine::asset_browser::AssetBrowser::scan(&dir, 8)? |             let b = crate::engine::asset_browser::AssetBrowser::scan("assets/props", 8)?
+# ── 2026-12-29 第 66 批（E3 AI 控制面：editor.filter / gizmo.mode 无参切换）──
+editor_filter_and_gizmo_mode_toggle_without_arguments | src/engine/plugin.rs |                 None => ctx.tree_filter.next(), |                 None => ctx.tree_filter,
