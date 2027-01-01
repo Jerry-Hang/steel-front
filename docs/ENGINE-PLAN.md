@@ -227,6 +227,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     `gizmo.mode` 无参 = 循环（与 TAB 键同，translate→rotate→scale）；显式参数/非法参数语义不变。
   - ✅ 67（2026-12-29）：AIPC 遥测 `tel.scene` 增加 `filter=all|editable` 与
     `gizmo=translate|rotate|scale` 两字段（配合第 66 批无参循环切换，AI 改完可从上报确认当前状态）。
+  - ✅ 68（2026-12-29）：AIPC 清空选中——`scene.select_many none|clear|-1`（编辑器点空白清选的
+    命令面；清空后 selection/selections 都为空，`scene.dump` 的 selected=-）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

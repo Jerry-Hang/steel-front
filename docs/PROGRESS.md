@@ -9459,3 +9459,16 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
 - **字模**：初稿注释里「遥测」的 `遥`(U+9065) 缺字模 ⇒ 改「上报」。
 - 门禁：build 0 警告；test 1238 lib + 1 rdv；claim 314/316；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2026-12-29 第 68 批：E3 场景树操作——AIPC `scene.select_many none|clear|-1` 清空选中
+
+- **缺口**：编辑器点空白会清空选中（`begin_drag` 的 None 分支），但 AIPC 的 `scene.select_many` 只收
+  id 列表，传 `none` 会被当成实体名解析报错 ⇒ AI 没有任何"取消选中"的命令。
+- **改法**（`src/engine/plugin.rs`）：`scene.select_many` 参数里出现 `none` / `clear` / `-1`
+  （大小写不敏感，trim 后）时 `ctx.set_single_selection(None)` 并回 `selection cleared`；
+  帮助文案改为 `scene.select_many <id,id,...|none>`；id 解析与多选语义不变。
+- **判据** `scene_select_many_none_clears_the_selection`：先选中 0,1（2 项），分别用 none/clear/-1
+  清空 → 回执含 cleared、`selection` 为 None、`selections` 为空；清空后 `scene.dump` 含 `selected=-`。
+  注入把 `return Ok("selection cleared".to_string());` 改成 `"selection nothing"` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1239 lib + 1 rdv；claim 315/317；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

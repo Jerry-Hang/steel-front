@@ -1214,8 +1214,18 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "scene.select_many",
-        "设置多选集：scene.select_many <id,id,...>",
+        "设置多选集（none/clear/-1 = 清空选中）：scene.select_many <id,id,...|none>",
         |ctx, args| {
+            // 第 68 批（E3 场景树操作）：编辑器点空白会清空选中，AIPC 原先没有清空入口。
+            if args.iter().any(|a| {
+                matches!(
+                    a.trim().to_ascii_lowercase().as_str(),
+                    "none" | "clear" | "-1"
+                )
+            }) {
+                ctx.set_single_selection(None);
+                return Ok("selection cleared".to_string());
+            }
             if args.is_empty() {
                 return Err("参数不足：需要实体 id 列表".to_string());
             }
@@ -7303,6 +7313,40 @@ mod tests {
         reg.run_command("gizmo.mode", &["rotate"], &mut ctx).unwrap();
         assert_eq!(ctx.gizmo_mode, crate::engine::gizmo::Mode::Rotate);
         assert!(reg.run_command("gizmo.mode", &["bogus"], &mut ctx).is_err());
+    }
+
+    /// 第 68 批（E3 场景树操作）：AIPC 清空选中 —— `scene.select_many none|clear|-1`
+    /// （编辑器点空白清选的命令面；清空后 selection 与 selections 都为空）。
+    ///
+    /// 反向验证：把 `scene.select_many` 的 `return Ok("selection cleared".to_string());`
+    /// 改成 `return Ok("selection nothing".to_string());` ⇒ 回执断言红。
+    #[test]
+    fn scene_select_many_none_clears_the_selection() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        reg.run_command("scene.select_many", &["0,1"], &mut ctx)
+            .expect("选中 0,1 应成功");
+        assert_eq!(ctx.selected_ids().len(), 2);
+        for tok in ["none", "clear", "-1"] {
+            reg.run_command("scene.select_many", &["0,1"], &mut ctx)
+                .expect("选中 0,1 应成功");
+            let out = reg
+                .run_command("scene.select_many", &[tok], &mut ctx)
+                .expect("清空选中应成功");
+            assert!(out.contains("cleared"), "{tok}: 回执应说明已清空：{out}");
+            assert!(ctx.selection.is_none(), "{tok}: selection 应清空");
+            assert!(ctx.selections.is_empty(), "{tok}: selections 应清空");
+        }
+        let dump = reg.run_command("scene.dump", &[], &mut ctx).unwrap();
+        assert!(
+            dump.contains("selected=-"),
+            "清空后 dump 不应带选中：{dump}"
+        );
     }
 
 }
