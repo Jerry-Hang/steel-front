@@ -1405,7 +1405,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     // 面板显示的就是同一份 `panel_lines()`。
     reg.add_command(
         "asset.browse",
-        "列资产（分屏，可按路径子串过滤）：asset.browse <屏号> [每屏数] [过滤子串]",
+        "列资产（分屏，可按路径子串过滤；编辑器面板有实时列表时按面板列表）：asset.browse <屏号> [每屏数] [过滤子串]",
         |ctx, args| {
             let page: usize = args
                 .first()
@@ -1417,12 +1417,24 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 .unwrap_or(8);
             let raw_filter = args.get(2).map(|s| s.trim()).unwrap_or("");
             // 第 65 批（E3 资产管线）：与编辑器面板同一份工程基准目录（自定义工程不再扫进程相对路径）。
-            let dir = crate::engine::asset_source::project_dir_or_default(
-                ctx.scene.project_base_dir(),
-                "assets/props",
-            );
-            let mut b = crate::engine::asset_browser::AssetBrowser::scan(&dir, per)?
-                .filtered(raw_filter);
+            // 第 70 批：编辑器面板挂着实时列表时以面板列表为准（与 asset.step 同一原则），
+            // 另行扫盘会让 AI 看到的和用户看到的不一致；无实时列表时仍按磁盘扫描。
+            let mut b = match ctx.asset_browser.as_deref() {
+                Some(live) => {
+                    let paths: Vec<String> = (0..live.len())
+                        .filter_map(|i| live.entry_at(i).map(|e| e.path.clone()))
+                        .collect();
+                    crate::engine::asset_browser::AssetBrowser::from_paths(paths, per)
+                }
+                None => {
+                    let dir = crate::engine::asset_source::project_dir_or_default(
+                        ctx.scene.project_base_dir(),
+                        "assets/props",
+                    );
+                    crate::engine::asset_browser::AssetBrowser::scan(&dir, per)?
+                }
+            }
+            .filtered(raw_filter);
             for _ in 0..page {
                 b.next_page();
             }
@@ -1438,15 +1450,21 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
     );
     reg.add_command(
         "asset.count",
-        "报告资产数量（可选路径子串过滤）：asset.count [过滤子串]",
+        "报告资产数量（可选路径子串过滤；编辑器面板有实时列表时按面板列表）：asset.count [过滤子串]",
         |ctx, args| {
             let filter = args.first().map(|s| s.trim()).unwrap_or("");
-            let dir = crate::engine::asset_source::project_dir_or_default(
-                ctx.scene.project_base_dir(),
-                "assets/props",
-            );
-            let b = crate::engine::asset_browser::AssetBrowser::scan(&dir, 8)?
-                .filtered(filter);
+            // 第 70 批：实时面板列表优先（同 asset.browse）；无面板仍走磁盘扫描。
+            let b = match ctx.asset_browser.as_deref() {
+                Some(live) => live.filtered(filter),
+                None => {
+                    let dir = crate::engine::asset_source::project_dir_or_default(
+                        ctx.scene.project_base_dir(),
+                        "assets/props",
+                    );
+                    crate::engine::asset_browser::AssetBrowser::scan(&dir, 8)?
+                        .filtered(filter)
+                }
+            };
             let suffix = if filter.is_empty() {
                 String::new()
             } else {
@@ -7350,3 +7368,71 @@ mod tests {
     }
 
 }
+    /// 第 70 批（E3 资产管线）：编辑器面板挂着实时资产列表时，`asset.browse` / `asset.count`
+    /// 读的就是面板这份列表（与 `asset.step` 同一原则：AI 与用户看同一份状态），不再另行扫盘。
+    ///
+    /// 反向验证：把 `plugin.rs` 里 `asset.count` 的 `Some(live) => live.filtered(filter),`
+    /// 改成 `Some(live) => live.filtered("no_such_asset_zzz"),` ⇒ 计数断言红。
+    #[test]
+    fn asset_browse_and_count_read_the_live_panel_list() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(64);
+        let paths: Vec<String> = (0..5)
+            .map(|i| format!("assets/props/live_only70_{i:02}.glb"))
+            .collect();
+        let mut live = crate::engine::asset_browser::AssetBrowser::from_paths(paths, 2);
+        live.move_selection(3);
+        let (page0, sel0) = (live.page(), live.selected_index());
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            let c = reg
+                .run_command("asset.count", &[], &mut ctx)
+                .expect("asset.count 应成功");
+            assert!(c.contains("assets=5"), "有实时列表时应按面板计数：{c}");
+            let cf = reg
+                .run_command("asset.count", &["live_only70_03"], &mut ctx)
+                .expect("asset.count 过滤应成功");
+            assert!(cf.contains("assets=1"), "过滤应作用在面板列表上：{cf}");
+            let b = reg
+                .run_command("asset.browse", &["0", "2"], &mut ctx)
+                .expect("asset.browse 应成功");
+            assert!(
+                b.contains("live_only70_00") && b.contains("live_only70_01"),
+                "应列面板列表：{b}"
+            );
+            let b2 = reg
+                .run_command("asset.browse", &["1", "2"], &mut ctx)
+                .expect("asset.browse 翻屏应成功");
+            assert!(
+                b2.contains("live_only70_02") && b2.contains("live_only70_03"),
+                "第二屏应对：{b2}"
+            );
+            let bf = reg
+                .run_command("asset.browse", &["0", "8", "live_only70_04"], &mut ctx)
+                .expect("asset.browse 过滤应成功");
+            assert!(
+                bf.contains("live_only70_04") && !bf.contains("live_only70_00"),
+                "过滤应只留命中：{bf}"
+            );
+        }
+        assert_eq!(
+            (live.page(), live.selected_index()),
+            (page0, sel0),
+            "browse/count 不该改面板状态"
+        );
+        // 无实时列表：仍走磁盘扫描（旧行为不丢）
+        let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+        let disk = reg
+            .run_command("asset.count", &[], &mut ctx)
+            .expect("无面板应走磁盘");
+        assert!(disk.contains("assets="), "{disk}");
+        assert!(
+            !disk.contains("live_only70"),
+            "无面板不该出现面板专属条目：{disk}"
+        );
+    }
+
+

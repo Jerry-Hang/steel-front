@@ -9491,3 +9491,23 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   `self.rows,` 改成 `0usize,` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1240 lib + 1 rdv；claim 316/318；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-01 第 70 批：E3 资产管线——`asset.browse` / `asset.count` 读实时面板列表
+
+- **缺口**：编辑器面板挂着实时 `AssetBrowser`（用户翻屏/过滤/点选都在这份上）时，`asset.step`
+  已经驱动它，但 `asset.browse` / `asset.count` 仍每次另行扫盘 ⇒ AI 查到的与用户看到的不一致
+  （面板过滤/翻页后尤其明显）。
+- **改法**（`src/engine/plugin.rs`）：
+  - `asset.browse`：`ctx.asset_browser` 为 Some 时取面板当前条目（`entry_at` 全表）按请求的
+    每屏数重建只读视图 + 可选的额外过滤子串，再按屏号翻页；None 才走
+    `project_dir_or_default(scene.project_base_dir(), "assets/props")` 扫盘（第 65 批语义不变）；
+  - `asset.count`：Some 时 `live.filtered(filter)` 计数；None 时扫盘；
+  - 两条命令都只读（不改面板屏号/选中），帮助文案补「编辑器面板有实时列表时按面板列表」。
+- **判据** `asset_browse_and_count_read_the_live_panel_list`：用面板专属假路径
+  `live_only70_00..04.glb` 建实时列表 → `asset.count` 得 assets=5、带过滤得 assets=1；
+  `asset.browse 0 2` 列 00/01、`asset.browse 1 2` 列 02/03、过滤只看 04；browse/count 前后
+  面板 page/selected 不变；无实时列表时仍走磁盘扫描（回执不含面板专属条目）。注入把
+  `asset.count` 的 `Some(live) => live.filtered(filter),` 改成 `live.filtered("no_such_asset_zzz")`
+  实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1241 lib + 1 rdv；claim 317/319；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。
