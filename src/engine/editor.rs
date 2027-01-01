@@ -606,9 +606,11 @@ pub fn inspector_block_base_y(
 /// 这里按 `screen_h / 553` 等比缩小，预设分辨率（≥720 高）维持原 HUD 缩放不变。
 pub fn editor_ui_scale(hud_scale: f32, screen_w: f32, screen_h: f32) -> f32 {
     // 第 72 批（E3 布局）：宽度也要夹（`PANEL_W*s` 不能越出窗口）；高度仍按 553 设计高。
+    // 第 76 批：下限从 0.25 降到 0.05——窗口高度 < 138（553*0.25）时 0.25 地板会让检视块
+    // 顶到按钮上；0.05 让高度因子一直生效到约 28px 高，同时挡住 0 尺寸窗口的除零。
     let by_h = screen_h / 553.0;
     let by_w = screen_w / PANEL_W;
-    hud_scale.min(by_h.min(by_w).max(0.25))
+    hud_scale.min(by_h.min(by_w).max(0.05))
 }
 
 /// 场景树可见行数（第 56 批）：树顶到检视块顶之间能放下的行数，再让出 1 行给
@@ -3334,6 +3336,42 @@ mod tests {
         ] {
             assert_eq!(editor_ui_scale(hud, w, h), hud, "预设 {w}x{h} 维持原缩放");
         }
+    }
+
+
+    /// 第 76 批（E3 布局）：极小窗口（高度 < 138 = 553*0.25）——旧地板 0.25 会让检视块顶到按钮上；
+    /// 下限降到 0.05 后高度因子继续生效，检视文字仍不压按钮、树仍不盖检视块；0 尺寸窗口不除零。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `editor_ui_scale` 的 `.max(0.05)` 改回 `.max(0.25)`
+    /// ⇒ 100 高窗口的缩放断言红。
+    #[test]
+    fn editor_ui_scale_fits_very_short_windows() {
+        let (sw, sh) = (200.0f32, 100.0f32);
+        let es = editor_ui_scale(1.0, sw, sh);
+        assert!(
+            (es - sh / 553.0).abs() < 1e-6,
+            "100 高应缩到 H/553≈0.181（不是 0.25 地板）：{es}"
+        );
+        assert!(PANEL_W * es <= sw + 0.01, "面板宽不该越出 200 宽窗口");
+        let total = 19usize;
+        let base_y = inspector_block_base_y(sh, es, total, true, true);
+        let max_rows = tree_visible_rows(sh, es, total, true, true);
+        assert!(
+            tree_rows_top(es) + (max_rows as f32 + 1.0) * ROW_H * es <= base_y + 0.5,
+            "树不盖检视块（max_rows={max_rows}）"
+        );
+        let text_bottom = base_y + total as f32 * 16.0 * es;
+        let btn_top = inspector_buttons_layout(sw, sh, es)
+            .iter()
+            .map(|(_, r, _)| r.y)
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            text_bottom <= btn_top + 0.5,
+            "100 高窗口检视文字底 {text_bottom} 压到按钮顶 {btn_top}"
+        );
+        // 0 尺寸窗口：下限兜住，除以 0 不会进入下游（返回 0.05 而非 0/NaN）
+        let z = editor_ui_scale(1.0, 0.0, 0.0);
+        assert_eq!(z, 0.05, "0 尺寸窗口应由下限兜住：{z}");
     }
 
 

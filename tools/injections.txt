@@ -410,3 +410,5 @@ telemetry_reports_asset_panel_state | src/engine/aipc.rs |         if filtered {
 asset_panel_rescans_when_the_project_base_dir_changes | src/engine/plugin.rs |         if ret.is_ok() && ctx.scene.project_base_dir() != base_before.as_deref() { |         if false {
 # ── 2027-01-01 第 75 批（E3 资产管线：asset.step 回执带出过滤子串）──
 asset_step_reports_the_resulting_filter | src/engine/plugin.rs |                 if had_live { |                 if !had_live {
+# ── 2027-01-01 第 76 批（E3 布局：极矮窗口检视块溢出保护，缩放下限 0.05）──
+editor_ui_scale_fits_very_short_windows | src/engine/editor.rs |     hud_scale.min(by_h.min(by_w).max(0.05)) |     hud_scale.min(by_h.min(by_w).max(0.25))

@@ -9601,3 +9601,17 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   **RED** 已登记。
 - 门禁：build 0 警告；test 1246 lib + 1 rdv；claim 322/324；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-01 第 76 批：E3 布局——极矮窗口检视块溢出保护（缩放下限 0.25 → 0.05）
+
+- **缺口**：`editor_ui_scale` 的缩放下限 0.25 意味着窗口高度 < 553*0.25 ≈ 138 时缩放不再变小；
+  此时检视块（19 行 × 16px 行距 + 底部 18 按钮）总高超过窗口，树虽已按第 62 批隐藏，
+  检视文字仍会压到按钮上（100 高窗口重叠约 23px）。
+- **改法**（`src/engine/editor.rs`）：`editor_ui_scale` 的 `.max(0.25)` 降到 `.max(0.05)` ——
+  高度因子 `H/553` 一直生效到约 28px 高窗口；小于该值的窗口/0 尺寸窗口由 0.05 下限兜住
+  （不会返回 0 导致下游 `tree_visible_rows` 除零）。正常窗口（≥640x360）结果不变。
+- **判据** `editor_ui_scale_fits_very_short_windows`：200x100 → `es=100/553≈0.181`（不是 0.25）、
+  面板宽不超 200；缩后树不盖检视块；检视文字底 ≤ 按钮顶 +0.5；0x0 窗口返回 0.05 不除零。
+  注入把 `.max(0.05)` 改回 `.max(0.25)` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1247 lib + 1 rdv；claim 323/325；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。
