@@ -9444,3 +9444,18 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   `None => ctx.tree_filter.next(),` 改成 `None => ctx.tree_filter,` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1237 lib + 1 rdv；claim 313/315；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2026-12-29 第 67 批：E3 AI 控制面——遥测 `tel.scene` 带上 `filter=` / `gizmo=`
+
+- **缺口**：第 66 批给了 `editor.filter` / `gizmo.mode` 无参循环切换，但 AIPC 遥测里没有
+  `filter=` / `gizmo=`，AI 切换后无法从上报确认当前口径/模式（得自己记或猜）。
+- **改法**：
+  - `TelemetryFrame` 增 `filter: &'static str`、`gizmo: &'static str`；`format()` 在 `tel.scene`
+    末尾追加 ` filter={} gizmo={}`（原有字段顺序不变，客户端按 key=value 解析不受影响）；
+  - `app_update.rs` 构造 `TelemetryFrame` 时填 `self.tree_filter.name()` / `self.gizmo_mode.name()`。
+- **判据** `telemetry_reports_tree_filter_and_gizmo_mode`：`filter=all` / `gizmo=rotate` 出现在
+  `format()` 输出中；既有 `telemetry_frame_format_is_machine_readable` 的期望串同步追加两项。
+  注入把 format 参数 `self.gizmo,` 改成 `"bogus",` 实跑 **RED** 已登记。
+- **字模**：初稿注释里「遥测」的 `遥`(U+9065) 缺字模 ⇒ 改「上报」。
+- 门禁：build 0 警告；test 1238 lib + 1 rdv；claim 314/316；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

@@ -184,10 +184,10 @@ pub fn telemetry_payload_lines(payload: &str) -> Vec<&str> {
 /// 行格式（判据 `telemetry_frame_format_is_machine_readable`）：
 /// ```text
 /// tel.frame fps=143.2 frame_us=6980 t=12.34 mode=play sim=running scale=1.00
-/// tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00)
+/// tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00) filter=editable gizmo=translate
 /// ```
 /// `mode=edit|play`；`sim=paused|running`；`primary=#<场景序号>` 或 `-`（无选中）；
-/// `undo=<可撤销数>/<可重做数>`。
+/// `undo=<可撤销数>/<可重做数>`；`filter=all|editable`（场景树口径）；`gizmo=translate|rotate|scale`。
 #[derive(Debug, Clone, Copy)]
 pub struct TelemetryFrame {
     pub fps: f32,
@@ -202,6 +202,10 @@ pub struct TelemetryFrame {
     pub undo_past: usize,
     pub undo_future: usize,
     pub player_world: [f32; 3],
+    /// 场景树过滤口径（`all` / `editable`；第 67 批，配合 `editor.filter` 无参循环切换）。
+    pub filter: &'static str,
+    /// gizmo 模式（`translate` / `rotate` / `scale`；第 67 批，配合 `gizmo.mode` 无参切换）。
+    pub gizmo: &'static str,
 }
 
 impl TelemetryFrame {
@@ -212,7 +216,7 @@ impl TelemetryFrame {
         };
         format!(
             "tel.frame fps={:.1} frame_us={} t={:.2} mode={} sim={} scale={:.2}\n\
-             tel.scene entities={} sel={} primary={} undo={}/{} world=({:.2},{:.2},{:.2})",
+             tel.scene entities={} sel={} primary={} undo={}/{} world=({:.2},{:.2},{:.2}) filter={} gizmo={}",
             self.fps,
             self.frame_us,
             self.sim_time,
@@ -227,6 +231,8 @@ impl TelemetryFrame {
             self.player_world[0],
             self.player_world[1],
             self.player_world[2],
+            self.filter,
+            self.gizmo,
         )
     }
 }
@@ -811,6 +817,8 @@ mod tests {
             undo_past: 5,
             undo_future: 2,
             player_world: [62.0, 0.0, -134.0],
+            filter: "editable",
+            gizmo: "translate",
         };
         let text = f.format();
         let lines: Vec<&str> = text.lines().collect();
@@ -821,7 +829,7 @@ mod tests {
         );
         assert_eq!(
             lines[1],
-            "tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00)"
+            "tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00) filter=editable gizmo=translate"
         );
         for l in &lines {
             let mut toks = l.split_whitespace();
@@ -884,6 +892,34 @@ mod tests {
         line.clear();
         r.read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "TEL tel.scene entities=1", "{line:?}");
+    }
+
+    /// 第 67 批（E3 AI 控制面）：上报 `tel.scene` 带 `filter=` / `gizmo=`，AI 调完第 66 批的无参
+    /// 循环切换后能从上报里读到当前口径与模式。
+    ///
+    /// 反向验证：把 `aipc.rs` 里 format 参数的 `self.gizmo,` 改成 `"bogus",`
+    /// ⇒ 断言红。
+    #[test]
+    fn telemetry_reports_tree_filter_and_gizmo_mode() {
+        let f = TelemetryFrame {
+            fps: 60.0,
+            frame_us: 16666,
+            sim_time: 1.0,
+            edit_mode: true,
+            sim_paused: false,
+            time_scale: 1.0,
+            entities: 3,
+            selected: 1,
+            primary: Some(1),
+            undo_past: 0,
+            undo_future: 0,
+            player_world: [0.0, 0.0, 0.0],
+            filter: "all",
+            gizmo: "rotate",
+        };
+        let text = f.format();
+        assert!(text.contains("filter=all"), "缺少 filter 字段：{text}");
+        assert!(text.contains("gizmo=rotate"), "缺少 gizmo 字段：{text}");
     }
 
 }

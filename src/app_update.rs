@@ -313,6 +313,8 @@ impl GameApp {
                 undo_past: self.undo.past_len(),
                 undo_future: self.undo.future_len(),
                 player_world: [world.x, world.y, world.z],
+                filter: self.tree_filter.name(),
+                gizmo: self.gizmo_mode.name(),
             };
             let mut payload = frame.format();
             if let Some(lp) = &self.last_pick_tel {
