@@ -235,6 +235,9 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     （不再另行扫盘；过滤/分屏参数仍生效、不改面板状态；无实时列表仍走磁盘扫描与工程基准目录）。
   - ✅ 71（2027-01-01）：资产面板带过滤时表头标出过滤子串（`资产[m08] 1/1 屏 共1`，放不下就退回旧表头）；
     `asset.browse` / `asset.count` 回执带 `panel_filter=`（`AssetBrowser::filter()` 暴露当前过滤子串）。
+  - ✅ 72（2027-01-01）：编辑器面板按宽度也自适应缩放（`editor_ui_scale(hud, screen_w, screen_h)`
+    = `min(hud, max(0.25, min(H/553, W/320)))`；窄窗口右侧面板/按钮不再被挤到屏幕外，五档预设不变；
+    App 六处调用（render/window×3/events/update）同步传宽度）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

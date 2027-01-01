@@ -604,8 +604,11 @@ pub fn inspector_block_base_y(
 /// 编辑器面板缩放（第 63 批）：HUD 的 `ui_scale` 下限为 1.0（按 800 高设计），窗口高度
 /// 低于 553 时编辑器面板（1 行树 + 1 行提示 + 19 行检视块 + 底部 18 按钮）会互相覆盖；
 /// 这里按 `screen_h / 553` 等比缩小，预设分辨率（≥720 高）维持原 HUD 缩放不变。
-pub fn editor_ui_scale(hud_scale: f32, screen_h: f32) -> f32 {
-    hud_scale.min((screen_h / 553.0).max(0.25))
+pub fn editor_ui_scale(hud_scale: f32, screen_w: f32, screen_h: f32) -> f32 {
+    // 第 72 批（E3 布局）：宽度也要夹（`PANEL_W*s` 不能越出窗口）；高度仍按 553 设计高。
+    let by_h = screen_h / 553.0;
+    let by_w = screen_w / PANEL_W;
+    hud_scale.min(by_h.min(by_w).max(0.25))
 }
 
 /// 场景树可见行数（第 56 批）：树顶到检视块顶之间能放下的行数，再让出 1 行给
@@ -3205,16 +3208,16 @@ mod tests {
     #[test]
     fn editor_ui_scale_fits_panels_in_small_windows() {
         // 五档预设维持 HUD 缩放
-        for (h, hud) in [
-            (720.0f32, 1.0f32),
-            (800.0, 1.0),
-            (900.0, 1.125),
-            (1080.0, 1.35),
-            (1600.0, 2.0),
+        for (w, h, hud) in [
+            (1280.0f32, 720.0f32, 1.0f32),
+            (1280.0, 800.0, 1.0),
+            (1440.0, 900.0, 1.125),
+            (1920.0, 1080.0, 1.35),
+            (2560.0, 1600.0, 2.0),
         ] {
-            assert_eq!(editor_ui_scale(hud, h), hud, "预设 {h} 应维持 HUD 缩放");
+            assert_eq!(editor_ui_scale(hud, w, h), hud, "预设 {h} 应维持 HUD 缩放");
         }
-        let es = editor_ui_scale(1.0, 360.0);
+        let es = editor_ui_scale(1.0, 640.0, 360.0);
         assert!(
             (es - 360.0 / 553.0).abs() < 1e-6,
             "640x360 应按 H/553 缩到约 0.651：{es}"
@@ -3236,11 +3239,13 @@ mod tests {
         assert!(text_bottom <= btn_top + 0.5, "缩放后检视文字不盖按钮");
         // App 侧编辑器面板调用都走 editor_ui_scale
         let upd = include_str!("../app_update.rs");
-        assert!(upd.contains("let sc = crate::engine::editor::editor_ui_scale(raw_sc, sh);"));
+        assert!(upd.contains("let sc = crate::engine::editor::editor_ui_scale(raw_sc, sw, sh);"));
         let win = include_str!("../app_window.rs");
         assert!(
-            win.matches("crate::engine::editor::editor_ui_scale(self.game.hud.ui_scale(), self.game.hud.screen_h)")
-                .count()
+            win.matches(
+                "crate::engine::editor::editor_ui_scale(self.game.hud.ui_scale(), self.game.hud.screen_w, self.game.hud.screen_h)"
+            )
+            .count()
                 >= 3
         );
         let ev = include_str!("../app_events.rs");
@@ -3263,7 +3268,7 @@ mod tests {
         assert!((r.w - 320.0).abs() < 0.01);
         assert!(r.x + r.w <= 1280.0 - 320.0 + 0.5, "不压右侧面板");
         // 窄：400x360，es≈0.651，完整宽 208 放不下 → 资产面板让位（宽 0）
-        let es = editor_ui_scale(1.0, 360.0);
+        let es = editor_ui_scale(1.0, 400.0, 360.0);
         let narrow = asset_panel_rect(400.0, 360.0, 9, es);
         assert_eq!(narrow.w, 0.0, "窄窗口资产面板应让位");
         let lines = 9usize;
@@ -3288,5 +3293,48 @@ mod tests {
             "不压右侧面板"
         );
     }
+
+    /// 第 72 批（E3 布局）：编辑器面板按宽度也自适应缩放——`PANEL_W*s` 不能越出窗口，
+    /// 窄窗口下右侧面板/按钮整列会被挤到屏幕外。宽度因子 `screen_w / 320` 与高度因子取小；
+    /// 五档预设不受影响（宽度因子远大于 HUD 缩放）。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `editor_ui_scale` 的 `let by_w = screen_w / PANEL_W;`
+    /// 改成 `let by_w = f32::INFINITY;` ⇒ 200x360 断言红。
+    #[test]
+    fn editor_ui_scale_fits_panels_in_narrow_windows() {
+        let (sw, sh) = (200.0f32, 360.0f32);
+        let es = editor_ui_scale(1.0, sw, sh);
+        assert!((es - 0.625).abs() < 1e-6, "200 宽应缩到 W/320=0.625：{es}");
+        let w = PANEL_W * es;
+        assert!(w <= sw + 0.01, "右侧面板宽 {w} 越出 {sw} 宽窗口");
+        assert!(w > sw - 0.01, "宽度因子应让面板刚好放满窗口");
+        let total = 19usize;
+        let base_y = inspector_block_base_y(sh, es, total, true, true);
+        let max_rows = tree_visible_rows(sh, es, total, true, true);
+        assert!(max_rows >= 1, "宽度缩放后仍至少 1 行树：{max_rows}");
+        let text_bottom = base_y + (total - 1) as f32 * 16.0 * es + 16.0 * es;
+        let mut btn_top = f32::INFINITY;
+        for (_, r, _) in inspector_buttons_layout(sw, sh, es) {
+            assert!(
+                r.x >= -0.01 && r.x + r.w <= sw + 0.01,
+                "按钮越出窄窗口：{r:?}"
+            );
+            btn_top = btn_top.min(r.y);
+        }
+        assert!(text_bottom <= btn_top + 0.5, "检视文字不盖按钮");
+        // 高度够但很窄（320x720）：宽度正好放下（es=1），不会误缩
+        assert_eq!(editor_ui_scale(1.0, 320.0, 720.0), 1.0);
+        // 五档预设维持原缩放
+        for (w, h, hud) in [
+            (1280.0f32, 720.0f32, 1.0f32),
+            (1280.0, 800.0, 1.0),
+            (1440.0, 900.0, 1.125),
+            (1920.0, 1080.0, 1.35),
+            (2560.0, 1600.0, 2.0),
+        ] {
+            assert_eq!(editor_ui_scale(hud, w, h), hud, "预设 {w}x{h} 维持原缩放");
+        }
+    }
+
 
 }

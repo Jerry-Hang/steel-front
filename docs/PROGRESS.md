@@ -9530,3 +9530,19 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   注入把 `if let Some(f) = &self.filter {` 改成 `if let Some(f) = None::<&String> {` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1242 lib + 1 rdv；claim 318/320；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-01 第 72 批：E3 布局——编辑器面板按宽度自适应缩放
+
+- **缺口**：第 63 批只按高度夹缩放（`H/553`）；右侧检视/树面板宽 `PANEL_W*s = 320*s` 在更窄的
+  窗口（如 200x360）仍越出右边界（x=0 起算但宽 208 > 200），按钮行半边点不到。
+- **改法**（`src/engine/editor.rs` + App 六处调用）：
+  - `editor_ui_scale(hud_scale, screen_w, screen_h) = hud_scale.min(max(0.25, min(screen_h/553, screen_w/PANEL_W)))`；
+    五档预设宽度因子 ≥4.0，维持原 HUD 缩放；窄窗口按宽度等比缩到面板刚好放下；
+  - 调用点全部传入宽度：`app_window` ×3、`app_update::editor_tree_visible_rows`（`let (sw, sh, raw_sc)`）、
+    `app_events` 滚轮、`app_render` 面板绘制；第 63 批判据里的源码串断言与既有调用同步。
+- **判据** `editor_ui_scale_fits_panels_in_narrow_windows`：200x360 → `es=200/320=0.625`、
+  `PANEL_W*es <= 200`；缩后树至少 1 行、检视文字不盖按钮、18 个按钮矩形都在窗口内；
+  320x720 宽正好放下时 `es=1` 不误缩；五档预设仍维持原缩放。注入把 `let by_w = screen_w / PANEL_W;`
+  改成 `let by_w = f32::INFINITY;` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1243 lib + 1 rdv；claim 319/321；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

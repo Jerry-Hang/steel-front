@@ -1284,6 +1284,7 @@ impl GameApp {
                         self.game.hud.screen_h,
                         crate::engine::editor::editor_ui_scale(
                             self.game.hud.ui_scale(),
+                            self.game.hud.screen_w,
                             self.game.hud.screen_h,
                         ),
                     );

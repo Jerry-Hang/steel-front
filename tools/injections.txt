@@ -402,3 +402,5 @@ telemetry_reports_editor_tree_window | src/engine/aipc.rs |             self.row
 asset_browse_and_count_read_the_live_panel_list | src/engine/plugin.rs |                 Some(live) => live.filtered(filter), |                 Some(live) => live.filtered("no_such_asset_zzz"),
 # ── 2027-01-01 第 71 批（E3 资产管线：资产面板表头与回执带出过滤子串）──
 asset_panel_shows_and_reports_its_active_filter | src/engine/asset_browser.rs |         if let Some(f) = &self.filter { |         if let Some(f) = None::<&String> {
+# ── 2027-01-01 第 72 批（E3 布局：编辑器面板按宽度自适应缩放）──
+editor_ui_scale_fits_panels_in_narrow_windows | src/engine/editor.rs |     let by_w = screen_w / PANEL_W; |     let by_w = f32::INFINITY;
