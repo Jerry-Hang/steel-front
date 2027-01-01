@@ -406,3 +406,5 @@ asset_panel_shows_and_reports_its_active_filter | src/engine/asset_browser.rs | 
 editor_ui_scale_fits_panels_in_narrow_windows | src/engine/editor.rs |     let by_w = screen_w / PANEL_W; |     let by_w = f32::INFINITY;
 # ── 2027-01-01 第 73 批（E3 AI 控制面：上报包加 tel.asset 面板状态行）──
 telemetry_reports_asset_panel_state | src/engine/aipc.rs |         if filtered { 1 } else { 0 } |         0
+# ── 2027-01-01 第 74 批（E3 资产管线：工程切换后按新基准目录重扫资产面板）──
+asset_panel_rescans_when_the_project_base_dir_changes | src/engine/plugin.rs |         if ret.is_ok() && ctx.scene.project_base_dir() != base_before.as_deref() { |         if false {

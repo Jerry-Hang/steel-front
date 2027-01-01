@@ -232,6 +232,16 @@ impl AssetBrowser {
     }
 }
 
+/// 第 74 批（E3 资产管线）：工程切换后按当前基准目录重扫资产列表（保留每屏数）——
+/// `project.load` 会把 `project_base_dir` 换到新工程目录，旧列表不能继续指着上一个工程的资产。
+pub fn rescan_for_project_base(
+    base: Option<&std::path::Path>,
+    per_page: usize,
+) -> Result<AssetBrowser, String> {
+    let dir = crate::engine::asset_source::project_dir_or_default(base, "assets/props");
+    AssetBrowser::scan(&dir, per_page)
+}
+
 #[cfg(test)]
 mod tests {
     /// 🔴 **屏内下标 → 全局下标**必须用**列表自己的** `per_page()`，不许调用方另写一个数。
@@ -390,4 +400,6 @@ mod tests {
         );
     }
 
+
 }
+

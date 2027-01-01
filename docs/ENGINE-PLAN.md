@@ -240,6 +240,9 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     App 六处调用（render/window×3/events/update）同步传宽度）。
   - ✅ 73（2027-01-01）：上报包加 `tel.asset`（面板存在时追加 `page=` / `pages=` / `total=` / `sel=` /
     `filtered=0|1`）；AI 读资产面板状态不必经会清过滤的 `asset.step` 写入口。
+  - ✅ 74（2027-01-01）：工程基准目录变化后重扫实时资产面板——`AssetBrowser` 新增
+    `rescan_for_project_base`；`run_command` 在成功且 `project_base_dir` 变化时把
+    `ctx.asset_browser` 重扫到新目录（保留每屏数；覆盖 project.save 换路径 / project.load / project.new）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

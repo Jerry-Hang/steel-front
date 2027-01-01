@@ -9565,3 +9565,23 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   `if filtered { 1 } else { 0 }` 改成 `0` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1244 lib + 1 rdv；claim 320/322；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-01 第 74 批：E3 资产管线——工程基准目录变化后重扫实时资产面板
+
+- **缺口**：`project.load`（以及 `project.save <新路径>`）会把 `scene.project_base_dir` 换到新目录，
+  但编辑器实时 `AssetBrowser` 只在启动时懒扫描一次 ⇒ 面板/AI 命令继续列上一个工程的资产；
+  第 70 批让 `asset.browse/count` 读实时面板后，这个陈旧列表被进一步放大。
+- **改法**：
+  - `asset_browser::rescan_for_project_base(base, per_page)`：按 `project_dir_or_default(base, "assets/props")`
+    扫盘（无基准目录仍回退相对目录；目录不可读 ⇒ `Err`）；
+  - `plugin.rs::run_command`：命令前记下 `scene.project_base_dir()`；命令成功且目录变了时把
+    `ctx.asset_browser` 重扫成新列表（保留原 `per_page`；过滤自动清掉；扫描失败 ⇒ 面板置 None 并告警）；
+    因放在唯一命令入口，四条调用路径（AIPC / 插件帧 / PLUGIN_CMD / 编辑器按键）自动一致，
+    覆盖 `project.save` 换路径、`project.load`、`project.new`（目录不变则不扫）。
+- **判据** `asset_panel_rescans_when_the_project_base_dir_changes`：临时 A/B 两工程（各带专属占位 GLB）
+  → 纯函数 A→B 只列 B；`project.save` 到 B 后实时面板变 B 资产且 `per_page` 保留；把场景基准指回 A、
+  面板放 stale 列表后 `project.load` B 的工程文件 → 又刷成 B 资产。注入把 `run_command` 的
+  `if ret.is_ok() && ctx.scene.project_base_dir() != base_before.as_deref() {` 改成 `if false {`
+  实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1245 lib + 1 rdv；claim 321/323；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

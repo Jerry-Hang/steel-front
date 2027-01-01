@@ -413,8 +413,26 @@ impl PluginRegistry {
         } else {
             None
         };
+        // 第 74 批（E3 资产管线）：命令前后的工程基准目录对比（project.save 换路径 / project.load / new）
+        let base_before = ctx
+            .scene
+            .project_base_dir()
+            .map(std::path::Path::to_path_buf);
         ctx.command_count = self.commands.len();
         let ret = (entry.func)(ctx, args);
+        if ret.is_ok() && ctx.scene.project_base_dir() != base_before.as_deref() {
+            // 实时资产面板跟着新的工程基准目录重扫（保留每屏数）；旧列表不能继续指着上一个工程。
+            if let Some(live) = ctx.asset_browser.as_deref_mut() {
+                let per = live.per_page();
+                match crate::engine::asset_browser::rescan_for_project_base(
+                    ctx.scene.project_base_dir(),
+                    per,
+                ) {
+                    Ok(b) => *live = b,
+                    Err(e) => log::warn!("工程基准目录变化后资产重扫失败：{e}"),
+                }
+            }
+        }
         if track {
             if ret.is_ok() {
                 if let Some(before) = before {
@@ -7372,6 +7390,100 @@ mod tests {
             dump.contains("selected=-"),
             "清空后 dump 不应带选中：{dump}"
         );
+    }
+
+    /// 第 74 批（E3 资产管线）：工程基准目录变化（project.save 换路径 / project.load 换工程）后，
+    /// 实时资产面板按新基准目录重扫（保留每屏数），不再指着上一个工程的资产。
+    ///
+    /// 反向验证：把 `plugin.rs` 里 `run_command` 的
+    /// `if ret.is_ok() && ctx.scene.project_base_dir() != base_before.as_deref() {`
+    /// 改成 `if false {` ⇒ 保存/加载后资产面板还是旧列表，断言红。
+    #[test]
+    fn asset_panel_rescans_when_the_project_base_dir_changes() {
+        use crate::engine::asset_browser::{rescan_for_project_base, AssetBrowser};
+        let root = std::env::temp_dir().join("steel_front_b74_plugin");
+        let base_a = root.join("proj_a");
+        let base_b = root.join("proj_b");
+        let _ = std::fs::remove_dir_all(&root);
+        for (base, file) in [
+            (&base_a, "alpha_only74.glb"),
+            (&base_b, "beta_only74.glb"),
+        ] {
+            let props = base.join("assets").join("props");
+            std::fs::create_dir_all(&props).expect("建临时 props 目录");
+            std::fs::write(props.join(file), b"").expect("写占位 GLB");
+        }
+        // 1) 纯函数：基准目录 A→B 的重扫结果只含 B 的资产
+        let old = rescan_for_project_base(Some(&base_a), 3).expect("扫 A 工程");
+        assert!(
+            old.panel_lines().iter().any(|l| l.contains("alpha_only74")),
+            "A 工程应列出自己的资产：{:?}",
+            old.panel_lines()
+        );
+        let new = rescan_for_project_base(Some(&base_b), 4).expect("扫 B 工程");
+        assert!(
+            new.panel_lines().iter().any(|l| l.contains("beta_only74")),
+            "B 工程应列出自己的资产：{:?}",
+            new.panel_lines()
+        );
+        assert!(
+            !new.panel_lines().iter().any(|l| l.contains("alpha_only74")),
+            "B 工程不该列出 A 的资产：{:?}",
+            new.panel_lines()
+        );
+        assert_eq!(new.per_page(), 4);
+        // 2) project.save 换基准目录：run_command 把实时面板重扫到新目录（保留每屏数）
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(8);
+        let mut live = AssetBrowser::from_paths(
+            vec!["assets/props/old_only74.glb".to_string()],
+            3,
+        );
+        let save_path = base_b.join("b74_project.toml");
+        let save_s = save_path.to_str().expect("临时路径是 UTF-8").to_string();
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            reg.run_command("project.save", &[save_s.as_str()], &mut ctx)
+                .expect("project.save 应成功");
+        }
+        assert_eq!(live.per_page(), 3, "重扫保留每屏数");
+        assert!(
+            live.panel_lines().iter().any(|l| l.contains("beta_only74")),
+            "保存换基准目录后资产面板应重扫到新工程资产：{:?}",
+            live.panel_lines()
+        );
+        assert!(
+            !live.panel_lines().iter().any(|l| l.contains("old_only74")),
+            "旧列表不该留在新基准目录的面板：{:?}",
+            live.panel_lines()
+        );
+        // 3) project.load 换基准目录（从 A 指到 B）：同样重扫
+        scene.set_project_base_dir(Some(base_a.clone()));
+        live = AssetBrowser::from_paths(
+            vec!["assets/props/stale_only74.glb".to_string()],
+            5,
+        );
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            reg.run_command("project.load", &[save_s.as_str()], &mut ctx)
+                .expect("project.load 应成功");
+        }
+        assert_eq!(live.per_page(), 5, "重扫保留每屏数");
+        assert!(
+            live.panel_lines().iter().any(|l| l.contains("beta_only74")),
+            "加载换基准目录后资产面板应重扫到新工程资产：{:?}",
+            live.panel_lines()
+        );
+        assert!(
+            !live.panel_lines().iter().any(|l| l.contains("stale_only74")),
+            "加载后旧列表不该留在面板：{:?}",
+            live.panel_lines()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
 }
