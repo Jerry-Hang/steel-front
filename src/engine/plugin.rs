@@ -1514,6 +1514,7 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             let filter = args.get(2).map(|s| s.trim()).unwrap_or("");
             // 第 51 批（E3）：编辑器面板有实时列表时**直接驱动它**（AI 与用户看同一份状态，
             // 与 `scene.select_step` 同一做法）；无面板（无头 / 单测）仍按磁盘扫描，保持旧行为。
+            let had_live = ctx.asset_browser.is_some();
             let mut scanned;
             let b = match ctx.asset_browser.as_deref_mut() {
                 Some(live) => {
@@ -1551,12 +1552,22 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                 }
             }
             b.move_selection(shift);
-            Ok(format!(
+            let mut out = format!(
                 "page={} selected={} path={:?}",
                 b.page(),
                 b.selected_index(),
                 b.selected().map(|e| e.path.as_str())
-            ))
+            );
+            // 第 75 批（E3 资产管线）：回执报出执行后的过滤子串——实时面板用 `panel_filter=`，
+            // 无面板的扫盘回退用 `filter=`（否则过滤/清过滤这事在回执里看不见）。
+            if let Some(f) = b.filter() {
+                if had_live {
+                    out.push_str(&format!(" ; panel_filter={f}"));
+                } else {
+                    out.push_str(&format!(" ; filter={f}"));
+                }
+            }
+            Ok(out)
         },
     );
     // ---- P3i：把资产实例化进场景（导入模型的数据层）----
@@ -7485,6 +7496,76 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// 第 75 批（E3 资产管线）：`asset.step` 回执报出执行后的过滤子串——实时面板带过滤时写
+    /// `panel_filter=<子串>`，清掉过滤后不再带；无面板扫盘回退写 `filter=<子串>`。
+    ///
+    /// 反向验证：把 `plugin.rs` 里 asset.step 的 `if had_live {`
+    /// 改成 `if !had_live {` ⇒ 实时面板过滤时回执变成 `filter=` 而不是 `panel_filter=`，断言红。
+    #[test]
+    fn asset_step_reports_the_resulting_filter() {
+        use crate::engine::asset_browser::AssetBrowser;
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(8);
+        let paths: Vec<String> = (0..9).map(|i| format!("assets/props/m{i:02}.glb")).collect();
+        let mut live = AssetBrowser::from_paths(paths, 4);
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            let out = reg
+                .run_command("asset.step", &["0", "0", "m08"], &mut ctx)
+                .expect("asset.step 带过滤应成功");
+            assert!(
+                out.contains("panel_filter=m08"),
+                "实时面板过滤后回执应带 panel_filter=：{out}"
+            );
+            assert!(
+                !out.contains(" filter=m08"),
+                "实时面板不该回落成扫盘键 filter=：{out}"
+            );
+        }
+        assert!(live.has_filter() && live.len() == 1, "实时列表应真的过滤了");
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            let out = reg
+                .run_command("asset.step", &["0", "0"], &mut ctx)
+                .expect("asset.step 清过滤应成功");
+            assert!(
+                !out.contains("panel_filter="),
+                "清掉过滤后回执不该带 panel_filter=：{out}"
+            );
+        }
+        assert!(
+            !live.has_filter() && live.len() > 1,
+            "实时列表应清掉过滤并恢复全表：len={}",
+            live.len()
+        );
+        // 无面板：扫盘回退按本次过滤子串输出 filter=
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            let out = reg
+                .run_command("asset.step", &["0", "1", "barrier"], &mut ctx)
+                .expect("无面板扫盘应成功");
+            assert!(
+                out.contains("filter=barrier") && !out.contains("panel_filter="),
+                "无面板回执应带 filter=barrier：{out}"
+            );
+        }
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            let out = reg
+                .run_command("asset.step", &["0", "1"], &mut ctx)
+                .expect("无面板不过滤应成功");
+            assert!(
+                !out.contains("filter=") && !out.contains("panel_filter="),
+                "无过滤回执不该带过滤键：{out}"
+            );
+        }
+    }
+
 
 }
     /// 第 70 批（E3 资产管线）：编辑器面板挂着实时资产列表时，`asset.browse` / `asset.count`

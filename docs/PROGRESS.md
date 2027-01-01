@@ -9585,3 +9585,19 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1245 lib + 1 rdv；claim 321/323；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-01 第 75 批：E3 资产管线——`asset.step` 回执带出过滤子串
+
+- **缺口**：`asset.step ... <过滤子串>` 是设置/清除实时面板过滤的入口（第 57 批），但回执只有
+  `page= selected= path=` ⇒ 过滤有没有生效、是不是被清掉，回执里看不见（`asset.browse/count`
+  第 71 批已带 `panel_filter=`，唯独 setter 没带）。
+- **改法**（`src/engine/plugin.rs`）：进入 match 前记 `had_live = ctx.asset_browser.is_some()`；
+  `move_selection` 后按 `b.filter()` 追加后缀——有实时面板写 ` ; panel_filter=<子串>`，
+  无面板的扫盘回退写 ` ; filter=<子串>`，无过滤则都不写；原有 `page/selected/path` 字段与顺序不变。
+- **判据** `asset_step_reports_the_resulting_filter`：实时面板 `asset.step 0 0 m08` ⇒ 回执含
+  `panel_filter=m08` 且不含 ` filter=m08`、live 真被过滤；再 `asset.step 0 0` ⇒ 回执不带
+  `panel_filter=`、live 过滤清掉；无面板 `asset.step 0 1 barrier` ⇒ 含 `filter=barrier` 且无
+  `panel_filter=`；无过滤回执两者都不带。注入把 `if had_live {` 改成 `if !had_live {` 实跑
+  **RED** 已登记。
+- 门禁：build 0 警告；test 1246 lib + 1 rdv；claim 322/324；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

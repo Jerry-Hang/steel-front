@@ -243,6 +243,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
   - ✅ 74（2027-01-01）：工程基准目录变化后重扫实时资产面板——`AssetBrowser` 新增
     `rescan_for_project_base`；`run_command` 在成功且 `project_base_dir` 变化时把
     `ctx.asset_browser` 重扫到新目录（保留每屏数；覆盖 project.save 换路径 / project.load / project.new）。
+  - ✅ 75（2027-01-01）：`asset.step` 回执带出执行后的过滤子串——实时面板写 `panel_filter=`，
+    无面板扫盘回退写 `filter=`，清过滤后两者都不带（过滤/清过滤在回执里可见）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`
