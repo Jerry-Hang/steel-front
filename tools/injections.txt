@@ -404,3 +404,5 @@ asset_browse_and_count_read_the_live_panel_list | src/engine/plugin.rs |        
 asset_panel_shows_and_reports_its_active_filter | src/engine/asset_browser.rs |         if let Some(f) = &self.filter { |         if let Some(f) = None::<&String> {
 # ── 2027-01-01 第 72 批（E3 布局：编辑器面板按宽度自适应缩放）──
 editor_ui_scale_fits_panels_in_narrow_windows | src/engine/editor.rs |     let by_w = screen_w / PANEL_W; |     let by_w = f32::INFINITY;
+# ── 2027-01-01 第 73 批（E3 AI 控制面：上报包加 tel.asset 面板状态行）──
+telemetry_reports_asset_panel_state | src/engine/aipc.rs |         if filtered { 1 } else { 0 } |         0

@@ -9546,3 +9546,22 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   改成 `let by_w = f32::INFINITY;` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1243 lib + 1 rdv；claim 319/321；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-01 第 73 批：E3 AI 控制面——上报包加 `tel.asset` 资产面板状态行
+
+- **缺口**：`tel.scene` 已能报场景树窗口（第 69 批），但 AIPC 读不到编辑器资产面板的当前屏/屏数/
+  条目数/选中下标/是否过滤；唯一读回执的 `asset.step 0 0` 在实时面板带过滤时会重扫并**清掉过滤**
+  ⇒ AI 没有只读入口看面板状态。
+- **改法**：
+  - `aipc::asset_telemetry_line(page, pages, total, sel, filtered) -> String` 产出
+    `tel.asset page=<0 起> pages=<屏数> total=<条目数> sel=<全局选中下标> filtered=0|1`；
+  - `app_update.rs` 在 `if self.aipc.is_some()` 的上报块里，`frame.format()` 之后、`tel.pick` 之前
+    按 `self.asset_browser.as_ref()` 追加该行（无面板不追加；过滤子串仍由 `asset.count` 的
+    `panel_filter=` 或 `asset.browse` 读）；
+  - 模块文档的 `TEL` 行清单补上 `tel.asset`。
+- **判据** `telemetry_reports_asset_panel_state`：两次精确字符串断言（filtered=1/0）、行首为
+  `tel.asset ` 且其余 token 都是 `key=value`；扫描 `app_update.rs` 确认 `asset_telemetry_line(`
+  与 `if let Some(b) = self.asset_browser.as_ref()` 已接线。注入把 `asset_telemetry_line` 里的
+  `if filtered { 1 } else { 0 }` 改成 `0` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1244 lib + 1 rdv；claim 320/322；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

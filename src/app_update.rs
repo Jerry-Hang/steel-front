@@ -343,6 +343,18 @@ impl GameApp {
                 sel_row,
             };
             let mut payload = frame.format();
+            // 第 73 批（E3 AI 控制面）：编辑器资产面板存在时追加 `tel.asset`（当前屏/屏数/总数/
+            // 选中下标/是否过滤）；AI 读面板状态不必经 `asset.step` 这类会改过滤的写入口。
+            if let Some(b) = self.asset_browser.as_ref() {
+                payload.push('\n');
+                payload.push_str(&crate::engine::aipc::asset_telemetry_line(
+                    b.page(),
+                    b.page_count(),
+                    b.len(),
+                    b.selected_index(),
+                    b.has_filter(),
+                ));
+            }
             if let Some(lp) = &self.last_pick_tel {
                 payload.push('\n');
                 payload.push_str(lp);

@@ -6,7 +6,7 @@
 //! 1. **命令**：`CMD <名字> [参数...]` —— 走的就是 `PluginRegistry::run_command`，
 //!    **与编辑器按钮是同一张表、同一个函数**（铁律 4：人能做的 AI 也能做，反之亦然）；
 //! 2. **上报**：`SUB` 之后每 `TELEMETRY_PERIOD` 秒推**最新一包**上报；一包可有多行
-//!    （`TEL tel.frame ...` / `TEL tel.scene ...` / `TEL tel.pick ...`，每行空格分隔的 `key=value`）。
+//!    （`TEL tel.frame ...` / `TEL tel.scene ...` / `TEL tel.asset ...` / `TEL tel.pick ...`，每行空格分隔的 `key=value`）。
 //!    一个包 = 一份**当前状态快照**（不是增量事件）：`tel.pick` 是最近一次 `pick.at` 的命中结果；
 //! 3. **自描述**：连上立刻发 `HELLO`，含协议版本与命令条数 —— AI 不需要预先知道能力清单。
 //!
@@ -250,6 +250,23 @@ impl TelemetryFrame {
             sel_row,
         )
     }
+}
+
+/// 第 73 批（E3 AI 控制面）：资产面板状态行 `tel.asset`（面板存在时随上报包追加）。
+///
+/// 字段：`page=<当前屏，从 0 起>`、`pages=<屏数>`、`total=<当前列表条目数>`、`sel=<全局选中下标>`、
+/// `filtered=0|1`（过滤子串本身可由 `asset.count` 的 `panel_filter=` 读）。
+pub fn asset_telemetry_line(
+    page: usize,
+    pages: usize,
+    total: usize,
+    sel: usize,
+    filtered: bool,
+) -> String {
+    format!(
+        "tel.asset page={page} pages={pages} total={total} sel={sel} filtered={}",
+        if filtered { 1 } else { 0 }
+    )
 }
 
 /// `pick.at` 的 OK 回执（`picked #<i> t=<..>` / `picked none`）→ `tel.pick` 行；
@@ -977,6 +994,37 @@ mod tests {
         // 无选中 / 被过滤掉 ⇒ sel_row=-
         let g = TelemetryFrame { sel_row: None, ..f };
         assert!(g.format().contains("sel_row=-"), "sel_row 应为 -：{}", g.format());
+    }
+
+
+    /// 第 73 批（E3 AI 控制面）：资产面板状态行 `tel.asset`（面板存在时随上报包追加）：
+    /// page/pages/total/sel/filtered 五项，AI 不必用会清过滤的写入口去探面板状态。
+    ///
+    /// 反向验证：把 `aipc.rs` 里 `asset_telemetry_line` 的
+    /// `if filtered { 1 } else { 0 }` 改成 `0` ⇒ filtered=1 断言红。
+    #[test]
+    fn telemetry_reports_asset_panel_state() {
+        assert_eq!(
+            asset_telemetry_line(1, 3, 12, 5, true),
+            "tel.asset page=1 pages=3 total=12 sel=5 filtered=1"
+        );
+        assert_eq!(
+            asset_telemetry_line(0, 1, 0, 0, false),
+            "tel.asset page=0 pages=1 total=0 sel=0 filtered=0"
+        );
+        // 每一段仍是 key=value，行首 tel.asset
+        let line = asset_telemetry_line(2, 4, 30, 9, false);
+        assert!(line.starts_with("tel.asset "), "行首应为 tel.asset：{line}");
+        for tok in line.split_whitespace().skip(1) {
+            assert!(tok.contains('='), "不是 key=value：{tok:?} 于 {line}");
+        }
+        // app_update 的 AIPC 上报块真的接了这行（面板存在才追加）
+        let upd = include_str!("../app_update.rs");
+        assert!(
+            upd.contains("asset_telemetry_line(")
+                && upd.contains("if let Some(b) = self.asset_browser.as_ref()"),
+            "上报块没接 tel.asset"
+        );
     }
 
 
