@@ -210,6 +210,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     `reveal_tree_selection`）；点树 / 视口拖拽点选 / 烘焙新实体也改走统一跟随（滚树 + 取消编辑）。
   - ✅ 60（2026-12-29）：五档预设分辨率 × 三态面板边界回归判据（树/检视块/按钮/资产面板互不覆盖、
     不越出屏幕；含 1 条插件行；注入 RED 已登记）。
+  - ✅ 61（2026-12-29）：过滤口径变化后滚动跟随当前选中（`scroll_tree_to_selection`；
+    F 键与 AIPC/帧/PLUGIN_CMD 三条写回路径在 filter 变化时调用；选中没变、行号会变）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

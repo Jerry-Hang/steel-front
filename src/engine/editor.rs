@@ -3078,4 +3078,48 @@ mod tests {
         }
     }
 
+    /// 第 61 批（E3）：过滤口径变化（F 键 / AIPC editor.filter）后也要把当前选中滚进窗口
+    /// （选中没变、行号变了；旧实现只在选中变化时滚）。
+    ///
+    /// 反向验证：把 `app_events.rs` 里 F 过滤分支的
+    /// `self.scroll_tree_to_selection(); // F-filter-reveal` 改成 `// scroll removed` ⇒ 断言红。
+    #[test]
+    fn tree_scroll_follows_selection_after_filter_change() {
+        let mut s = Scene::new();
+        let a = s.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        for _ in 0..(MAX_ROWS + 8) {
+            s.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        }
+        let b = s.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        s.set_readonly(a, true).unwrap();
+        let rows_all = tree_rows(&s, TreeFilter::All);
+        let rows_edit = tree_rows(&s, TreeFilter::Editable);
+        assert!(rows_all.len() > rows_edit.len(), "All 必须多出只读实体");
+        assert!(rows_edit.len() > MAX_ROWS, "夹具要溢出窗口");
+        let off_edit = reveal_tree_selection(0, &rows_edit, Some(b), MAX_ROWS);
+        assert_eq!(off_edit, rows_edit.len() - MAX_ROWS);
+        let off_all = reveal_tree_selection(off_edit, &rows_all, Some(b), MAX_ROWS);
+        assert_eq!(
+            off_all,
+            rows_all.len() - MAX_ROWS,
+            "切到 All 后应滚到新的末尾位置"
+        );
+        let ev = include_str!("../app_events.rs");
+        assert!(
+            ev.contains("self.scroll_tree_to_selection(); // F-filter-reveal"),
+            "F 键切过滤后没重新滚动"
+        );
+        let upd = include_str!("../app_update.rs");
+        assert!(
+            upd.matches("if self.tree_filter != prev_tree_filter {")
+                .count()
+                >= 3,
+            "AIPC/帧/PLUGIN_CMD 三条写回路径都要在过滤变化后重滚"
+        );
+        assert!(
+            upd.contains("pub(crate) fn scroll_tree_to_selection(&mut self)"),
+            "缺少不依赖选中变化的滚动入口"
+        );
+    }
+
 }

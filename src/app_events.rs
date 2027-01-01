@@ -800,6 +800,8 @@ impl GameApp {
                         }
                         Some(KeyAction::CycleFilter) => {
                             self.tree_filter = self.tree_filter.next();
+                            // 第 61 批：过滤口径变了行号会变，选中没变也要把当前选中滚进窗口。
+                            self.scroll_tree_to_selection(); // F-filter-reveal
                             log::info!("编辑器: 场景树过滤 = {}", self.tree_filter.name());
                             return;
                         }

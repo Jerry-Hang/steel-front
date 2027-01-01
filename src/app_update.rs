@@ -52,6 +52,12 @@ impl GameApp {
         // Enter 也不会提交到新选中上——commit_target 是第二道保险）。
         self.inspector_edit
             .cancel_if_selection_changed(prev_selection, self.selection);
+        self.scroll_tree_to_selection();
+    }
+
+    /// 第 61 批（E3）：把当前选中滚进树窗口（**不要求选中变化**——过滤口径换了行号会变，
+    /// 旧实现只在选中变化时滚，F 键切换过滤 / AIPC `editor.filter` 后高亮行可能跑到窗口外）。
+    pub(crate) fn scroll_tree_to_selection(&mut self) {
         let Some(id) = self.selection else {
             return;
         };
@@ -141,6 +147,7 @@ impl GameApp {
             let active_map = self.game.map_path().map(str::to_string);
             let selections = self.selections.clone();
             let prev_selection = self.selection;
+            let prev_tree_filter = self.tree_filter;
             let mut ctx =
                 crate::engine::plugin::PluginCtx::new(&mut self.game.scene, &mut self.undo, time, dt);
             ctx.selection = self.selection;
@@ -175,6 +182,9 @@ impl GameApp {
                 self.prop_map_gen = u64::MAX;
             }
             self.reveal_tree_selection(prev_selection);
+            if self.tree_filter != prev_tree_filter {
+                self.scroll_tree_to_selection();
+            }
             self.apply_bake_requests(bakes);
             self.apply_reload_requests(reloads);
             self.apply_focus(focus);
@@ -196,6 +206,7 @@ impl GameApp {
         let mut pending_shot = None;
         let mut pending_wave = None;
         let prev_selection = self.selection;
+        let prev_tree_filter = self.tree_filter;
         if let Some(aipc) = self.aipc.as_mut() {
             // 先把要用的标量取出来（都是 Copy），避免同时借 `game` 的两块。
             let time = self.game.time;
@@ -310,6 +321,9 @@ impl GameApp {
             aipc.push_telemetry(payload);
         }
         self.reveal_tree_selection(prev_selection);
+        if self.tree_filter != prev_tree_filter {
+            self.scroll_tree_to_selection();
+        }
         self.apply_bake_requests(pending_bakes);
         self.apply_reload_requests(pending_reloads);
         self.apply_focus(pending_focus);
@@ -336,6 +350,7 @@ impl GameApp {
                 let active_map = self.game.map_path().map(str::to_string);
                 let selections = self.selections.clone();
                 let prev_selection = self.selection;
+                let prev_tree_filter = self.tree_filter;
                 let (npc_states, soldier_clips) = Self::snapshot_npc_anim_inputs(&self.game);
                 let anim_clock = self.anim_clock;
                 let mut ctx =
@@ -386,6 +401,9 @@ impl GameApp {
                     self.prop_map_gen = u64::MAX;
                 }
                 self.reveal_tree_selection(prev_selection);
+                if self.tree_filter != prev_tree_filter {
+                    self.scroll_tree_to_selection();
+                }
                 self.apply_bake_requests(bakes);
                 self.apply_reload_requests(reloads);
                 self.apply_focus(focus);

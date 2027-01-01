@@ -9342,3 +9342,20 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
 - **验证**：`cargo build --release` 0 警告；`cargo test --release` 1225 passed + 4 ignored（+rdv 1）；测试编译 0 警告；
   六道闸门全过（judge_audit / inject_check / spv_check / cjk_cover_check / repo_consistency / commit_guard）；
   全仓敏感模式复扫：个人路径 / 主机地址 / 个人邮箱 0 命中（仅保留许可证联系邮箱与 ALSA 公共邮件列表链接）。
+### 2026-12-29 第 61 批：E3 工具化——过滤口径变化后也滚动跟随当前选中
+
+- **缺陷**：`reveal_tree_selection` 在选中不变时直接返回；但 F 键 / AIPC `editor.filter` 切换过滤后
+  可见行集合变了、同一选中的行号也变了，`tree_scroll` 不会跟 ⇒ 高亮行可能跑到窗口外（切到 All 时
+  只读镜像还会改变行号偏移）。
+- **改法**：
+  - `GameApp::scroll_tree_to_selection()`：不要求选中变化，取 `editor_tree_visible_rows()` 与
+    `tree_rows(scene, tree_filter)` 调 `editor::reveal_tree_selection` 滚到当前选中；
+  - `reveal_tree_selection(prev)` 末尾改调它（选中变化路径行为不变）；
+  - F 键过滤分支（app_events.rs）调用 `scroll_tree_to_selection()`；
+  - app_update.rs 三条写回路径（插件帧 / AIPC `pump` / RV3D_PLUGIN_CMD）各记 `prev_tree_filter`，
+    写回后 `if self.tree_filter != prev_tree_filter { self.scroll_tree_to_selection(); }`。
+- **判据** `tree_scroll_follows_selection_after_filter_change`：Editable 下选中末尾行 → 切 All 后
+  `reveal_tree_selection` 给出新的末尾偏移；扫描 app_events.rs 的 F 分支调用与 app_update.rs
+  三处 `if self.tree_filter != prev_tree_filter {`。注入把 F 分支调用改成注释实跑 **RED** 已登记。
+- 门禁（rebase 到 3df2cc1 之后）：build 0 警告；test 1232 lib + 1 rdv；claim 308/310；
+  cjk / commit_guard / judge_audit(+self-test) / spv_check 通过；AGENTS 64,470 B。
