@@ -116,6 +116,11 @@ impl AssetBrowser {
         self.filter.is_some()
     }
 
+    /// 当前过滤子串（`None` = 未过滤；第 71 批：面板表头与资产命令回执要如实报出）。
+    pub fn filter(&self) -> Option<&str> {
+        self.filter.as_deref()
+    }
+
     /// 选中指定**全局下标**并让屏跟随（点击面板条目用；越界返回 false 且不改状态）。
     ///
     /// `>` 标记与 `selected()` 都读 `selected` ⇒ 点击后不写回就会出现
@@ -196,6 +201,19 @@ impl AssetBrowser {
             self.page_count(),
             self.entries.len()
         );
+        // 第 71 批（E3 资产管线）：列表带过滤时把过滤子串挂在表头上 —— 否则被过滤后的
+        // 少量条目会被当成「工程里就这些」。放不下就退回不带标记的表头（不许画到面板外）。
+        if let Some(f) = &self.filter {
+            let tagged = format!(
+                "资产[{f}] {}/{} 屏 共{}",
+                self.page + 1,
+                self.page_count(),
+                self.entries.len()
+            );
+            if crate::ui::text_width(&tagged, 2.0) <= crate::engine::editor::ASSET_PANEL_INNER_W {
+                head = tagged;
+            }
+        }
         let with_hint = format!("{head} PgUp/Dn");
         if crate::ui::text_width(&with_hint, 2.0)
             <= crate::engine::editor::ASSET_PANEL_INNER_W

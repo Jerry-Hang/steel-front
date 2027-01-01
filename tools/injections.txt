@@ -400,3 +400,5 @@ scene_select_many_none_clears_the_selection | src/engine/plugin.rs |            
 telemetry_reports_editor_tree_window | src/engine/aipc.rs |             self.rows, |             0usize,
 # ── 2026-12-29 第 70 批（E3 资产管线：asset.browse/count 读实时面板列表）──
 asset_browse_and_count_read_the_live_panel_list | src/engine/plugin.rs |                 Some(live) => live.filtered(filter), |                 Some(live) => live.filtered("no_such_asset_zzz"),
+# ── 2027-01-01 第 71 批（E3 资产管线：资产面板表头与回执带出过滤子串）──
+asset_panel_shows_and_reports_its_active_filter | src/engine/asset_browser.rs |         if let Some(f) = &self.filter { |         if let Some(f) = None::<&String> {

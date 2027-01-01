@@ -1442,6 +1442,10 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             if let Some(sel) = b.selected() {
                 out.push_str(&format!(" ; selected={}", sel.path));
             }
+            // 第 71 批：实时面板正带过滤时把子串报出来（AI 才知道这份列表是子集）。
+            if let Some(f) = ctx.asset_browser.as_deref().and_then(|b| b.filter()) {
+                out.push_str(&format!(" ; panel_filter={f}"));
+            }
             if !raw_filter.is_empty() {
                 out.push_str(&format!(" ; filter={raw_filter}"));
             }
@@ -1465,11 +1469,14 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
                         .filtered(filter)
                 }
             };
-            let suffix = if filter.is_empty() {
-                String::new()
-            } else {
-                format!(" filter={filter}")
-            };
+            // 第 71 批：回执同样报出面板当前过滤子串（`panel_filter=`），与 `asset.browse` 一致。
+            let mut suffix = String::new();
+            if let Some(f) = ctx.asset_browser.as_deref().and_then(|b| b.filter()) {
+                suffix.push_str(&format!(" panel_filter={f}"));
+            }
+            if !filter.is_empty() {
+                suffix.push_str(&format!(" filter={filter}"));
+            }
             Ok(format!(
                 "assets={} pages={} empty={}{suffix}",
                 b.len(),
@@ -7433,6 +7440,58 @@ mod tests {
             !disk.contains("live_only70"),
             "无面板不该出现面板专属条目：{disk}"
         );
+    }
+
+
+    /// 第 71 批（E3 资产管线）：实时面板带过滤时，面板表头与 `asset.browse` / `asset.count`
+    /// 回执都带出当前过滤子串（过滤后的少量条目不再被当成「工程里就这些」）。
+    ///
+    /// 反向验证：把 `asset_browser.rs` 里 `if let Some(f) = &self.filter {`
+    /// 改成 `if let Some(f) = None::<&String> {` ⇒ 表头过滤标记断言红。
+    #[test]
+    fn asset_panel_shows_and_reports_its_active_filter() {
+        use crate::engine::asset_browser::AssetBrowser;
+        let paths: Vec<String> = (0..9).map(|i| format!("assets/props/m{i:02}.glb")).collect();
+        let b = AssetBrowser::from_paths(paths.clone(), 4).filtered("m08");
+        let head = &b.panel_lines()[0];
+        assert!(head.contains("[m08]"), "过滤中的面板表头应标出过滤子串：{head}");
+        assert!(head.contains("1/1 屏"), "表头仍要带屏码：{head}");
+        assert!(
+            crate::ui::text_width(head, 2.0) <= crate::engine::editor::ASSET_PANEL_INNER_W,
+            "带过滤的表头越出面板内容区：{head}"
+        );
+        // 未过滤：不带过滤标记（旧表头不变）
+        let plain = AssetBrowser::from_paths(paths.clone(), 4);
+        assert!(
+            !plain.panel_lines()[0].contains('['),
+            "未过滤不该带过滤标记：{}",
+            plain.panel_lines()[0]
+        );
+        // 面板过滤的实时列表：命令回执也带 panel_filter=
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(8);
+        let mut live = AssetBrowser::from_paths(paths, 4).filtered("m08");
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.asset_browser = Some(&mut live);
+            let c = reg
+                .run_command("asset.count", &[], &mut ctx)
+                .expect("asset.count 应成功");
+            assert!(
+                c.contains("assets=1") && c.contains("panel_filter=m08"),
+                "count 应报面板过滤：{c}"
+            );
+            let br = reg
+                .run_command("asset.browse", &["0", "8"], &mut ctx)
+                .expect("asset.browse 应成功");
+            assert!(
+                br.contains("panel_filter=m08") && br.contains("m08"),
+                "browse 应报面板过滤：{br}"
+            );
+        }
+        assert_eq!(live.len(), 1, "只读命令不该改面板过滤列表");
     }
 
 

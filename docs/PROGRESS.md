@@ -9511,3 +9511,22 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1241 lib + 1 rdv；claim 317/319；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-01 第 71 批：E3 资产管线——资产面板表头与回执带出过滤子串
+
+- **缺口**：`asset.step ... <过滤子串>` 会把实时资产面板过滤成子集，但表头仍只写
+  「资产 1/1 屏 共1」——用户会以为工程里就这些；`asset.browse` / `asset.count` 也只回显本次参数的
+  `filter=`，读不到面板当前正带着的过滤。
+- **改法**：
+  - `AssetBrowser::filter() -> Option<&str>` 暴露当前过滤子串；
+  - `panel_lines`：非空且带过滤时表头改 `资产[<子串>] <页>/<页数> 屏 共<N>`，宽度按
+    `text_width(..., 2.0) <= ASSET_PANEL_INNER_W` 把关，放不下退回旧表头（不越出面板）；
+    空结果分支原本就显示「资产：无匹配（<子串>）」不变；
+  - `asset.browse` / `asset.count`：`ctx.asset_browser` 带过滤时回执追加 `panel_filter=<子串>`
+    （`asset.count` 的 `filter=` 仍只回显本次参数，二者独立）。
+- **判据** `asset_panel_shows_and_reports_its_active_filter`：过滤后表头含 `[m08]` 与 `1/1 屏`
+  且不越出内容区；未过滤表头不含 `[`；实时面板过滤状态下的 `asset.count` 回 `assets=1` +
+  `panel_filter=m08`、`asset.browse 0 8` 回 `panel_filter=m08` 且含 m08；只读命令不改面板列表。
+  注入把 `if let Some(f) = &self.filter {` 改成 `if let Some(f) = None::<&String> {` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1242 lib + 1 rdv；claim 318/320；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。
