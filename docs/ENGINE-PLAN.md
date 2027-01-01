@@ -229,6 +229,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     `gizmo=translate|rotate|scale` 两字段（配合第 66 批无参循环切换，AI 改完可从上报确认当前状态）。
   - ✅ 68（2026-12-29）：AIPC 清空选中——`scene.select_many none|clear|-1`（编辑器点空白清选的
     命令面；清空后 selection/selections 都为空，`scene.dump` 的 selected=-）。
+  - ✅ 69（2026-12-29）：上报 `tel.scene` 带场景树窗口三字段 `scroll=`（窗口首行）/ `rows=`（可见行数）/
+    `sel_row=`（主选中在过滤树里的行号，无/被过滤 ⇒ `-`）；上报改到选中/过滤滚动跟随之后发（同帧一致）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

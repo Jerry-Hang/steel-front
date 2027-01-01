@@ -396,3 +396,5 @@ editor_filter_and_gizmo_mode_toggle_without_arguments | src/engine/plugin.rs |  
 telemetry_reports_tree_filter_and_gizmo_mode | src/engine/aipc.rs |             self.gizmo, |             "bogus",
 # ── 2026-12-29 第 68 批（E3 场景树操作：scene.select_many none/clear/-1 清空选中）──
 scene_select_many_none_clears_the_selection | src/engine/plugin.rs |                 return Ok("selection cleared".to_string()); |                 return Ok("selection nothing".to_string());
+# ── 2026-12-29 第 69 批（E3 AI 控制面：上报 tel.scene 带场景树窗口 scroll/rows/sel_row）──
+telemetry_reports_editor_tree_window | src/engine/aipc.rs |             self.rows, |             0usize,

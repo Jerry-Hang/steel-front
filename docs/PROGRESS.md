@@ -9472,3 +9472,22 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   注入把 `return Ok("selection cleared".to_string());` 改成 `"selection nothing"` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1239 lib + 1 rdv；claim 315/317；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2026-12-29 第 69 批：E3 AI 控制面——上报 `tel.scene` 带场景树窗口 `scroll=` / `rows=` / `sel_row=`
+
+- **缺口**：第 66 批起 AI 能切过滤 / 选实体，但上报里读不到场景树当前滚动偏移与可见行数
+  ⇒ AI 无法判断主选中是否落在可见窗口内（`scroll <= sel_row < scroll + rows`），也不知道
+  极小窗口下树是否隐藏（`rows=0`）。
+- **改法**：
+  - `TelemetryFrame` 增 `scroll: usize`、`rows: usize`、`sel_row: Option<usize>`；
+    `format()` 在 `tel.scene` 末尾追加 ` scroll={} rows={} sel_row={}`（`sel_row` 为 `#<行号>` 或 `-`）；
+  - `app_update.rs`：上报构造从 `aipc` 块内挪到 `reveal_tree_selection` / `scroll_tree_to_selection`
+    **之后**（`if self.aipc.is_some()` 门控，无 AIPC 不额外扫描），`rows` = `editor_tree_visible_rows()`、
+    `scroll` = `clamp_scroll_n(tree_scroll, rows.len(), rows)`、`sel_row` = 主选中在 `tree_rows` 的下标；
+    `pick_tel` 提成块外局部，`pick.at` 回执仍合并进上报。
+- **判据** `telemetry_reports_editor_tree_window`：`scroll=2 rows=10 sel_row=#4` 出现在输出；
+  `sel_row=None` ⇒ `sel_row=-`；既有 `telemetry_frame_format_is_machine_readable` 期望串同步追加三项，
+  第 67 批 `telemetry_reports_tree_filter_and_gizmo_mode` 的构造补齐新字段。注入把 format 参数
+  `self.rows,` 改成 `0usize,` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1240 lib + 1 rdv；claim 316/318；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

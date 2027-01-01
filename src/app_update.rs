@@ -208,6 +208,8 @@ impl GameApp {
         let mut pending_wave = None;
         let prev_selection = self.selection;
         let prev_tree_filter = self.tree_filter;
+        // 第 69 批：pick 回执行挪到 `aipc` 块外再合并进上报包（上报改到滚动状态更新之后发）。
+        let mut pick_tel: Option<String> = None;
         if let Some(aipc) = self.aipc.as_mut() {
             // 先把要用的标量取出来（都是 Copy），避免同时借 `game` 的两块。
             let time = self.game.time;
@@ -252,7 +254,6 @@ impl GameApp {
             } else {
                 None
             };
-            let mut pick_tel: Option<String> = None;
             aipc.pump(|name, args| {
                 let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
                 let r = plugins.run_command(name, &argv, &mut ctx);
@@ -287,8 +288,26 @@ impl GameApp {
             if let Some(t) = pick_tel {
                 self.last_pick_tel = Some(t);
             }
-            // 上报：多行上报包（一个包 = 一份当前状态；每行 `tel.<类型> key=value ...`）。
-            // `tel.scene` 的 `world=` 与 `RV3D_SCENE_DIAG` 同源同义（玩家实体世界矩阵平移）。
+        }
+        self.reveal_tree_selection(prev_selection);
+        if self.tree_filter != prev_tree_filter {
+            self.scroll_tree_to_selection();
+        }
+        // 上报：多行上报包（一个包 = 一份当前状态；每行 `tel.<类型> key=value ...`）。
+        // `tel.scene` 的 `world=` 与 `RV3D_SCENE_DIAG` 同源同义（玩家实体世界矩阵平移）。
+        // 第 69 批：改到选中/过滤的滚动跟随**之后**发，带 `scroll=`/`rows=`/`sel_row=`（树窗口）。
+        if self.aipc.is_some() {
+            let tree_visible = self.editor_tree_visible_rows();
+            let rows_now =
+                crate::engine::editor::tree_rows(self.game.scene(), self.tree_filter);
+            let scroll_now = crate::engine::editor::clamp_scroll_n(
+                self.tree_scroll,
+                rows_now.len(),
+                tree_visible,
+            );
+            let sel_row = self
+                .selection
+                .and_then(|id| rows_now.iter().position(|&r| r == id));
             let e = self.game.player_entity();
             let world = self
                 .game
@@ -304,7 +323,7 @@ impl GameApp {
                 fps: self.last_fps as f32,
                 frame_us: self.frame_dt_us,
                 sim_time: self.game.time,
-                edit_mode,
+                edit_mode: self.mode.is_edit(),
                 sim_paused: self.sim.paused,
                 time_scale: self.sim.time_scale,
                 entities: self.game.scene().len(),
@@ -315,17 +334,18 @@ impl GameApp {
                 player_world: [world.x, world.y, world.z],
                 filter: self.tree_filter.name(),
                 gizmo: self.gizmo_mode.name(),
+                scroll: scroll_now,
+                rows: tree_visible,
+                sel_row,
             };
             let mut payload = frame.format();
             if let Some(lp) = &self.last_pick_tel {
                 payload.push('\n');
                 payload.push_str(lp);
             }
-            aipc.push_telemetry(payload);
-        }
-        self.reveal_tree_selection(prev_selection);
-        if self.tree_filter != prev_tree_filter {
-            self.scroll_tree_to_selection();
+            if let Some(aipc) = self.aipc.as_mut() {
+                aipc.push_telemetry(payload);
+            }
         }
         self.apply_bake_requests(pending_bakes);
         self.apply_reload_requests(pending_reloads);

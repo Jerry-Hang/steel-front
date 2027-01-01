@@ -184,10 +184,12 @@ pub fn telemetry_payload_lines(payload: &str) -> Vec<&str> {
 /// 行格式（判据 `telemetry_frame_format_is_machine_readable`）：
 /// ```text
 /// tel.frame fps=143.2 frame_us=6980 t=12.34 mode=play sim=running scale=1.00
-/// tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00) filter=editable gizmo=translate
+/// tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00) filter=editable gizmo=translate scroll=0 rows=12 sel_row=#0
 /// ```
 /// `mode=edit|play`；`sim=paused|running`；`primary=#<场景序号>` 或 `-`（无选中）；
-/// `undo=<可撤销数>/<可重做数>`；`filter=all|editable`（场景树口径）；`gizmo=translate|rotate|scale`。
+/// `undo=<可撤销数>/<可重做数>`；`filter=all|editable`（场景树口径）；`gizmo=translate|rotate|scale`；
+/// `scroll=`/`rows=` 是场景树窗口首行与可见行数，`sel_row=` 是主选中在当前过滤树行里的行号
+/// （无选中或被过滤掉 ⇒ `-`）。
 #[derive(Debug, Clone, Copy)]
 pub struct TelemetryFrame {
     pub fps: f32,
@@ -206,6 +208,12 @@ pub struct TelemetryFrame {
     pub filter: &'static str,
     /// gizmo 模式（`translate` / `rotate` / `scale`；第 67 批，配合 `gizmo.mode` 无参切换）。
     pub gizmo: &'static str,
+    /// 场景树窗口首行偏移（按可见行数夹取；第 69 批）。
+    pub scroll: usize,
+    /// 场景树可见行数（0 = 窗口放不下、树隐藏；第 69 批）。
+    pub rows: usize,
+    /// 主选中在当前过滤树行里的行号（无选中或被过滤掉 ⇒ `None`，上报 `-`；第 69 批）。
+    pub sel_row: Option<usize>,
 }
 
 impl TelemetryFrame {
@@ -214,9 +222,13 @@ impl TelemetryFrame {
             Some(i) => format!("#{i}"),
             None => "-".to_string(),
         };
+        let sel_row = match self.sel_row {
+            Some(i) => format!("#{i}"),
+            None => "-".to_string(),
+        };
         format!(
             "tel.frame fps={:.1} frame_us={} t={:.2} mode={} sim={} scale={:.2}\n\
-             tel.scene entities={} sel={} primary={} undo={}/{} world=({:.2},{:.2},{:.2}) filter={} gizmo={}",
+             tel.scene entities={} sel={} primary={} undo={}/{} world=({:.2},{:.2},{:.2}) filter={} gizmo={} scroll={} rows={} sel_row={}",
             self.fps,
             self.frame_us,
             self.sim_time,
@@ -233,6 +245,9 @@ impl TelemetryFrame {
             self.player_world[2],
             self.filter,
             self.gizmo,
+            self.scroll,
+            self.rows,
+            sel_row,
         )
     }
 }
@@ -819,6 +834,9 @@ mod tests {
             player_world: [62.0, 0.0, -134.0],
             filter: "editable",
             gizmo: "translate",
+            scroll: 0,
+            rows: 12,
+            sel_row: Some(0),
         };
         let text = f.format();
         let lines: Vec<&str> = text.lines().collect();
@@ -829,7 +847,7 @@ mod tests {
         );
         assert_eq!(
             lines[1],
-            "tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00) filter=editable gizmo=translate"
+            "tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00) filter=editable gizmo=translate scroll=0 rows=12 sel_row=#0"
         );
         for l in &lines {
             let mut toks = l.split_whitespace();
@@ -916,10 +934,50 @@ mod tests {
             player_world: [0.0, 0.0, 0.0],
             filter: "all",
             gizmo: "rotate",
+            scroll: 0,
+            rows: 8,
+            sel_row: Some(1),
         };
         let text = f.format();
         assert!(text.contains("filter=all"), "缺少 filter 字段：{text}");
         assert!(text.contains("gizmo=rotate"), "缺少 gizmo 字段：{text}");
     }
+
+    /// 第 69 批（E3 AI 控制面）：上报 `tel.scene` 带场景树窗口 `scroll=` / `rows=` / `sel_row=`，
+    /// AI 据此判断主选中是否在当前可见行区间（`scroll <= sel_row < scroll + rows`）。
+    ///
+    /// 反向验证：把 `aipc.rs` 里 format 参数的 `self.rows,` 改成 `0usize,`
+    /// ⇒ 断言红。
+    #[test]
+    fn telemetry_reports_editor_tree_window() {
+        let f = TelemetryFrame {
+            fps: 60.0,
+            frame_us: 16666,
+            sim_time: 1.0,
+            edit_mode: true,
+            sim_paused: false,
+            time_scale: 1.0,
+            entities: 3,
+            selected: 1,
+            primary: Some(1),
+            undo_past: 0,
+            undo_future: 0,
+            player_world: [0.0, 0.0, 0.0],
+            filter: "all",
+            gizmo: "rotate",
+            scroll: 2,
+            rows: 10,
+            sel_row: Some(4),
+        };
+        let text = f.format();
+        assert!(
+            text.contains("scroll=2 rows=10 sel_row=#4"),
+            "缺少树窗口字段：{text}"
+        );
+        // 无选中 / 被过滤掉 ⇒ sel_row=-
+        let g = TelemetryFrame { sel_row: None, ..f };
+        assert!(g.format().contains("sel_row=-"), "sel_row 应为 -：{}", g.format());
+    }
+
 
 }
