@@ -197,8 +197,10 @@ pub fn panel_quads_with_stats_and_rows(
     let can_edit_mat = primary
         .is_some_and(|id| scene.is_alive(id) && !scene.is_readonly(id));
     let total_lines = lines.len() + stat_lines.len();
-    let base_y = inspector_block_base_y(h, s, total_lines, primary.is_some(), can_edit_mat);
+    let raw_base_y = inspector_block_base_y(h, s, total_lines, primary.is_some(), can_edit_mat);
     let max_rows = tree_visible_rows(h, s, total_lines, primary.is_some(), can_edit_mat);
+    // 第 62 批（E3 布局）：小窗口放不下树行时树不画（不盖检视块/标题），检视块从树顶开始排。
+    let base_y = if max_rows == 0 { tree_rows_top(s) } else { raw_base_y };
     q.push(Quad::new(Rect::new(x, 0.0, w, h), BG));
     // 顶部标题
     let mut y = PAD * s;
@@ -235,7 +237,11 @@ pub fn panel_quads_with_stats_and_rows(
     // 🔴 行序来自 `tree_rows`（与命中判定同一份）
     let rows = tree_rows(scene, filter);
     let total = rows.len();
-    let win = tree_window_n(scroll, total, max_rows);
+    let win = if max_rows == 0 {
+        0..0
+    } else {
+        tree_window_n(scroll, total, max_rows)
+    };
     let first = win.start;
     let (wstart, wend) = (win.start, win.end);
     for id in rows[wstart..wend].iter().copied() {
@@ -279,7 +285,7 @@ pub fn panel_quads_with_stats_and_rows(
             &mut q,
         );
     }
-    if total > wend {
+    if max_rows > 0 && total > wend {
         crate::ui::render_text(
             &format!("↓ 下面还有 {} 个", total - wend),
             x + PAD * s,
@@ -547,7 +553,7 @@ pub fn tree_row_at(
         return None;
     }
     let row = row as usize;
-    if row >= rows.min(max_rows.max(1)) {
+    if row >= rows.min(max_rows) {
         return None;
     }
     Some(row)
@@ -596,7 +602,8 @@ pub fn inspector_block_base_y(
 }
 
 /// 场景树可见行数（第 56 批）：树顶到检视块顶之间能放下的行数，再让出 1 行给
-/// 「↓ 下面还有」提示；上限 `MAX_ROWS`，下限 1。绘制、命中、滚动都吃这一份。
+/// 「↓ 下面还有」提示；上限 `MAX_ROWS`。绘制、命中、滚动都吃这一份。
+/// 第 62 批：连 1 行 + 提示行都放不下（`fit < 2`）时返回 **0**（树不画、行点不中）。
 pub fn tree_visible_rows(
     screen_h: f32,
     ui_scale: f32,
@@ -609,8 +616,8 @@ pub fn tree_visible_rows(
     let base_y =
         inspector_block_base_y(screen_h, s, total_inspector_lines, has_selection, can_edit_mat);
     let fit = ((base_y - top) / (ROW_H * s)).floor();
-    let usable = (fit.max(1.0) as usize).saturating_sub(1).max(1);
-    usable.min(MAX_ROWS)
+    if fit < 2.0 { return 0; }
+    ((fit as usize) - 1).min(MAX_ROWS)
 }
 
 /// 光标是否落在资产面板矩形内（滚轮在资产面板上翻屏用；与点击/绘制共用 `asset_panel_rect`）。
@@ -3120,6 +3127,56 @@ mod tests {
             upd.contains("pub(crate) fn scroll_tree_to_selection(&mut self)"),
             "缺少不依赖选中变化的滚动入口"
         );
+    }
+
+    /// 第 62 批（E3 布局）：窗口高度连 1 行树 +「下面还有」提示都放不下时，树不画、行点不中，
+    /// 检视块从树顶开始排（不盖到树上、不越出屏幕上缘）。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `tree_visible_rows` 的 `if fit < 2.0 { return 0; }`
+    /// 改成 `if false { return 0; }` ⇒ 小窗口下仍返回 ≥1，断言红。
+    #[test]
+    fn tiny_window_hides_tree_rows_instead_of_overlapping_the_inspector() {
+        let mut s = Scene::new();
+        for _ in 0..20 {
+            s.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        }
+        let ids: Vec<_> = s.iter_alive().map(|(id, _)| id).collect();
+        let (sw, sh, scale) = (640.0f32, 360.0f32, 1.0f32);
+        let extra = ["sim paused x1.00".to_string()];
+        let total = inspector_lines_with_edit_and_extra(&s, Some(ids[1]), None, &extra).len() + 2;
+        assert_eq!(
+            tree_visible_rows(sh, scale, total, true, true),
+            0,
+            "360 高应放不下树行"
+        );
+        let top = tree_rows_top(scale);
+        let x = (sw - PANEL_W * scale) + PANEL_W * scale * 0.5;
+        assert_eq!(
+            tree_row_at(sw, sh, 20, 0, scale, x, top + 2.0),
+            None,
+            "没有可见行时树行不许被点中"
+        );
+        let q = panel_quads_with_stats_and_rows(
+            &s,
+            &[ids[1]],
+            TreeFilter::All,
+            0,
+            sw,
+            sh,
+            scale,
+            None,
+            None,
+            &extra,
+        );
+        assert!(
+            q.iter().all(|x| x.color != ROW_SEL),
+            "小窗口下不应画树行高亮"
+        );
+        assert!(
+            q.iter().all(|x| x.rect.y >= -0.5),
+            "小窗口下不许有 quad 越出屏幕上缘"
+        );
+        assert!(tree_visible_rows(720.0, 1.0, total, true, true) >= 1);
     }
 
 }

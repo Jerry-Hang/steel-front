@@ -212,6 +212,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     不越出屏幕；含 1 条插件行；注入 RED 已登记）。
   - ✅ 61（2026-12-29）：过滤口径变化后滚动跟随当前选中（`scroll_tree_to_selection`；
     F 键与 AIPC/帧/PLUGIN_CMD 三条写回路径在 filter 变化时调用；选中没变、行号会变）。
+  - ✅ 62（2026-12-29）：小窗口（如 640x360，ui_scale 被夹到 1）放不下 1 行树 + 「下面还有」
+    提示时隐藏树行（`tree_visible_rows` 返回 0、行点不中、检视块从树顶起排，不越出屏幕上缘）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

@@ -9359,3 +9359,20 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   三处 `if self.tree_filter != prev_tree_filter {`。注入把 F 分支调用改成注释实跑 **RED** 已登记。
 - 门禁（rebase 到 3df2cc1 之后）：build 0 警告；test 1232 lib + 1 rdv；claim 308/310；
   cjk / commit_guard / judge_audit(+self-test) / spv_check 通过；AGENTS 64,470 B。
+
+### 2026-12-29 第 62 批：E3 布局——小窗口放不下树行时隐藏场景树
+
+- **缺陷**：`ui_scale` 下限夹在 1.0（按 800 高设计）；窗口高度低于约 553 时可编辑选中的检视块顶
+  会跑到树顶以上，`tree_visible_rows` 仍硬保底 1 行 ⇒ 树行/「下面还有」与检视块、标题互相覆盖，
+  检视块甚至越出屏幕上缘。
+- **改法**（`editor.rs`）：
+  - `tree_visible_rows`：`fit = floor((检视块顶 - 树顶)/行高)`，`fit < 2`（放不下 1 行 + 提示行）
+    时返回 **0**；否则 `fit - 1`，上限 `MAX_ROWS`；
+  - `tree_row_at` 用 `rows.min(max_rows)`（`max_rows=0` ⇒ 任何行都不命中）；
+  - 面板绘制：`max_rows == 0` 时窗口为空、不画「↓ 下面还有」提示，检视块从 `tree_rows_top(s)` 起排。
+- **判据** `tiny_window_hides_tree_rows_instead_of_overlapping_the_inspector`：640x360（scale=1、
+  19 行检视块）→ `tree_visible_rows==0`、`tree_row_at(...,0,...)==None`、面板 quad 无 `ROW_SEL`
+  且无 quad 越出屏幕上缘；720p 仍 ≥1 行（与第 60 批一致）。注入 `if fit < 2.0 { return 0; }` →
+  `if false { return 0; }` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1233 lib + 1 rdv；claim 309/311；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。
