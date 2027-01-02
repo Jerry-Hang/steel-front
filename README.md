@@ -379,10 +379,11 @@ python tools\install_guns.py
 | 轨 | 适用对象 | 适用文件 | 费用 |
 |---|---|---|---|
 | **1. 开源** | 任何人、任何规模 | [`LICENSE`](./LICENSE)（AGPL-3.0 原文） | **永久免费** |
-| **2. 闭源 · 中小** | 组织**季度营收 < 人民币 3000 万元**（年化 1.2 亿） | [`LICENSE-EXCEPTION.md`](./LICENSE-EXCEPTION.md)（AGPL §7 **附加许可**：免除 §13 开源义务） | **免费，无需申请、无需联系** |
+| **2. 闭源 · 中小** | 组织**季度营收 < 人民币 3000 万元**（年化 1.2 亿） | [`LICENSE-EXCEPTION.md`](./LICENSE-EXCEPTION.md)（AGPL §7 **附加许可**：对合格中小组织豁免 §5(c)/§6/§13） | **免费，无需申请、无需联系** |
 | **3. 闭源 · 大型** | 组织**季度营收 ≥ 人民币 3000 万元**（年化 1.2 亿） | [`LICENSE-COMMERCIAL.md`](./LICENSE-COMMERCIAL.md)（另行签署） | **象征性年费** |
 
 - 个人开发者、学生、中小工作室可以直接闭源发布商业作品，无需付费或申请（第 2 轨是**书面、不可撤回**的授权）；
+- **季度营收达到或超过 3000 万元：第 2 轨不适用，默认按 AGPL-3.0 履行**（包括 §5(c)/§6/§13），或另行签署第 3 轨商业许可；
 - 大型公司更被鼓励走第 1 轨：把引擎侧改动开源比交象征性费用更有价值；第 3 轨是给无法开源团队的出口。
 
 | 文件 | 内容 |
@@ -487,12 +488,13 @@ One AGPL-3.0 core plus one AGPL §7 additional permission — pick one of three 
 | Track | Who | File | Cost |
 |---|---|---|---|
 | **1. Open source** | Anyone, any size | [`LICENSE`](./LICENSE) — GNU AGPL-3.0-or-later, verbatim | **Free, forever** |
-| **2. Closed source, small** | Quarterly revenue **below CNY 30M** (annualized CNY 120M) | [`LICENSE-EXCEPTION.md`](./LICENSE-EXCEPTION.md) — AGPL §7 additional permission, no source-disclosure duty | **Free, no application needed** |
+| **2. Closed source, small** | Quarterly revenue **below CNY 30M** (annualized CNY 120M) | [`LICENSE-EXCEPTION.md`](./LICENSE-EXCEPTION.md) — AGPL §7 additional permission relieving §5(c)/§6/§13 for qualifying organizations | **Free, no application needed** |
 | **3. Closed source, large** | Quarterly revenue **at or above CNY 30M** | [`LICENSE-COMMERCIAL.md`](./LICENSE-COMMERCIAL.md) — separate written licence | **Symbolic annual fee** |
 
 A solo developer or small studio can ship a closed-source game with the engine and owe nothing (Track 2 is a written, irrevocable grant).
-Large studios are invited to take Track 1 instead. Track 2 uses AGPL §7 *additional permissions* (relaxing terms); Track 3 is a separate grant
-and never narrows anyone else's AGPL rights.
+Large studios are invited to take Track 1 instead. At or above the quarterly revenue line the Track 2 permission does not apply:
+AGPL-3.0-or-later applies in full (including §5(c), §6 and §13) unless a separate commercial licence is signed.
+Track 2 uses AGPL §7 *additional permissions* (relaxing terms); Track 3 is a separate grant and never narrows anyone else's AGPL rights.
 
 **Before redistributing:** ship `LICENSE` (full AGPL text), `NOTICE`, `THIRD-PARTY-NOTICES.md` and
 `assets/fonts/OFL-NotoSansCJK.txt`; keep the CC BY attribution block in `docs/WEAPON-LICENCE-AUDIT.md` §4 for the 8 CC BY weapon models;

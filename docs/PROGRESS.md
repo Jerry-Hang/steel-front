@@ -9764,3 +9764,12 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   - AIPC 遥测字段补到现状：`tel.scene` 含 filter/gizmo/scroll/rows/sel_row/matched，`tel.asset` 含 page/per/pages/total/sel/filtered。
 - **删除过期/重复内容**：`player_y_untouched_by_collision` 的「5 条旧契约测试」提示（该测试已按 Y 感知契约重写）；旧的影子公式/行号引用；UR-10..UR-19 已结案细目与重复条目；不再抄 `docs/pitfalls` 的条目数（实际 lying-gates 45 条、索引仍写 42，总条目 165 对 162，属另一处未改的旧计数）；教训清单计数修正为 **45 条内容**（编号 1–47，23/35 并入）。
 - 门禁：build 0 警告；test 1256 lib + 1 rdv；claim 332/334；cjk / commit_guard / judge_audit(+self-test) / inject_check(--self-test) / spv_check / repo_consistency 全通过。
+
+### 2027-01-02 许可文本修订：小组织附加许可扩到 §5(c)/§6/§13（门槛不变）
+
+- 用户决定：仍以**季度营收 3000 万元（年化 1.2 亿）**为界；**低于**该线的组织可用 `LICENSE-EXCEPTION.md` 的 §7 附加许可，明确豁免 §5(c)（不要求整个组合作品按 AGPL 授权）、§6（闭源二进制不要求随附对应源码）、§13（网络服务不要求向远程用户提供源码）；**达到或高于**该线该附加许可不适用，默认 AGPL-3.0-or-later（含上述三节），除非另行签署商业许可。
+- `LICENSE-EXCEPTION.md`：前言与 §1 由「只放松 §13」改为 §5(c)/§6/§13；补「自己的游戏代码可以专有」「不必提供对应源码/Installation Information」；§2 明确越线不适用；§4 明确只豁免这三节，其他 AGPL 条件（§4 与 §5(a)(b)(d) 通知、§11 专利等）仍适用，第三方素材不重新许可；§6 记录本版扩权且不收回旧授权。
+- `LICENSE-COMMERCIAL.md`：§2 与 §5 同步明确 §5(c)/§6/§13，并补 CC BY 枪械。
+- `README.md` / `NOTICE`：中英三轨表与说明改为 §5(c)/§6/§13 豁免；明确越线默认 AGPL；NOTICE 目录补上 `LICENSE-EXCEPTION.md`。`THIRD-PARTY-NOTICES.md` 顶部从 dual-licensed 改为三轨描述。
+- 阈值与计量口径（季度/年化、集团合并、融资不算营收、跨线该财年不回落）**未改**；`LICENSE` 原文未改。
+- 未动第三方素材条款；另发现 `assets/props/tent.glb` 在 `THIRD-PARTY-NOTICES.md` §2b 标 CC-BY-SA 3.0，而 NOTICE/README 仍称下载素材全部 CC0，留待处理。

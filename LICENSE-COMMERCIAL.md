@@ -24,16 +24,19 @@ are not relying on anyone's goodwill.
 
 ## 2. What the commercial license adds
 
-- the §13 source-disclosure obligation does **not** apply to your product;
-- the engine may be modified and embedded in proprietary code, shipped on any
-  platform, as a service or as a binary;
+- the obligations of §5(c) (licensing the entire work under AGPL), §6
+  (conveying Corresponding Source with object code), and §13 (source offer for
+  remote network use) do **not** apply to your product;
+- the engine may be modified, combined with your own code, and embedded in
+  proprietary code, shipped on any platform, as a service or as a binary;
 - a grant that survives acquisition of your studio (transferable with the
   product, not the company).
 
 It does **not** add: exclusivity, trademark rights, warranty, support SLA, or
 ownership of copyright. Third-party material keeps its own terms
 ([`THIRD-PARTY-NOTICES.md`](./THIRD-PARTY-NOTICES.md)) — in practice a non-issue
-for the CC0 assets, the OFL glyph data, and the permissive Rust crates.
+for the CC0 assets, the CC BY weapon models, the OFL glyph data, and the
+permissive Rust crates.
 
 ---
 
@@ -90,8 +93,9 @@ GPL family actually supports:
 1. **relaxing** the license for small organizations ⇒ an *additional
    permission* ([`LICENSE-EXCEPTION.md`](./LICENSE-EXCEPTION.md)), which §7
    explicitly allows; and
-2. **selling** a separate license to parties who want out of §13 ⇒ a true dual
-   license (this file), which never narrows the AGPL granted to anyone else.
+2. **selling** a separate license to parties who want out of §5(c), §6 and §13
+   ⇒ a true dual license (this file), which never narrows the AGPL granted to
+   anyone else.
 
 Same business intent as before. Now it is enforceable, and a small developer can
 point to a document instead of trusting an intention.

@@ -1,8 +1,10 @@
 # Third-Party Notices, Asset Provenance, and Redistribution Checklist
 
-> **Where this file fits (2026-10-30).** The project is dual-licensed: the free
-> path is GNU AGPL-3.0 (verbatim text in [`LICENSE`](./LICENSE)), the optional
-> paid path is in [`LICENSE-COMMERCIAL.md`](./LICENSE-COMMERCIAL.md), and
+> **Where this file fits (2026-10-30).** The project uses a three-track licence:
+> the free open-source path is GNU AGPL-3.0 (verbatim text in
+> [`LICENSE`](./LICENSE)); the small-organization additional permission is in
+> [`LICENSE-EXCEPTION.md`](./LICENSE-EXCEPTION.md); the optional paid path is in
+> [`LICENSE-COMMERCIAL.md`](./LICENSE-COMMERCIAL.md); and
 > [`NOTICE`](./NOTICE) states which grant covers which paths. **This file is the
 > inventory behind those statements** — every "third-party" claim in `NOTICE`
 > points here, per item.
