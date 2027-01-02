@@ -398,7 +398,7 @@ python tools\install_guns.py
 
 1. **中文字模**：来自 **Noto Sans SC（SIL OFL 1.1）** 的裁剪点阵字模，OFL 全文随包（`assets/fonts/OFL-NotoSansCJK.txt`）；唯一义务是保留 OFL 文本与出处。
 2. **枪械模型**：仓库只保留 **8 件 CC BY** 模型（含 `ak12.glb`，作者与许可见 GLB `extras`）；再分发须保留 [`docs/WEAPON-LICENCE-AUDIT.md`](./docs/WEAPON-LICENCE-AUDIT.md) §4 署名段（CC BY 要求署名 + 注明修改）。其余武器使用 `engine/guns` 的程序化模型。
-3. **CC0 素材**（`assets/props/`、`assets/textures/` 与图集部分）：来自 Quaternius / Poly Haven / ambientCG，CC0 1.0，逐件来源见 `THIRD-PARTY-NOTICES.md` §2b。
+3. **CC0 素材**（`assets/props/`、`assets/textures/` 与图集部分）：来自 Quaternius / Poly Haven / ambientCG / OpenGameArt，CC0 1.0，逐件来源见 `THIRD-PARTY-NOTICES.md` §2b。
 4. **再分发清单**：`LICENSE`（AGPL 全文）+ `NOTICE` + `THIRD-PARTY-NOTICES.md` + `assets/fonts/OFL-NotoSansCJK.txt` 随包；附直接依赖许可证文本；打包后清点 `assets/guns/` 与 `assets/rt/`。
 
 ---
@@ -498,5 +498,5 @@ Track 2 uses AGPL §7 *additional permissions* (relaxing terms); Track 3 is a se
 
 **Before redistributing:** ship `LICENSE` (full AGPL text), `NOTICE`, `THIRD-PARTY-NOTICES.md` and
 `assets/fonts/OFL-NotoSansCJK.txt`; keep the CC BY attribution block in `docs/WEAPON-LICENCE-AUDIT.md` §4 for the 8 CC BY weapon models;
-the remaining weapons use procedural models from `engine/guns`. CC0 props/textures come from Quaternius / Poly Haven / ambientCG
+the remaining weapons use procedural models from `engine/guns`. CC0 props/textures come from Quaternius / Poly Haven / ambientCG / OpenGameArt
 (per-item provenance in `THIRD-PARTY-NOTICES.md` §2b). CJK glyphs are derived from Noto Sans SC (SIL OFL 1.1) — keep the OFL text and attribution.

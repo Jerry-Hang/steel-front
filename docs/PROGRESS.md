@@ -9773,3 +9773,11 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
 - `README.md` / `NOTICE`：中英三轨表与说明改为 §5(c)/§6/§13 豁免；明确越线默认 AGPL；NOTICE 目录补上 `LICENSE-EXCEPTION.md`。`THIRD-PARTY-NOTICES.md` 顶部从 dual-licensed 改为三轨描述。
 - 阈值与计量口径（季度/年化、集团合并、融资不算营收、跨线该财年不回落）**未改**；`LICENSE` 原文未改。
 - 未动第三方素材条款；另发现 `assets/props/tent.glb` 在 `THIRD-PARTY-NOTICES.md` §2b 标 CC-BY-SA 3.0，而 NOTICE/README 仍称下载素材全部 CC0，留待处理。
+
+### 2027-01-02 移除唯一 share-alike 资产：tent.glb（回退程序化帐篷）
+
+- **决定**：用户要求移除 `assets/props/tent.glb`（OpenGameArt “Tent 02”，CC-BY-SA 3.0），并在本地留分支备份。
+- **备份**：本地分支 `backup/tent-glb-cc-by-sa-3.0`（指向 `9cb424a`）保留原 31,360 B 文件，未推送远端。
+- **代码**：删除 `assets/props/tent.glb` 与 `src/engine/props.rs` 的 `tent` 契约行；`src/game/city.rs` 恢复 48e818b 之前的四级程序化帐篷（5.0/3.6 逐级收窄，`TENT_CAMO`），去掉 `has_asset` 分支。
+- **许可文档**：`THIRD-PARTY-NOTICES.md` 删 tent 行，并把下载 CC0 来源补上 OpenGameArt；`README.md` 中英 CC0 来源同样补 OpenGameArt。现在仓库下载素材全部 CC0、武器全部 CC BY，NOTICE/README 的“全 CC0”表述成立。
+- **验证**：build 0 警告；test 1256 lib + 1 rdv；无头编辑态 640x400 截图 403,978 B、0 错误；cjk / commit_guard / judge_audit(+self-test) / inject_check(--self-test) / spv_check 通过。
