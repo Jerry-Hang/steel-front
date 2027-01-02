@@ -9634,3 +9634,17 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   注入把解析行换成旧写法 `(raw.to_string(), global().read(raw)?)` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1248 lib + 1 rdv；claim 324/326；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-02 第 78 批：E3 AI 控制面——上报 `tel.scene` 追加 `matched=` 树总行数
+
+- **缺口**：第 69 批起 `tel.scene` 有 `scroll=`/`rows=`/`sel_row=`，但没有当前过滤口径下的
+  树总行数 ⇒ AI 无法判断窗口下面还剩多少行（`scroll + rows < matched`），算不出更下方还有选中/条目。
+- **改法**：`TelemetryFrame` 增 `matched: usize`；`format()` 在 `tel.scene` 末尾（`sel_row=` 之后）
+  追加 ` matched={}`；`app_update.rs` 构造时填 `matched: rows_now.len()`（与 `scroll`/`sel_row`
+  同一份 `tree_rows` 结果）。旧字段顺序不变。
+- **判据** `telemetry_reports_matched_tree_rows`：`scroll=4 rows=10 sel_row=#5 matched=17` 出现在
+  `format()` 输出且仍带 `filter=editable`；扫描 `app_update.rs` 确认 `matched: rows_now.len(),`
+  已接线。既有三条遥测判据的构造/期望串补齐字段。注入把 format 参数 `self.matched,` 改成
+  `0usize,` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1249 lib + 1 rdv；claim 325/327；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

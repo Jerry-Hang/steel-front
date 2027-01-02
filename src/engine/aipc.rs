@@ -184,12 +184,12 @@ pub fn telemetry_payload_lines(payload: &str) -> Vec<&str> {
 /// 行格式（判据 `telemetry_frame_format_is_machine_readable`）：
 /// ```text
 /// tel.frame fps=143.2 frame_us=6980 t=12.34 mode=play sim=running scale=1.00
-/// tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00) filter=editable gizmo=translate scroll=0 rows=12 sel_row=#0
+/// tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00) filter=editable gizmo=translate scroll=0 rows=12 sel_row=#0 matched=20
 /// ```
 /// `mode=edit|play`；`sim=paused|running`；`primary=#<场景序号>` 或 `-`（无选中）；
 /// `undo=<可撤销数>/<可重做数>`；`filter=all|editable`（场景树口径）；`gizmo=translate|rotate|scale`；
 /// `scroll=`/`rows=` 是场景树窗口首行与可见行数，`sel_row=` 是主选中在当前过滤树行里的行号
-/// （无选中或被过滤掉 ⇒ `-`）。
+/// （无选中或被过滤掉 ⇒ `-`），`matched=` 是当前过滤口径下的树行总数（第 78 批）。
 #[derive(Debug, Clone, Copy)]
 pub struct TelemetryFrame {
     pub fps: f32,
@@ -214,6 +214,8 @@ pub struct TelemetryFrame {
     pub rows: usize,
     /// 主选中在当前过滤树行里的行号（无选中或被过滤掉 ⇒ `None`，上报 `-`；第 69 批）。
     pub sel_row: Option<usize>,
+    /// 当前过滤口径下的场景树总行数（`matched`；第 78 批，判断下面还有没有行用）。
+    pub matched: usize,
 }
 
 impl TelemetryFrame {
@@ -228,7 +230,7 @@ impl TelemetryFrame {
         };
         format!(
             "tel.frame fps={:.1} frame_us={} t={:.2} mode={} sim={} scale={:.2}\n\
-             tel.scene entities={} sel={} primary={} undo={}/{} world=({:.2},{:.2},{:.2}) filter={} gizmo={} scroll={} rows={} sel_row={}",
+             tel.scene entities={} sel={} primary={} undo={}/{} world=({:.2},{:.2},{:.2}) filter={} gizmo={} scroll={} rows={} sel_row={} matched={}",
             self.fps,
             self.frame_us,
             self.sim_time,
@@ -248,6 +250,7 @@ impl TelemetryFrame {
             self.scroll,
             self.rows,
             sel_row,
+            self.matched,
         )
     }
 }
@@ -854,6 +857,7 @@ mod tests {
             scroll: 0,
             rows: 12,
             sel_row: Some(0),
+            matched: 20,
         };
         let text = f.format();
         let lines: Vec<&str> = text.lines().collect();
@@ -864,7 +868,7 @@ mod tests {
         );
         assert_eq!(
             lines[1],
-            "tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00) filter=editable gizmo=translate scroll=0 rows=12 sel_row=#0"
+            "tel.scene entities=257 sel=2 primary=#3 undo=5/2 world=(62.00,0.00,-134.00) filter=editable gizmo=translate scroll=0 rows=12 sel_row=#0 matched=20"
         );
         for l in &lines {
             let mut toks = l.split_whitespace();
@@ -954,6 +958,7 @@ mod tests {
             scroll: 0,
             rows: 8,
             sel_row: Some(1),
+            matched: 3,
         };
         let text = f.format();
         assert!(text.contains("filter=all"), "缺少 filter 字段：{text}");
@@ -985,6 +990,7 @@ mod tests {
             scroll: 2,
             rows: 10,
             sel_row: Some(4),
+            matched: 30,
         };
         let text = f.format();
         assert!(
@@ -1024,6 +1030,48 @@ mod tests {
             upd.contains("asset_telemetry_line(")
                 && upd.contains("if let Some(b) = self.asset_browser.as_ref()"),
             "上报块没接 tel.asset"
+        );
+    }
+
+
+    /// 第 78 批（E3 AI 控制面）：上报 `tel.scene` 追加 `matched=`（当前过滤口径下的树行总数），
+    /// 配合 `scroll=`/`rows=` 可判断下面还压着多少行（`scroll + rows < matched`）。
+    ///
+    /// 反向验证：把 `aipc.rs` 里 format 参数的 `self.matched,` 改成 `0usize,`
+    /// ⇒ matched 断言红。
+    #[test]
+    fn telemetry_reports_matched_tree_rows() {
+        let f = TelemetryFrame {
+            fps: 60.0,
+            frame_us: 16666,
+            sim_time: 1.0,
+            edit_mode: true,
+            sim_paused: false,
+            time_scale: 1.0,
+            entities: 9,
+            selected: 1,
+            primary: Some(1),
+            undo_past: 0,
+            undo_future: 0,
+            player_world: [0.0, 0.0, 0.0],
+            filter: "editable",
+            gizmo: "translate",
+            scroll: 4,
+            rows: 10,
+            sel_row: Some(5),
+            matched: 17,
+        };
+        let text = f.format();
+        assert!(
+            text.contains(" scroll=4 rows=10 sel_row=#5 matched=17"),
+            "树窗口字段不完整：{text}"
+        );
+        assert!(text.contains("filter=editable"), "{text}");
+        // 上报构造要填真实总行数（不是常量）
+        let upd = include_str!("../app_update.rs");
+        assert!(
+            upd.contains("matched: rows_now.len(),"),
+            "上报块没把过滤后的树总行数填进 matched"
         );
     }
 

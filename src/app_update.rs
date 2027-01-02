@@ -341,6 +341,7 @@ impl GameApp {
                 scroll: scroll_now,
                 rows: tree_visible,
                 sel_row,
+                matched: rows_now.len(),
             };
             let mut payload = frame.format();
             // 第 73 批（E3 AI 控制面）：编辑器资产面板存在时追加 `tel.asset`（当前屏/屏数/总数/
