@@ -9710,3 +9710,16 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   仍含原串 → NOT-RED，已改成 `// cancel-editor-drag-removed` 复验）。
 - 门禁：build 0 警告；test 1253 lib + 1 rdv；claim 329/331；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-02 第 83 批：E3 AI 控制面——`tel.asset` 补每屏条数 `per=`
+
+- **缺口**：`tel.asset` 已有 page/pages/total/sel/filtered，但没有每屏条数：total 与 pages
+  只给出取整关系，AI 无法算出当前屏的条目区间（`page*per .. min(total, (page+1)*per)`）。
+- **改法**：`asset_telemetry_line(page, per, pages, total, sel, filtered)` 格式串在 `page=` 与
+  `pages=` 之间加 `per={per}`；`app_update.rs` 传 `b.per_page()`（面板自己的每屏数，不是固定 8）。
+- **判据** `telemetry_reports_asset_page_size`：`asset_telemetry_line(2, 25, 5, 108, 51, false)`
+  精确等于 `tel.asset page=2 per=25 pages=5 total=108 sel=51 filtered=0`；扫描 `app_update.rs`
+  确认传了 `b.per_page()`。既有 `telemetry_reports_asset_panel_state` 的调用与期望串同步。
+  注入把格式串 `per={per}` 改成 `per=0` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1254 lib + 1 rdv；claim 330/332；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

@@ -257,17 +257,19 @@ impl TelemetryFrame {
 
 /// 第 73 批（E3 AI 控制面）：资产面板状态行 `tel.asset`（面板存在时随上报包追加）。
 ///
-/// 字段：`page=<当前屏，从 0 起>`、`pages=<屏数>`、`total=<当前列表条目数>`、`sel=<全局选中下标>`、
-/// `filtered=0|1`（过滤子串本身可由 `asset.count` 的 `panel_filter=` 读）。
+/// 字段：`page=<当前屏，从 0 起>`、`per=<每屏条数>`、`pages=<屏数>`、`total=<当前列表条目数>`、
+/// `sel=<全局选中下标>`、`filtered=0|1`（第 83 批补 `per=`：AI 可算当前屏的条目区间
+/// `page*per .. min(total, (page+1)*per)`；过滤子串本身可由 `asset.count` 的 `panel_filter=` 读）。
 pub fn asset_telemetry_line(
     page: usize,
+    per: usize,
     pages: usize,
     total: usize,
     sel: usize,
     filtered: bool,
 ) -> String {
     format!(
-        "tel.asset page={page} pages={pages} total={total} sel={sel} filtered={}",
+        "tel.asset page={page} per={per} pages={pages} total={total} sel={sel} filtered={}",
         if filtered { 1 } else { 0 }
     )
 }
@@ -1011,15 +1013,15 @@ mod tests {
     #[test]
     fn telemetry_reports_asset_panel_state() {
         assert_eq!(
-            asset_telemetry_line(1, 3, 12, 5, true),
-            "tel.asset page=1 pages=3 total=12 sel=5 filtered=1"
+            asset_telemetry_line(1, 8, 3, 12, 5, true),
+            "tel.asset page=1 per=8 pages=3 total=12 sel=5 filtered=1"
         );
         assert_eq!(
-            asset_telemetry_line(0, 1, 0, 0, false),
-            "tel.asset page=0 pages=1 total=0 sel=0 filtered=0"
+            asset_telemetry_line(0, 8, 1, 0, 0, false),
+            "tel.asset page=0 per=8 pages=1 total=0 sel=0 filtered=0"
         );
         // 每一段仍是 key=value，行首 tel.asset
-        let line = asset_telemetry_line(2, 4, 30, 9, false);
+        let line = asset_telemetry_line(2, 4, 4, 30, 9, false);
         assert!(line.starts_with("tel.asset "), "行首应为 tel.asset：{line}");
         for tok in line.split_whitespace().skip(1) {
             assert!(tok.contains('='), "不是 key=value：{tok:?} 于 {line}");
@@ -1072,6 +1074,27 @@ mod tests {
         assert!(
             upd.contains("matched: rows_now.len(),"),
             "上报块没把过滤后的树总行数填进 matched"
+        );
+    }
+
+
+    /// 第 83 批（E3 AI 控制面）：`tel.asset` 补 `per=` 每屏条数——配合 page/pages/total 能算
+    /// 当前屏的条目区间 `page*per .. min(total, (page+1)*per)`。
+    ///
+    /// 反向验证：把 `aipc.rs` 里 `asset_telemetry_line` 的格式串 `per={per}` 改成 `per=0`
+    /// ⇒ per 断言红。
+    #[test]
+    fn telemetry_reports_asset_page_size() {
+        let line = asset_telemetry_line(2, 25, 5, 108, 51, false);
+        assert_eq!(
+            line,
+            "tel.asset page=2 per=25 pages=5 total=108 sel=51 filtered=0"
+        );
+        // 每屏数就是面板自己的 per_page（不是固定 8）
+        let upd = include_str!("../app_update.rs");
+        assert!(
+            upd.contains("b.per_page(),"),
+            "tel.asset 没把面板每屏数填进 per="
         );
     }
 

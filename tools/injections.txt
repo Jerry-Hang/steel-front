@@ -424,3 +424,5 @@ drag_records_one_undo_step_only_when_scene_changed | src/engine/editor.rs |     
 editor_drag_finishes_on_focus_loss_and_cursor_leave | src/app_events.rs |                 self.finish_editor_drag_if_active(); // cursor-left-finish |                 // cursor-left-finish
 # ── 2027-01-02 第 82 批（E3 撤销/存盘：工程替换时取消编辑器拖拽与快照）──
 project_switch_cancels_editor_drag_and_snapshot | src/app_events.rs |             self.cancel_editor_drag(); |             // cancel-editor-drag-removed
+# ── 2027-01-02 第 83 批（E3 AI 控制面：tel.asset 补 per= 每屏条数）──
+telemetry_reports_asset_page_size | src/engine/aipc.rs |         "tel.asset page={page} per={per} pages={pages} total={total} sel={sel} filtered={}", |         "tel.asset page={page} per=0 pages={pages} total={total} sel={sel} filtered={}",

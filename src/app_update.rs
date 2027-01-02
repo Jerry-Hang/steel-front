@@ -352,6 +352,7 @@ impl GameApp {
                 payload.push('\n');
                 payload.push_str(&crate::engine::aipc::asset_telemetry_line(
                     b.page(),
+                    b.per_page(),
                     b.page_count(),
                     b.len(),
                     b.selected_index(),

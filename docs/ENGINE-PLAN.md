@@ -259,6 +259,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     有变化照常记撤销，避免收不到松开事件导致拖拽状态与快照挂住）。
   - ✅ 82（2027-01-02）：工程替换（`project.load` / `project.new`，`proj_loaded` 四条路径）时
     取消进行中的编辑器拖拽并丢弃快照（`cancel_editor_drag`；旧工程句柄已失效，快照不能记进新工程撤销栈）。
+  - ✅ 83（2027-01-02）：`tel.asset` 补 `per=`（面板每屏条数）——配合 page/pages/total 算
+    当前屏条目区间 `page*per .. min(total, (page+1)*per)`。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`
