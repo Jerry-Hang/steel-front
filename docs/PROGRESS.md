@@ -9723,3 +9723,18 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   注入把格式串 `per={per}` 改成 `per=0` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1254 lib + 1 rdv；claim 330/332；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-02 第 84 批：E3 资产管线——`scene.mesh` 规范化引用路径
+
+- **缺口**：`scene.mesh <路径>` 把入参原样写进 `Scene::set_mesh`：仓库/工程内的绝对路径或反斜杠
+  路径原样落库（存档/导出夹带机器路径或平台分隔符），与第 77 批 `scene.instantiate` 的规范化不一致。
+- **改法**：
+  - `scene_io::normalize_ref_path(scene, raw)` 公开现有 `normalize_dep_ref_path`（工程基准目录优先、
+    其次仓库 cwd；能解析到文件就归一成相对路径；解析不了（缺失引用）只 trim+统一 `/` 保留原样）；
+  - `scene.mesh` 非 `clear` 分支改为 `normalize_ref_path(ctx.scene, arg)`，回执与 `set_mesh` 用归一结果。
+- **判据** `scene_mesh_normalizes_refs_and_keeps_missing`：用仓库内 `assets/props/barrel_metal.glb`
+  的绝对路径调 `scene.mesh` → 回执与 `mesh_of` 都是 `assets/props/barrel_metal.glb`（不含绝对路径）；
+  缺失引用 `assets\\props\\phantom84.glb` 存成 `assets/props/phantom84.glb`（保留 MISSING 可报）。
+  注入把归一调用改回 `Some(arg.to_string())` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1255 lib + 1 rdv；claim 331/333；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

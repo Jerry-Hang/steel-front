@@ -2273,6 +2273,12 @@ fn normalize_dep_ref_path(scene: &Scene, raw: &str) -> String {
     normalize_repo_asset_path(raw).unwrap_or_else(|_| raw.trim().replace('\\', "/"))
 }
 
+/// 第 84 批（E3 资产管线）：公开的场景引用路径规范化（`scene.mesh` 等写入口用）——
+/// 能解析到仓库/工程内就归一成相对路径，解析不了（缺失引用）只统一斜杠、保留原样。
+pub fn normalize_ref_path(scene: &Scene, raw: &str) -> String {
+    normalize_dep_ref_path(scene, raw)
+}
+
 /// 收集场景当前引用的全部资产依赖，保留缺失引用并标为 `MISSING`，按 `kind` 升序、`refs` 降序排序。
 pub fn collect_asset_dependencies(scene: &Scene, active_map: Option<&str>) -> AssetDepReport {
     let mut ref_counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();

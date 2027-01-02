@@ -2968,7 +2968,9 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
             let mesh = if *arg == "clear" {
                 None
             } else {
-                Some(arg.to_string())
+                // 第 84 批（E3 资产管线）：规范化引用路径（绝对→相对/统一斜杠），
+                // 缺失引用只统一斜杠保留原样（asset.list 仍能报 MISSING）。
+                Some(crate::engine::scene_io::normalize_ref_path(ctx.scene, arg))
             };
             ctx.scene
                 .set_mesh(sel, mesh.clone())
@@ -7624,6 +7626,54 @@ mod tests {
             "场景转储不该夹带临时绝对路径：{dumped}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+
+    /// 第 84 批（E3 资产管线）：`scene.mesh` 写入口规范化引用路径——仓库内存在的绝对路径存成
+    /// 相对路径（存档可移植），缺失引用只统一反斜杠、保留原样（asset.list 仍能报 MISSING）。
+    ///
+    /// 反向验证：把 `plugin.rs` 里 `scene.mesh` 的
+    /// `Some(crate::engine::scene_io::normalize_ref_path(ctx.scene, arg))` 改回 `Some(arg.to_string())`
+    /// ⇒ 绝对路径原样落库，断言红。
+    #[test]
+    fn scene_mesh_normalizes_refs_and_keeps_missing() {
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(8);
+        let id = scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let abs = std::env::current_dir()
+            .expect("cwd")
+            .join("assets")
+            .join("props")
+            .join("barrel_metal.glb");
+        assert!(abs.is_file(), "样本资产应存在：{}", abs.display());
+        let abs_s = abs.to_str().expect("路径是 UTF-8").to_string();
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            ctx.selection = Some(id);
+            let out = reg
+                .run_command("scene.mesh", &[abs_s.as_str()], &mut ctx)
+                .expect("绑定仓库内绝对路径应成功");
+            assert!(
+                out.contains("assets/props/barrel_metal.glb")
+                    && !out.contains(&abs_s),
+                "回执应是规范化后的相对路径：{out}"
+            );
+            assert_eq!(
+                ctx.scene.mesh_of(id).as_deref(),
+                Some("assets/props/barrel_metal.glb"),
+                "绝对路径应归一成相对路径"
+            );
+            // 缺失引用：只统一斜杠，保留可报 MISSING 的原样
+            reg.run_command("scene.mesh", &["assets\\props\\phantom84.glb"], &mut ctx)
+                .expect("缺失引用仍允许绑定");
+            assert_eq!(
+                ctx.scene.mesh_of(id).as_deref(),
+                Some("assets/props/phantom84.glb"),
+                "反斜杠引用应统一成 /"
+            );
+        }
     }
 
 
