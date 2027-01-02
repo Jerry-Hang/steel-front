@@ -9751,3 +9751,16 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   替换成不含原串的注释实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1256 lib + 1 rdv；claim 332/334；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-02 AGENTS.md 清理（文档，不改代码）
+
+- 用户要求把「规则和注意事项」以外老旧内容更新一遍。按文首体量约定重写：**64,470 B / 694 行 → 48,949 B / 448 行**，
+  达到目标 <48KiB（49,152 B），距硬上限 65,536 B 余 16,587 B。
+- **更新过期事实**：
+  - `main.rs` 只剩 6 行：渲染入口在 `app_render.rs`、光标在 `app_window.rs::sync_cursor`、枪模缩放 `1.35/longest` 在 `app_gun.rs`，`device_event`/`window_event` 在 `lib.rs`；
+  - `cpu.rs` / `procedural.rs` / `physics.rs` 现在 `engine/`，`terrain_height` 在 `renderer/helpers.rs`，`block_obstacle_cells` 在 `game/game/map_util.rs`；
+  - 模块行数按 2027-01-02 实测更新（plugin 7800、renderer 1408+22、game 1141+14/36 文件/非测试最大 1709、tests_geom 4627、lib 1078、编辑器栈等），并补上 `engine/plugin.rs` 与 app/editor 栈；
+  - 依赖仍 10 个、rustc 1.96.1、77 条生产命令/`grep -c add_command`=82、manifest 77、6 张地图 实测复核；模块级 `#![allow(dead_code)]` 仅剩 `net.rs` / `engine/physics.rs`；
+  - AIPC 遥测字段补到现状：`tel.scene` 含 filter/gizmo/scroll/rows/sel_row/matched，`tel.asset` 含 page/per/pages/total/sel/filtered。
+- **删除过期/重复内容**：`player_y_untouched_by_collision` 的「5 条旧契约测试」提示（该测试已按 Y 感知契约重写）；旧的影子公式/行号引用；UR-10..UR-19 已结案细目与重复条目；不再抄 `docs/pitfalls` 的条目数（实际 lying-gates 45 条、索引仍写 42，总条目 165 对 162，属另一处未改的旧计数）；教训清单计数修正为 **45 条内容**（编号 1–47，23/35 并入）。
+- 门禁：build 0 警告；test 1256 lib + 1 rdv；claim 332/334；cjk / commit_guard / judge_audit(+self-test) / inject_check(--self-test) / spv_check / repo_consistency 全通过。
