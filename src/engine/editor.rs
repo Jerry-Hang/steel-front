@@ -213,11 +213,8 @@ pub fn panel_quads_with_stats_and_rows(
         crate::ui::render_text(hint, hint_x, y, DIM, text_scale, &mut q);
     }
     y += ROW_H * s + 2.0 * s;
-    let header = if selections.len() > 1 {
-        format!("实体 {} ({}) 选{}", scene.len(), filter.name(), selections.len())
-    } else {
-        format!("实体 {} ({})", scene.len(), filter.name())
-    };
+    // 第 79 批（E3 编辑器提示）：表头走 `tree_header_text`（过滤口径下显示匹配/总数）。
+    let header = tree_header_text(scene, filter, selections);
     crate::ui::render_text(
         &header,
         x + PAD * s,
@@ -631,6 +628,24 @@ pub fn tree_visible_rows(
     let fit = ((base_y - top) / (ROW_H * s) + 1e-3).floor();
     if fit < 2.0 { return 0; }
     ((fit as usize) - 1).min(MAX_ROWS)
+}
+
+/// 场景树表头（第 79 批）：不过滤时 `实体 <总数> (all)`；过滤口径下显示
+/// `实体 <匹配>/<总数> (<口径>)`（否则用户只看到过滤后的部分行、表头却报全体总数，分不清）。
+/// 多选时末尾追加 ` 选<N>`。绘制与判据共用这一份。
+pub fn tree_header_text(scene: &Scene, filter: TreeFilter, selections: &[EntityId]) -> String {
+    let total = scene.len();
+    let matched = tree_rows(scene, filter).len();
+    let body = if filter == TreeFilter::All {
+        format!("实体 {total} ({})", filter.name())
+    } else {
+        format!("实体 {matched}/{total} ({})", filter.name())
+    };
+    if selections.len() > 1 {
+        format!("{body} 选{}", selections.len())
+    } else {
+        body
+    }
 }
 
 /// 光标是否落在资产面板矩形内（滚轮在资产面板上翻屏用；与点击/绘制共用 `asset_panel_rect`）。
@@ -3372,6 +3387,43 @@ mod tests {
         // 0 尺寸窗口：下限兜住，除以 0 不会进入下游（返回 0.05 而非 0/NaN）
         let z = editor_ui_scale(1.0, 0.0, 0.0);
         assert_eq!(z, 0.05, "0 尺寸窗口应由下限兜住：{z}");
+    }
+
+
+    /// 第 79 批（E3 编辑器提示）：场景树表头在过滤口径下显示「匹配/总数」，不过滤仍只显示总数，
+    /// 多选时追加「选N」。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `tree_header_text` 的 `if filter == TreeFilter::All {`
+    /// 改成 `if true {` ⇒ Editable 下表头只报总数，断言红。
+    #[test]
+    fn tree_header_shows_matched_rows_under_a_filter() {
+        let mut scene = Scene::new();
+        let n0 = scene.len();
+        let a = scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let b = scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let ro = scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        scene.set_readonly(ro, true).expect("标记只读");
+        let editable = tree_header_text(&scene, TreeFilter::Editable, &[]);
+        assert_eq!(
+            editable,
+            format!("实体 {}/{} (editable)", n0 + 2, n0 + 3),
+            "过滤口径下表头要显示 匹配/总数"
+        );
+        assert_eq!(
+            tree_header_text(&scene, TreeFilter::All, &[]),
+            format!("实体 {} (all)", n0 + 3),
+            "不过滤时仍只显示总数"
+        );
+        assert_eq!(
+            tree_header_text(&scene, TreeFilter::Editable, &[a, b]),
+            format!("实体 {}/{} (editable) 选2", n0 + 2, n0 + 3),
+            "多选时追加 选N"
+        );
+        assert_eq!(
+            tree_header_text(&scene, TreeFilter::Editable, &[a]),
+            editable,
+            "单选不追加 选N"
+        );
     }
 
 

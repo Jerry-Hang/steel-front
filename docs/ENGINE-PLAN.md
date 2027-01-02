@@ -251,6 +251,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     （`resolve_project_asset_bytes`；自定义工程里相对路径/面板给的绝对路径都能读，场景里存相对路径）。
   - ✅ 78（2027-01-02）：上报 `tel.scene` 追加 `matched=`（当前过滤口径下场景树总行数；配合
     `scroll=`/`rows=` 判断下面还有多少行）。
+  - ✅ 79（2027-01-02）：场景树表头过滤口径下显示「匹配/总数」（`tree_header_text`：
+    不过滤仍 `实体 N (all)`，过滤 `实体 匹配/总数 (editable)`，多选追加 `选N`）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

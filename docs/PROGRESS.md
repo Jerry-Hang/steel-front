@@ -9648,3 +9648,18 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   `0usize,` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1249 lib + 1 rdv；claim 325/327；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-02 第 79 批：E3 编辑器提示——场景树表头过滤时显示「匹配/总数」
+
+- **缺口**：场景树表头一直写 `实体 {scene.len()} ({口径})`；`Editable` 过滤下只显示可编辑行，
+  表头却报全体总数（含 200+ 只读镜像 NPC），用户分不清「树里现在有几行」和「场景一共几实体」。
+- **改法**（`src/engine/editor.rs`）：抽 `tree_header_text(scene, filter, selections)`：
+  `All` 保持 `实体 {总数} (all)`；`Editable` 改 `实体 {匹配}/{总数} (editable)`
+  （匹配数 = `tree_rows(scene, filter).len()`，与行序同一来源）；多选（>1）末尾追加 ` 选N`；
+  面板绘制改调该函数。
+- **判据** `tree_header_shows_matched_rows_under_a_filter`：造 2 可编辑 + 1 只读实体 →
+  Editable 表头为 `实体 {n}/2/{n}/3 (editable)` 形式（用 `n0` 计算，不假设 Scene::new 为空）、
+  All 为 `实体 {n}+3 (all)`、多选追加 ` 选2`、单选不追加。注入把
+  `if filter == TreeFilter::All {` 改成 `if true {` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1250 lib + 1 rdv；claim 326/328；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

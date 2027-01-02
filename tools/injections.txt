@@ -416,3 +416,5 @@ editor_ui_scale_fits_very_short_windows | src/engine/editor.rs |     hud_scale.m
 scene_instantiate_resolves_assets_against_the_project_base_dir | src/engine/plugin.rs |             let (path, bytes) = crate::engine::scene_io::resolve_project_asset_bytes(ctx.scene.project_base_dir(), raw)?; |             let (path, bytes) = (raw.to_string(), crate::engine::asset_source::global().read(raw)?);
 # ── 2027-01-02 第 78 批（E3 AI 控制面：tel.scene 追加 matched 树总行数）──
 telemetry_reports_matched_tree_rows | src/engine/aipc.rs |             self.matched, |             0usize,
+# ── 2027-01-02 第 79 批（E3 编辑器提示：场景树表头过滤下显示 匹配/总数）──
+tree_header_shows_matched_rows_under_a_filter | src/engine/editor.rs |     let body = if filter == TreeFilter::All { |     let body = if true {
