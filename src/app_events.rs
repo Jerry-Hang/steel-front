@@ -1054,6 +1054,8 @@ impl GameApp {
                     self.dragging = false;
                     self.right_dragging = false;
                     self.camera.set_rotation_active(false);
+                    // 第 81 批：失焦可能收不到松开事件 ⇒ 结束编辑器拖拽（有变化记撤销）。
+                    self.finish_editor_drag_if_active();
                     // 失焦立即释放鼠标捕获（Win 键呼出菜单栏/Alt-Tab 时窗口失焦，
                     // 不等待下一帧 sync_cursor——否则鼠标被锁住只能 Alt+F4 强退）
                     if self.cursor_captured {
@@ -1346,6 +1348,7 @@ impl GameApp {
                 self.dragging = false;
                 self.right_dragging = false;
                 self.camera.set_rotation_active(false);
+                self.finish_editor_drag_if_active(); // cursor-left-finish
             }
 
             // 窗口大小变化时重建交换链

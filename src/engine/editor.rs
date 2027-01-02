@@ -3492,4 +3492,41 @@ mod tests {
     }
 
 
+    /// 第 81 批（E3 撤销/存盘）：失焦 / 光标离开窗口时可能收不到鼠标松开事件，旧实现
+    /// `editor_drag` 会挂住（下一次移动继续拖、下一次松手误记撤销）；两处都要结束拖拽。
+    ///
+    /// 反向验证：把 `app_events.rs` 里 `self.finish_editor_drag_if_active(); // cursor-left-finish`
+    /// 这行的调用删掉（只留注释）⇒ CursorLeft 分支的扫描断言红。
+    #[test]
+    fn editor_drag_finishes_on_focus_loss_and_cursor_leave() {
+        let ev = include_str!("../app_events.rs");
+        assert_eq!(
+            ev.matches("self.finish_editor_drag_if_active();").count(),
+            2,
+            "失焦与光标离开两处都要结束编辑器拖拽"
+        );
+        let focus = ev
+            .find("WindowEvent::Focused(focused) => {")
+            .expect("Focused 分支存在");
+        let focus_near: String = ev[focus..].chars().take(600).collect();
+        assert!(
+            focus_near.contains("self.finish_editor_drag_if_active();"),
+            "Focused(false) 分支没结束拖拽"
+        );
+        let left = ev
+            .find("WindowEvent::CursorLeft { .. } => {")
+            .expect("CursorLeft 分支存在");
+        let left_near: String = ev[left..].chars().take(400).collect();
+        assert!(
+            left_near.contains("self.finish_editor_drag_if_active();"),
+            "CursorLeft 分支没结束拖拽"
+        );
+        let win = include_str!("../app_window.rs");
+        assert!(
+            win.contains("pub(crate) fn finish_editor_drag_if_active(&mut self)"),
+            "缺少 finish_editor_drag_if_active 方法"
+        );
+    }
+
+
 }

@@ -9680,3 +9680,18 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   `if before == after {` 改成 `if false {` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1251 lib + 1 rdv；claim 327/329；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-02 第 81 批：E3 撤销/存盘——失焦 / 光标离开窗口时结束编辑器拖拽
+
+- **缺口**：第 80 批让松手记撤销，但 `Focused(false)` 与 `CursorLeft` 只清 `dragging`（视角），
+  不清 `editor_drag` / `editor_drag_before`；窗口失焦或光标移出窗口时可能收不到鼠标松开事件 ⇒
+  拖拽状态挂住（回来移动鼠标继续拖，下一次松手才记/误记）。
+- **改法**：`GameApp::finish_editor_drag_if_active`（有拖拽就走 `finish_editor_drag_undo`，
+  有变化照常记撤销；没在拖就顺手清 `editor_drag_before`）；`app_events` 的
+  `WindowEvent::Focused(false)` 与 `WindowEvent::CursorLeft` 两处都调用它。
+- **判据** `editor_drag_finishes_on_focus_loss_and_cursor_leave`：扫 `app_events.rs`：调用
+  `finish_editor_drag_if_active();` 出现 2 次、Focused 分支 600 字符内出现、CursorLeft 分支 400
+  字符内出现（字符安全切片，避免切在汉字中间 panic）；`app_window.rs` 有该方法定义。
+  注入把 CursorLeft 的调用行改成纯注释实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1252 lib + 1 rdv；claim 328/330；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

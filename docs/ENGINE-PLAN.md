@@ -255,6 +255,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     不过滤仍 `实体 N (all)`，过滤 `实体 匹配/总数 (editable)`，多选追加 `选N`）。
   - ✅ 80（2027-01-02）：交互拖拽接入撤销——开始拖时存场景快照，松开鼠标走
     `finish_editor_drag_undo` → `record_drag_undo`（有变化才记一步，空拖/没动不占撤销栈）。
+  - ✅ 81（2027-01-02）：失焦 / 光标离开窗口时结束编辑器拖拽（`finish_editor_drag_if_active`；
+    有变化照常记撤销，避免收不到松开事件导致拖拽状态与快照挂住）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

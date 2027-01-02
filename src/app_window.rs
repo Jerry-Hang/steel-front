@@ -759,6 +759,16 @@ impl GameApp {
         }
     }
 
+    /// 第 81 批（E3 撤销/存盘）：失焦 / 光标离开窗口时可能收不到鼠标松开事件 ⇒ 先结束
+    /// 编辑器拖拽（有变化照常记撤销；没在拖就顺手清掉可能残留的快照）。
+    pub(crate) fn finish_editor_drag_if_active(&mut self) {
+        if self.editor_drag.is_some() {
+            self.finish_editor_drag_undo();
+        } else {
+            self.editor_drag_before = None;
+        }
+    }
+
     /// 编辑态鼠标移动：把光标位置换成新的平移写回场景。
     pub(crate) fn editor_update_drag(&mut self, px: (f32, f32)) {
         let Some(ed) = self.editor_drag.as_ref() else {

@@ -420,3 +420,5 @@ telemetry_reports_matched_tree_rows | src/engine/aipc.rs |             self.matc
 tree_header_shows_matched_rows_under_a_filter | src/engine/editor.rs |     let body = if filter == TreeFilter::All { |     let body = if true {
 # ── 2027-01-02 第 80 批（E3 撤销/存盘：交互拖拽松手记录撤销）──
 drag_records_one_undo_step_only_when_scene_changed | src/engine/editor.rs |     if before == after { |     if false {
+# ── 2027-01-02 第 81 批（E3 撤销/存盘：失焦/光标离开结束编辑器拖拽）──
+editor_drag_finishes_on_focus_loss_and_cursor_leave | src/app_events.rs |                 self.finish_editor_drag_if_active(); // cursor-left-finish |                 // cursor-left-finish
