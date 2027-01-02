@@ -318,6 +318,8 @@ struct GameApp {
     /// 单独存一个字段而不是塞进 `camera`：它属于编辑器交互，与相机位姿无关；
     /// 而且松手时只需要把它清掉，不需要回滚相机。
     editor_drag: Option<crate::engine::editor::EditorDrag>,
+    /// 第 80 批（E3 撤销/存盘）：交互拖拽开始前的场景快照（松手有变化才压进撤销栈）。
+    editor_drag_before: Option<String>,
     /// 编辑器/播放态（引擎化 P6）。默认 `Play` —— 玩家直接跑游戏时行为与改造前一致。
     mode: crate::engine::mode::Mode,
     /// 编辑器/AI 的**当前选中实体**（引擎化 P5）。

@@ -9663,3 +9663,20 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   `if filter == TreeFilter::All {` 改成 `if true {` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1250 lib + 1 rdv；claim 326/328；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-02 第 80 批：E3 撤销/存盘——编辑器交互拖拽松手接入撤销
+
+- **缺口**：编辑器鼠标拖拽（`editor_update_drag` → `editor::update_drag`）直接改 `Scene`，
+  不走命令表 ⇒ `run_command` 的自动撤销记录看不见它，Ctrl+Z 撤销不了拖出来的移动/旋转/缩放。
+- **改法**：
+  - `GameApp.editor_drag_before: Option<String>`：`editor_begin_drag` 在确实开始拖拽
+    （`drag.is_some()`）时存 `scene_io::to_toml(scene)` 快照；Ctrl 点选/非拖拽点击清空；
+  - 松开鼠标从 `editor_drag = None` 改为 `finish_editor_drag_undo()`：取快照 + 当前文本，
+    调 `editor::record_drag_undo(&mut undo, before, after)`（`before == after` 或没有快照都不记，
+    有变化才 `undo.record(before)`，与命令表同一套整份文本快照）。
+- **判据** `drag_records_one_undo_step_only_when_scene_changed`：造实体并移动后 `record_drag_undo`
+  记一步且 `undo` 回得到拖前文本；文本没变不记；`before=None` 不记；扫描 `app_events.rs`
+  松手走 `finish_editor_drag_undo()`、`app_window.rs` 提交走 `record_drag_undo`。注入把
+  `if before == after {` 改成 `if false {` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1251 lib + 1 rdv；claim 327/329；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

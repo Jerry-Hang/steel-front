@@ -418,3 +418,5 @@ scene_instantiate_resolves_assets_against_the_project_base_dir | src/engine/plug
 telemetry_reports_matched_tree_rows | src/engine/aipc.rs |             self.matched, |             0usize,
 # ── 2027-01-02 第 79 批（E3 编辑器提示：场景树表头过滤下显示 匹配/总数）──
 tree_header_shows_matched_rows_under_a_filter | src/engine/editor.rs |     let body = if filter == TreeFilter::All { |     let body = if true {
+# ── 2027-01-02 第 80 批（E3 撤销/存盘：交互拖拽松手记录撤销）──
+drag_records_one_undo_step_only_when_scene_changed | src/engine/editor.rs |     if before == after { |     if false {

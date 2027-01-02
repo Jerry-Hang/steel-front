@@ -630,6 +630,24 @@ pub fn tree_visible_rows(
     ((fit as usize) - 1).min(MAX_ROWS)
 }
 
+/// 第 80 批（E3 撤销/存盘）：交互拖拽的撤销提交——`before` 是开始拖拽前的场景文本，
+/// `after` 是松手时的文本；没变 / 没有快照都不记（空拖不占一步），确有变化才 `record(before)`。
+/// 返回是否记了一步。与 `run_command` 的整份文本快照撤销同一套格式。
+pub fn record_drag_undo(
+    undo: &mut crate::engine::undo::UndoStack,
+    before: Option<String>,
+    after: &str,
+) -> bool {
+    let Some(before) = before else {
+        return false;
+    };
+    if before == after {
+        return false;
+    }
+    undo.record(before);
+    true
+}
+
 /// 场景树表头（第 79 批）：不过滤时 `实体 <总数> (all)`；过滤口径下显示
 /// `实体 <匹配>/<总数> (<口径>)`（否则用户只看到过滤后的部分行、表头却报全体总数，分不清）。
 /// 多选时末尾追加 ` 选<N>`。绘制与判据共用这一份。
@@ -3423,6 +3441,53 @@ mod tests {
             tree_header_text(&scene, TreeFilter::Editable, &[a]),
             editable,
             "单选不追加 选N"
+        );
+    }
+
+
+    /// 第 80 批（E3 撤销/存盘）：交互拖拽直接改 Scene（不走命令表），旧实现没有撤销记录；
+    /// 松手提交 `record_drag_undo`：有变化才压一步，空拖/没动不占撤销栈。
+    ///
+    /// 反向验证：把 `editor.rs` 里 `record_drag_undo` 的 `if before == after {`
+    /// 改成 `if false {` ⇒ 空拖也记一步，断言红。
+    #[test]
+    fn drag_records_one_undo_step_only_when_scene_changed() {
+        use crate::engine::undo::UndoStack;
+        let mut scene = Scene::new();
+        let id = scene.spawn(None, crate::engine::scene::Transform::IDENTITY);
+        let before = crate::engine::scene_io::to_toml(&scene).expect("拖拽前快照");
+        let mut local = scene.local(id).expect("读局部变换");
+        local.translation.x += 2.5;
+        scene.set_local(id, local).expect("写回移动后的变换");
+        let after = crate::engine::scene_io::to_toml(&scene).expect("拖拽后快照");
+        assert_ne!(before, after, "移动后文本应不同");
+        let mut undo = UndoStack::new(8);
+        assert!(
+            record_drag_undo(&mut undo, Some(before.clone()), &after),
+            "有变化应记一步"
+        );
+        assert_eq!(undo.past_len(), 1, "一次拖拽只记一步");
+        // 空拖（文本没变）不记
+        assert!(
+            !record_drag_undo(&mut undo, Some(after.clone()), &after),
+            "没动不该记"
+        );
+        assert_eq!(undo.past_len(), 1, "空拖不占撤销栈");
+        // 没有快照（没开始拖 / 非拖拽点击）不记
+        assert!(!record_drag_undo(&mut undo, None, &after));
+        assert_eq!(undo.past_len(), 1);
+        // 撤销恢复的是拖拽前文本
+        assert_eq!(undo.undo(after.clone()).as_deref(), Some(before.as_str()));
+        // 接线：松手走 finish_editor_drag_undo（app_events），提交走 record_drag_undo（app_window）
+        let ev = include_str!("../app_events.rs");
+        assert!(
+            ev.contains("self.finish_editor_drag_undo();"),
+            "松开鼠标要提交拖拽撤销"
+        );
+        let win = include_str!("../app_window.rs");
+        assert!(
+            win.contains("crate::engine::editor::record_drag_undo(&mut self.undo, before, &after)"),
+            "finish_editor_drag_undo 没调 record_drag_undo"
         );
     }
 

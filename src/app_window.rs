@@ -710,6 +710,7 @@ impl GameApp {
             // 第 59 批：Ctrl 点选的选中变化也走统一跟随（滚树 + 取消数值直填）。
             self.reveal_tree_selection(prev_selection);
             self.editor_drag = None;
+            self.editor_drag_before = None;
             return;
         }
         match sel {
@@ -738,7 +739,24 @@ impl GameApp {
                 self.game.scene.index_of(ed.entity)
             );
         }
+        // 第 80 批（E3 撤销/存盘）：交互拖拽不走命令表（直接改 Scene）⇒ 旧实现没有撤销记录。
+        // 开始拖时存一份拖拽前快照，松开时（finish_editor_drag_undo）确有变化才压栈。
+        self.editor_drag_before = if drag.is_some() {
+            crate::engine::scene_io::to_toml(&self.game.scene).ok()
+        } else {
+            None
+        };
         self.editor_drag = drag;
+    }
+
+    /// 第 80 批（E3 撤销/存盘）：松开鼠标结束拖拽——把拖拽前快照与当前场景比，确有变化就压进
+    /// 撤销栈（与 run_command 同一套文本快照；空拖/没动不占一步），然后清掉拖拽状态。
+    pub(crate) fn finish_editor_drag_undo(&mut self) {
+        let before = self.editor_drag_before.take();
+        self.editor_drag = None;
+        if let Ok(after) = crate::engine::scene_io::to_toml(&self.game.scene) {
+            crate::engine::editor::record_drag_undo(&mut self.undo, before, &after);
+        }
     }
 
     /// 编辑态鼠标移动：把光标位置换成新的平移写回场景。

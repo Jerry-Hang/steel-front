@@ -1097,7 +1097,8 @@ impl GameApp {
                                 }
                                 self.editor_begin_drag();
                             } else {
-                                self.editor_drag = None;
+                                // 第 80 批：松手结束拖拽要走撤销提交（变了才记一步）。
+                                self.finish_editor_drag_undo();
                             }
                             return;
                         }
