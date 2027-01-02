@@ -1,5 +1,7 @@
 # 硬件要求与 Vulkan 特性说明（2026-08-11）
 
+> ⚠ 本文是当前游戏在 Vulkan 1.3 路径上的实测 / 推荐口径。引擎的新定位与分级（目标最低 GPU GTX 900 / RX 470+、Vulkan 1.2 回退档、平台策略）见 [ENGINE-VISION.md](ENGINE-VISION.md)；本表尚未按目标分级重测。
+>
 > 本文档回答三个问题：① 游戏实际使用了哪些 Vulkan API 特性；② 显卡需要支持 Vulkan 哪个版本；③ 是否使用网格着色器。最后给出游玩硬件标准（最低 / 推荐 / 最高三档）。
 >
 > **结论速览：渲染主路径为传统 VERTEX+FRAGMENT 管线（默认/回退）；物理设备支持 `VK_EXT_mesh_shader` 时自动启用网格着色器（MESH+FRAGMENT）渲染实例场，GPU 端逐实例视锥剔除 + 顶点变换，CPU 侧跳过 SIMD 剔除与压缩上传。实例声明 Vulkan 1.3，实际只用 Vulkan 1.0 核心特性 + `VK_KHR_swapchain`（+ 可选 `VK_EXT_mesh_shader`）。测试版最低线按"支持网格着色器"划定：AMD RX 6500 XT（RDNA 2）或 NVIDIA RTX 20 系及以上；不建议使用不支持 mesh shader 的旧显卡游玩测试版，提前适配 VK 新特性为后续全面迁移铺路。**

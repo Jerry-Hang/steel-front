@@ -9781,3 +9781,11 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
 - **代码**：删除 `assets/props/tent.glb` 与 `src/engine/props.rs` 的 `tent` 契约行；`src/game/city.rs` 恢复 48e818b 之前的四级程序化帐篷（5.0/3.6 逐级收窄，`TENT_CAMO`），去掉 `has_asset` 分支。
 - **许可文档**：`THIRD-PARTY-NOTICES.md` 删 tent 行，并把下载 CC0 来源补上 OpenGameArt；`README.md` 中英 CC0 来源同样补 OpenGameArt。现在仓库下载素材全部 CC0、武器全部 CC BY，NOTICE/README 的“全 CC0”表述成立。
 - **验证**：build 0 警告；test 1256 lib + 1 rdv；无头编辑态 640x400 截图 403,978 B、0 错误；cjk / commit_guard / judge_audit(+self-test) / inject_check(--self-test) / spv_check 通过。
+
+### 2027-01-02 引擎定位/能力分级定稿与旧铁律修订（文档，不改代码）
+
+- 用户定稿引擎方向：大世界、高并发、紧凑内存；新图形 API（Vulkan 1.4 / DX12 / Metal）优先，兼容回退只保 Vulkan 1.2（按 1.1 级功能基线）；引擎宿主以 Linux / Windows / macOS 为目标（macOS 一等目标，Metal 当前无硬件、规划/未验证）；输出平台由开发者选择但只承诺验证过的目标；2D / 2.5D 为附属能力；GPU 最低目标 GTX 900 系 / RX 470+；Rust 为主，平台胶水（C/C++、Java 等）与工具类例外逐项登记；版本走单主线；AI 原生操作接口与游戏侧 OpenCL 计算接口为目标（OpenCL 具体层级待设计）。
+- 新增 `docs/ENGINE-VISION.md`：定位、取舍、平台/API/GPU 分级、画质分级（Performance / Cinematic / Reference）、工程顺序（RHI → Vulkan 主/回退 → DX12 → Metal 等硬件 → AI API / compute）与「只写验证过的支持」纪律；现状栏明确当前仍是 Vulkan 1.3、Windows/Linux 实测 + Android 导出，DX12 / Metal / Vulkan 1.4 / RHI 拆分均未实现。
+- `AGENTS.md` 修订三条旧规则：①「不做原生 Metal」改为 **Metal 是一等目标后端（规划中）**，无 macOS 设备未实现/未验证、验证前不宣称支持、MoltenVK 仅临时路径，RHI 先行；② 开发平台由「Windows/Linux/Android 三平台」改为 **Windows/Linux 已实测、macOS 目标、Android 仅导出目标**；③「不新增第三方依赖」由游戏期硬约束改为 **引擎阶段依赖准入白名单**（核心 Rust；平台绑定/着色器工具链登记理由+许可证；不引入第三方游戏/编辑器框架）。同时把硬件门槛的引擎目标 GPU 改为 GTX 900 系 / RX 470+（回退档，待实机验证）。
+- `README.md` 中英主入口加 VISION 链接并同步平台/依赖口径；`docs/ENGINE-PLAN.md` 同步依赖规则并加 VISION 链接；`docs/hardware-requirements-2026-08-11.md` 顶部注明它是当前 Vulkan 1.3 实测口径、尚未按新目标分级重测。
+- **代码未改**：RHI 重构与任何 DX12 / Metal / Vulkan 1.4 实现都还没有开始，当前仍是 Vulkan 1.3 渲染器；本次未改历史文档，历史文档里的旧「不新增第三方依赖」/Metal 结论以 AGENTS + VISION 为准。

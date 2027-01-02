@@ -1,7 +1,8 @@
 # Steel Front Engine · 钢铁前线
 
 > **一套完整的自研 Vulkan 1.3 游戏引擎**，旗舰作品为现代大战场 FPS《钢铁前线 / Steel Front》。
-> Rust + ash + winit + glam ｜ **零第三方游戏引擎依赖**（桌面直接依赖 10 个）｜ Windows / Linux / Android 原生支持。
+> Rust + ash + winit + glam ｜ **零第三方游戏引擎依赖**（桌面直接依赖 10 个）｜ 当前支持 Windows / Linux / Android；目标平台见定位文档。
+> 引擎定位与能力分级（目标 vs 当前实现）见 [`docs/ENGINE-VISION.md`](./docs/ENGINE-VISION.md)。
 
 > **🌐 语言 / Language**：**📖 中文（当前）** ｜ [English ↓](#english)
 
@@ -29,10 +30,10 @@
 ### 设计取向
 
 - **单语言全栈**：从着色器生成、渲染、编辑器到工具链全部 Rust（WGSL 在构建期经 naga 编成 SPIR-V）。
-- **零第三方引擎**：不依赖 Unity/Unreal/Godot/egui 等；直接依赖仅 10 个 crate，且不新增第三方依赖。
+- **零第三方引擎**：不依赖 Unity/Unreal/Godot/egui 等；当前直接依赖 10 个 crate；引擎阶段依赖按白名单准入（见 [docs/ENGINE-VISION.md](./docs/ENGINE-VISION.md)）。
 - **引擎与游戏解耦**：`core ← engine ← {editor, game} ← app / aipc`，engine 核心对玩法层依赖硬零（有判据守门）。
 - **一切可验证**：每个关键约定要么有会红的测试，要么有源码扫描判据；「声称反向验证」必须真跑注入并记账。
-- **平台原生**：三平台各自保留真实后端与差异，不靠兼容层互相冒充。
+- **平台**：Windows / Linux 已实测；macOS 是一等目标（原生 Metal 待验证）；Android 保留为导出目标；各平台保留真实后端与差异。
 
 ---
 
@@ -270,7 +271,7 @@ docs/                       # 工程文档（见下）
 - **直接依赖（桌面 10 个）**：`ash` 0.38、`ash-window` 0.13、`winit` 0.30（`rwh_06` + `android-game-activity`）、`glam` 0.29、`raw-window-handle` 0.6、`log` 0.4、`env_logger` 0.11、`image` 0.25、`naga` 30（WGSL→SPIR-V）、`rspirv` 0.11。
 - **系统组件**：Vulkan 加载器（驱动/系统提供）、Windows `winmm` / Linux `libasound`（ALSA）。
 - **构建期可选**：`glslangValidator`（重编 PT GLSL 时需要，`scripts/compile_pt.*`）、Blender 5.2（重新生成 GLB 资产时需要，一律无头调用）。
-- **不新增第三方依赖**（Android 的 `android-activity` 传递链为 `winit` 官方入口所需，仅 Android 目标生效）。
+- **依赖准入（引擎阶段）**：核心保持 Rust；平台绑定 / 着色器工具链按白名单加入（登记理由 + 许可证）；不引入第三方游戏 / 编辑器框架。旧「不新增第三方依赖」红线只属于游戏阶段，已废止。Android 的 `android-activity` 传递链为 `winit` 官方入口所需，仅 Android 目标生效。
 
 ### Windows
 
@@ -409,6 +410,7 @@ python tools\install_guns.py
 
 > **A complete, self-built Vulkan 1.3 game engine** — with *Steel Front*, a large-scale modern battlefield FPS, as its flagship title.
 > Rust + ash + winit + glam · **zero third-party game-engine dependencies** (10 direct crates on desktop) · native Windows / Linux / Android.
+> Engine positioning and capability tiers (targets vs. current implementation): [`docs/ENGINE-VISION.md`](./docs/ENGINE-VISION.md).
 
 ## What this is
 

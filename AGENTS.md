@@ -16,13 +16,13 @@
 
 ## 项目
 
-**Steel Front Engine —— 完整的自研 Vulkan 1.3 游戏引擎**，旗舰作品是 **21 世纪架空世界观大战场 FPS《钢铁前线》**
+**Steel Front Engine —— 完整的自研游戏引擎**（Vulkan 1.3 当前；见 `docs/ENGINE-VISION.md`），旗舰作品是 **21 世纪架空世界观大战场 FPS《钢铁前线》**
 （默认武器 **AK-12 风暴 7.62×39mm**；美术 2020s 当代东欧/中东战乱城镇：混凝土板楼 + 抹灰老城 + 破损，冷灰色调）。
 引擎含渲染器（mesh/PT 分屏/GPU 蒙皮）、编辑器、AI 控制面、插件、场景与资产管线、质量闸门；对外介绍见 `README.md`。
 
 Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 个**：
 `ash` / `ash-window` / `winit` / `glam` / `raw-window-handle` / `log` / `env_logger` / `image` / `naga` / `rspirv`。
-**不新增第三方依赖**是硬约束。工具链：rustc 1.96.1（2026-06-26）。
+**依赖准入**：核心 Rust；平台绑定 / 着色器工具链按白名单加入（理由 + 许可证）；不引入第三方游戏 / 编辑器框架。rustc 1.96.1。
 > ⚠ **仅 Android 的例外**：`winit` 的 `android-game-activity` 拉入 `android-activity` / `ndk` / `jni` 等传递依赖，
 > 全部**仅 Android 目标生效**（清单见 `docs/PROGRESS.md` 2026-10-09 节；桌面直接依赖仍 10 个）。
 > Android 构建走 `cargo ndk -t arm64-v8a check`（裸 `cargo check` 会因 cc-rs 找不到
@@ -77,7 +77,7 @@ Rust + Vulkan，lib+bin（桌面 rlib / Android cdylib）。**直接依赖 10 �
 
 ### 验收约束（硬红线）
 
-`cargo test --release` 全绿、**0 警告**（dead-code=0）、**不新增第三方依赖**、
+`cargo test --release` 全绿、**0 警告**（dead-code=0）、**依赖变更走白名单**、
 commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AGENTS.md)`）、
 **一个功能一个 commit，禁止 mega-commit**。**一次只跑一个 cargo，禁止并行构建。**
 
@@ -85,7 +85,7 @@ commit 规范 `feat/fix/docs/chore` + 范围前缀（如 `fix(input)`、`docs(AG
 
 ## 开发环境
 
-> **环境铁律（勿回退）**：开发/验证 = **Windows** / **Linux 原生** / **Android**（三平台，坑不互替）；WSL2 材料**全部作废**。
+> **平台**：Windows / Linux 实测；macOS 目标（Metal 未验证前不宣称支持）；Android 导出目标；WSL2 作废。
 > Linux 侧见 **`docs/linux-native.md`**（**命令在 §10–§15**，入口 `SteelFront.sh`）。
 
 - **机器**：ASUS TUF FA608PM（RTX 5060 Laptop + 8940HX，12GB）/ 2560x1600。🔴 **混合输出**：面板挂 **AMD 610M**、独显不直连 ⇒ 每帧跨卡拷贝 + 核显合成；
@@ -300,13 +300,13 @@ blender --background --python tools/blender/preview_glb.py -- <in.glb> <prefix> 
 
 ## 铁律 E — 平台 / 指令集 / 线程
 
-- **不做原生 Metal 后端**（macOS/iOS 走 MoltenVK，零改动）。
+- **原生 Metal 是一等目标后端（规划中）**：无 macOS 设备，未实现 / 未验证；验证前不宣称支持；MoltenVK 仅临时，RHI 先行，上层不泄露 Vulkan 类型。
 - AArch64 NEON `cull_spheres_neon`（4 实例/批、非 FMA、与标量**逐位一致**）；ash 字符串指针统一 `RawCString`；`sched_setaffinity` 仅 `target_os="linux"`；
   交叉验证 `cargo check --target aarch64-unknown-linux-gnu`。
 - **AVX-512**：AMD Zen4/Zen5 启用；Intel 11 代默认关（能效/降频负收益）、12 代起**防御性关闭**（出厂熔丝禁用，防虚拟化透传）；`RV3D_DISABLE_AVX512=1` 强制关。
 - **线程红线**：攻击态/接火 NPC **必须每帧步进**（降频仅限无感知非攻击 NPC：`AI_FAR_DECIMATE=4`，`RV3D_AI_DECIMATE=off` 关）；渲染**不拆线程**；
   **不可写死 SMT 奇偶**（读 sysfs 每对取最小 vCPU）。
-- 硬件门槛：最低 3300X + RX 6500 XT（RDNA2）4C8T、内存 8GB / 推荐 12GB+；推荐 8C16T 中端独显，最高 16C32T + RTX 40/50。详见 `docs/hardware-requirements-2026-08-11.md`。
+- 硬件门槛：引擎目标最低 GPU = GTX 900 系 / RX 470+（回退档，待实机验证）；详见 `docs/hardware-requirements-2026-08-11.md`。
 
 ---
 
