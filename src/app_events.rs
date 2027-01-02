@@ -68,6 +68,7 @@ impl GameApp {
         if proj_loaded {
             self.game.custom_project_active = true;
             self.prop_map_gen = u64::MAX;
+            self.cancel_editor_drag();
         }
         // 第 55 批（E3）：编辑器按键命令（Ctrl+D / Ctrl+V / 资产面板点击实例化）也改选中，
         // 与 AIPC 路径同一份滚动跟随（此前只在 app_update 三条路径里接）。

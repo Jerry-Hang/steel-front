@@ -257,6 +257,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     `finish_editor_drag_undo` → `record_drag_undo`（有变化才记一步，空拖/没动不占撤销栈）。
   - ✅ 81（2027-01-02）：失焦 / 光标离开窗口时结束编辑器拖拽（`finish_editor_drag_if_active`；
     有变化照常记撤销，避免收不到松开事件导致拖拽状态与快照挂住）。
+  - ✅ 82（2027-01-02）：工程替换（`project.load` / `project.new`，`proj_loaded` 四条路径）时
+    取消进行中的编辑器拖拽并丢弃快照（`cancel_editor_drag`；旧工程句柄已失效，快照不能记进新工程撤销栈）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

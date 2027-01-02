@@ -9695,3 +9695,18 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   注入把 CursorLeft 的调用行改成纯注释实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1252 lib + 1 rdv；claim 328/330；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-02 第 82 批：E3 撤销/存盘——工程替换时取消进行中的编辑器拖拽
+
+- **缺口**：`project.load` / `project.new` 会替换整个 Scene（旧实体句柄全部失效）并清选中，
+  但若当时正拖拽（`editor_drag` / `editor_drag_before` 非空），拖拽状态与旧工程快照会留着：
+  下一次移动继续对失效句柄写、下一次松手把旧工程文本记进新工程的撤销栈。
+- **改法**：新增 `GameApp::cancel_editor_drag()`（清 `editor_drag` 与 `editor_drag_before`，不记撤销）；
+  四条工程切换收尾（`app_update` 插件帧 / AIPC / PLUGIN_CMD 三处 + `app_events` 编辑器按键一处）
+  在 `if proj_loaded` 块里调用它。
+- **判据** `project_switch_cancels_editor_drag_and_snapshot`：扫描 `app_update.rs` 调用 3 次、
+  `app_events.rs` 1 次，且 `app_window.rs` 有 `cancel_editor_drag` 方法定义。注入把
+  `app_events.rs` 的调用行替换为不含原串的注释实跑 **RED**（首次替换成 `// self.cancel_editor_drag();`
+  仍含原串 → NOT-RED，已改成 `// cancel-editor-drag-removed` 复验）。
+- 门禁：build 0 警告；test 1253 lib + 1 rdv；claim 329/331；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

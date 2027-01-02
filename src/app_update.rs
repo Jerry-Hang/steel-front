@@ -185,6 +185,7 @@ impl GameApp {
             if proj_loaded {
                 self.game.custom_project_active = true;
                 self.prop_map_gen = u64::MAX;
+                self.cancel_editor_drag();
             }
             self.reveal_tree_selection(prev_selection);
             if self.tree_filter != prev_tree_filter {
@@ -286,6 +287,7 @@ impl GameApp {
             if proj_loaded {
                 self.game.custom_project_active = true;
                 self.prop_map_gen = u64::MAX;
+                self.cancel_editor_drag();
             }
             pending_bakes = bakes;
             pending_reloads = reloads;
@@ -439,6 +441,7 @@ impl GameApp {
                 if proj_loaded {
                     self.game.custom_project_active = true;
                     self.prop_map_gen = u64::MAX;
+                    self.cancel_editor_drag();
                 }
                 self.reveal_tree_selection(prev_selection);
                 if self.tree_filter != prev_tree_filter {

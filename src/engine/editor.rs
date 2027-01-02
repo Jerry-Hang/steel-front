@@ -3529,4 +3529,31 @@ mod tests {
     }
 
 
+    /// 第 82 批（E3 撤销/存盘）：工程替换（project.load/new）时丢弃进行中的编辑器拖拽与快照——
+    /// 旧工程句柄已失效，快照留着会在松手时把旧场景记进新工程的撤销栈。
+    ///
+    /// 反向验证：把 `app_events.rs` 里编辑器按键路径 `if proj_loaded` 块里的
+    /// `self.cancel_editor_drag();` 改成注释 ⇒ 扫描断言红。
+    #[test]
+    fn project_switch_cancels_editor_drag_and_snapshot() {
+        let win = include_str!("../app_window.rs");
+        assert!(
+            win.contains("pub(crate) fn cancel_editor_drag(&mut self)"),
+            "缺少 cancel_editor_drag 方法"
+        );
+        let upd = include_str!("../app_update.rs");
+        assert_eq!(
+            upd.matches("self.cancel_editor_drag();").count(),
+            3,
+            "app_update 三条工程切换路径都要取消编辑器拖拽"
+        );
+        let ev = include_str!("../app_events.rs");
+        assert_eq!(
+            ev.matches("self.cancel_editor_drag();").count(),
+            1,
+            "编辑器按键路径的工程切换也要取消编辑器拖拽"
+        );
+    }
+
+
 }

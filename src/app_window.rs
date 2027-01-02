@@ -759,6 +759,13 @@ impl GameApp {
         }
     }
 
+    /// 第 82 批（E3 撤销/存盘）：工程被替换（project.load / project.new）时丢弃进行中的拖拽
+    /// 及其快照——旧工程实体句柄已失效，快照若留着会在下次松手记进新工程的撤销栈。
+    pub(crate) fn cancel_editor_drag(&mut self) {
+        self.editor_drag = None;
+        self.editor_drag_before = None;
+    }
+
     /// 第 81 批（E3 撤销/存盘）：失焦 / 光标离开窗口时可能收不到鼠标松开事件 ⇒ 先结束
     /// 编辑器拖拽（有变化照常记撤销；没在拖就顺手清掉可能残留的快照）。
     pub(crate) fn finish_editor_drag_if_active(&mut self) {
