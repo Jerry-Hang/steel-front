@@ -1579,9 +1579,11 @@ pub fn register_debug_plugin(reg: &mut PluginRegistry) {
         "scene.instantiate",
         "按资产路径实例化：scene.instantiate <assets/props/x.glb>",
         |ctx, args| {
-            let path = args.first().ok_or_else(|| "缺资产路径".to_string())?.to_string();
-            // 🔴 走 AssetSource：Android 上 std::fs 读不到打包资源（架构判据也在管着）
-            let bytes = crate::engine::asset_source::global().read(&path)?;
+            let raw = args.first().ok_or_else(|| "缺资产路径".to_string())?;
+            // 第 77 批（E3 资产管线）：按工程基准目录解析并规范化——自定义工程的资产在
+            // `<base>/assets/...`（面板扫描给的是绝对路径），旧实现直接 global().read(raw)
+            // 在 cwd 找不到、还把绝对路径原样写进场景，存档/导出会夹带机器路径。
+            let (path, bytes) = crate::engine::scene_io::resolve_project_asset_bytes(ctx.scene.project_base_dir(), raw)?;
             let mesh = crate::engine::assets::parse_glb(&bytes)?;
             // 包围盒：由真实顶点算，实例尺寸必须与资产一致（这是本步的验收口径）
             let (lo, hi) = crate::engine::assets::mesh_bounds(&mesh)
@@ -7564,6 +7566,64 @@ mod tests {
                 "无过滤回执不该带过滤键：{out}"
             );
         }
+    }
+
+
+    /// 第 77 批（E3 资产管线）：`scene.instantiate` 按工程基准目录解析资产并规范化路径——
+    /// 自定义工程里相对路径/面板给的绝对路径都能读；场景里存的是相对路径（存档不带机器路径）。
+    ///
+    /// 反向验证：把 `plugin.rs` 里 `scene.instantiate` 的
+    /// `let (path, bytes) = crate::engine::scene_io::resolve_project_asset_bytes(...)` 那一行
+    /// 换成旧的 `let (path, bytes) = (raw.to_string(), crate::engine::asset_source::global().read(raw)?);`
+    /// ⇒ 自定义工程专属资产读不到（相对路径）/存成绝对路径（绝对路径），断言红。
+    #[test]
+    fn scene_instantiate_resolves_assets_against_the_project_base_dir() {
+        let root = std::env::temp_dir().join("steel_front_b77_instantiate");
+        let _ = std::fs::remove_dir_all(&root);
+        let props = root.join("assets").join("props");
+        std::fs::create_dir_all(&props).expect("建临时 props 目录");
+        let src = std::fs::read("assets/props/capture_flag.glb").expect("读仓库样本 GLB");
+        std::fs::write(props.join("b77_only.glb"), &src).expect("写工程专属 GLB");
+        let mut reg = PluginRegistry::new();
+        register_debug_plugin(&mut reg);
+        let mut scene = Scene::new();
+        let mut undo = crate::engine::undo::UndoStack::new(16);
+        scene.set_project_base_dir(Some(root.clone()));
+        let abs = props.join("b77_only.glb");
+        let abs_s = abs.to_str().expect("临时路径是 UTF-8").to_string();
+        {
+            let mut ctx = PluginCtx::new(&mut scene, &mut undo, 0.0, 0.016);
+            // 1) 相对路径：旧实现走 cwd 找不到 b77_only.glb；现在从工程基准目录读
+            reg.run_command("scene.instantiate", &["assets/props/b77_only.glb"], &mut ctx)
+                .expect("自定义工程里按相对路径实例化应成功");
+            // 2) 绝对路径（面板扫描给的形态）：要规范化成相对路径再存
+            reg.run_command("scene.instantiate", &[abs_s.as_str()], &mut ctx)
+                .expect("自定义工程里按绝对路径实例化应成功");
+        }
+        let mut meshes = Vec::new();
+        for (id, _) in scene.iter_alive() {
+            if let Some(m) = scene.mesh_of(id) {
+                meshes.push(m.to_string());
+            }
+        }
+        assert_eq!(
+            meshes,
+            vec![
+                "assets/props/b77_only.glb".to_string(),
+                "assets/props/b77_only.glb".to_string()
+            ],
+            "两条路径都应存规范化后的相对资产路径：{meshes:?}"
+        );
+        let dumped = crate::engine::scene_io::dump_lines(&scene).join("\n");
+        assert!(
+            dumped.contains("m=assets/props/b77_only.glb"),
+            "场景里应是相对路径：{dumped}"
+        );
+        assert!(
+            !dumped.contains(&root.to_string_lossy().to_string()),
+            "场景转储不该夹带临时绝对路径：{dumped}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
 

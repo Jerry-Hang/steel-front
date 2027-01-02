@@ -247,6 +247,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     无面板扫盘回退写 `filter=`，清过滤后两者都不带（过滤/清过滤在回执里可见）。
   - ✅ 76（2027-01-01）：极矮窗口检视块溢出保护——`editor_ui_scale` 下限从 0.25 降到 0.05，
     高度因子生效到约 28px 高窗口（旧 0.25 地板在 <138 高时让检视块顶到按钮上）；0 尺寸窗口仍被下限兜住。
+  - ✅ 77（2027-01-02）：`scene.instantiate` 按工程基准目录解析资产并规范化路径
+    （`resolve_project_asset_bytes`；自定义工程里相对路径/面板给的绝对路径都能读，场景里存相对路径）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

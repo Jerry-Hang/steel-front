@@ -9615,3 +9615,22 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   注入把 `.max(0.05)` 改回 `.max(0.25)` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1247 lib + 1 rdv；claim 323/325；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-02 第 77 批：E3 资产管线——`scene.instantiate` 按工程基准目录解析并规范化路径
+
+- **缺口**：`scene.instantiate` 直接 `asset_source::global().read(raw)` 并把 `raw` 原样写进
+  `Scene::set_mesh`：自定义工程（`project.load` 后基准目录在别处）里相对路径 `assets/props/x.glb`
+  在 cwd 找不到；编辑器面板扫描给的是 `<base>/assets/props/x.glb` 绝对路径 ⇒ 能实例化，但场景
+  里存了绝对路径，`to_toml`/`project.export` 会带出机器路径（不可移植）。
+- **改法**（`src/engine/plugin.rs::scene.instantiate`）：改用
+  `scene_io::resolve_project_asset_bytes(ctx.scene.project_base_dir(), raw)` —— 先按工程基准目录
+  规范化 path（相对/绝对都成规范化后的 `assets/...` 相对路径）、再按基准目录读字节（找不到回退
+  全局来源，与 `validate_and_inspect_glb_with_base` 同一套）；`set_mesh` 与回执使用规范化后的
+  `path`。
+- **判据** `scene_instantiate_resolves_assets_against_the_project_base_dir`：临时工程目录放
+  专属 `assets/props/b77_only.glb`（仓库里没有这个名字），`project_base_dir` 指向它后，
+  `scene.instantiate` 分别传相对路径与绝对路径都成功，两个实体的 `mesh_of` 都是
+  `assets/props/b77_only.glb`，`dump_lines` 里有 `m=assets/props/b77_only.glb` 且不含临时目录绝对路径。
+  注入把解析行换成旧写法 `(raw.to_string(), global().read(raw)?)` 实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1248 lib + 1 rdv；claim 324/326；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。
