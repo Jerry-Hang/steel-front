@@ -9738,3 +9738,16 @@ AIPC 探针 **11/11**（`help scene.`、`plugin.list`、`plugin.batch`、`asset.
   注入把归一调用改回 `Some(arg.to_string())` 实跑 **RED** 已登记。
 - 门禁：build 0 警告；test 1255 lib + 1 rdv；claim 331/333；cjk / commit_guard / judge_audit(+self-test) /
   spv_check 通过；AGENTS 64,470 B。
+
+### 2027-01-02 第 85 批：E3 撤销/存盘——选中变化时收尾编辑器拖拽
+
+- **缺口**：鼠标拖拽期间若 AIPC/命令换了选中（或撤销清空选中），`editor_drag` 仍指着旧实体：
+  移动鼠标会继续改旧实体，松手时的拖拽快照还会混进后续状态（撤销记录口径不对）。
+- **改法**：`GameApp::reveal_tree_selection` 在确认选中变化后、取消数值直填之前，先调
+  `finish_editor_drag_if_active()`（有拖拽就提交撤销并清状态；`editor_begin_drag` 自己调用
+  reveal 时新拖拽尚未赋值，不会被误收尾）。
+- **判据** `selection_change_finishes_active_editor_drag`：扫 `app_update.rs` 的
+  `reveal_tree_selection` 函数体前 900 字符含 `self.finish_editor_drag_if_active();`。注入把该行
+  替换成不含原串的注释实跑 **RED** 已登记。
+- 门禁：build 0 警告；test 1256 lib + 1 rdv；claim 332/334；cjk / commit_guard / judge_audit(+self-test) /
+  spv_check 通过；AGENTS 64,470 B。

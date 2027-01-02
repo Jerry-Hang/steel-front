@@ -428,3 +428,5 @@ project_switch_cancels_editor_drag_and_snapshot | src/app_events.rs |           
 telemetry_reports_asset_page_size | src/engine/aipc.rs |         "tel.asset page={page} per={per} pages={pages} total={total} sel={sel} filtered={}", |         "tel.asset page={page} per=0 pages={pages} total={total} sel={sel} filtered={}",
 # ── 2027-01-02 第 84 批（E3 资产管线：scene.mesh 规范化引用路径）──
 scene_mesh_normalizes_refs_and_keeps_missing | src/engine/plugin.rs |                 Some(crate::engine::scene_io::normalize_ref_path(ctx.scene, arg)) |                 Some(arg.to_string())
+# ── 2027-01-02 第 85 批（E3 撤销/存盘：选中变化时收尾编辑器拖拽）──
+selection_change_finishes_active_editor_drag | src/app_update.rs |         self.finish_editor_drag_if_active(); |         // finish-editor-drag-removed

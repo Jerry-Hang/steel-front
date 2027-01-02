@@ -263,6 +263,8 @@ aipc/     AI 控制面：命令 API + 遥测推送              （可用 core+e
     当前屏条目区间 `page*per .. min(total, (page+1)*per)`。
   - ✅ 84（2027-01-02）：`scene.mesh` 规范化引用路径——新增公开 `scene_io::normalize_ref_path`
     （仓库/工程内绝对路径归一成相对路径，缺失引用只统一反斜杠，`asset.list` 仍能报 MISSING）。
+  - ✅ 85（2027-01-02）：选中变化（AIPC/命令/撤销清选中）时收尾编辑器拖拽——`reveal_tree_selection`
+    在选中变化后先调 `finish_editor_drag_if_active`（有变化记一步撤销，拖拽不继续作用在旧实体上）。
   - 续：编辑器面板更多提示与布局细节。
 - **E4 分层收尾（进行中；2026-12-29 起）**
   - ✅ 39 `objective` → `crate::game::objective`；守门 `engine_core_does_not_reference_game_layer`

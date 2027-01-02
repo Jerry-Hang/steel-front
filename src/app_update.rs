@@ -53,6 +53,9 @@ impl GameApp {
         if self.selection == prev_selection {
             return;
         }
+        // 第 85 批（E3 撤销/存盘）：选中被 AIPC / 命令（或撤销清选中）换掉时若正在拖拽，先收尾
+        // 拖拽（有变化照常记一步撤销）——否则拖拽继续作用在旧实体上、松手快照还会混进后续状态。
+        self.finish_editor_drag_if_active();
         // 第 59 批：选中变了 ⇒ 退出数值直填（输入属于旧实体；面板不再显示编辑态，
         // Enter 也不会提交到新选中上——commit_target 是第二道保险）。
         self.inspector_edit

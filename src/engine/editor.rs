@@ -3556,4 +3556,23 @@ mod tests {
     }
 
 
+    /// 第 85 批（E3 撤销/存盘）：选中被 AIPC / 命令（或撤销清选中）换掉时，若编辑器正在拖拽，
+    /// `reveal_tree_selection` 要先收尾拖拽（`finish_editor_drag_if_active`），不能继续拖旧实体。
+    ///
+    /// 反向验证：把 `app_update.rs` 里 `reveal_tree_selection` 的
+    /// `self.finish_editor_drag_if_active();` 替换成注释 ⇒ 函数体扫描断言红。
+    #[test]
+    fn selection_change_finishes_active_editor_drag() {
+        let upd = include_str!("../app_update.rs");
+        let start = upd
+            .find("pub(crate) fn reveal_tree_selection")
+            .expect("reveal_tree_selection 存在");
+        let near: String = upd[start..].chars().take(900).collect();
+        assert!(
+            near.contains("self.finish_editor_drag_if_active();"),
+            "选中变化路径没有收尾编辑器拖拽"
+        );
+    }
+
+
 }
